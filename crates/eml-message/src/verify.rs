@@ -14,7 +14,6 @@ struct RetainedNode {
 pub(crate) struct Authorization {
     nodes: Vec<Option<RetainedNode>>,
     claims: Vec<Claim>,
-    expected_length: usize,
     pub(crate) stripped: BTreeSet<String>,
 }
 fn internal() -> PreparationError {
@@ -40,7 +39,6 @@ fn independent(
         nodes: (0..message.nodes.len()).map(|_| None).collect(),
         claims: Vec::new(),
         stripped: BTreeSet::new(),
-        expected_length: 0,
     };
     let mut stack = vec![Evaluation::Visit(0, None)];
     while let Some(task) = stack.pop() {
@@ -75,7 +73,7 @@ fn independent(
                     continue;
                 }
                 match &node.kind {
-                    Kind::Multipart { children, .. } if node.media.starts_with("multipart/") => {
+                    Kind::Multipart { children, .. } => {
                         let selected = if node.media == "multipart/related" {
                             Some(related_root(message, node, children)?)
                         } else {
@@ -91,12 +89,7 @@ fn independent(
                             ));
                         }
                     }
-                    Kind::Message(child)
-                        if matches!(node.media.as_str(), "message/rfc822" | "message/global")
-                            && node.encoding.as_deref().is_some_and(|encoding| {
-                                ["7bit", "8bit", "binary"].contains(&encoding)
-                            }) =>
-                    {
+                    Kind::Message(child) => {
                         stack.push(Evaluation::Finish(id));
                         stack.push(Evaluation::Visit(*child, None));
                     }
@@ -171,21 +164,6 @@ fn independent(
         }
         pending.extend(retained.children.iter().rev().copied());
     }
-    let mut end = 0;
-    let mut length = 0usize;
-    for span in RetainedSpans::new(message, &proof) {
-        control.checkpoint()?;
-        let span = span?;
-        if span.start < end || span.end < span.start || span.end > message.input.len() {
-            return Err(internal());
-        }
-        length = length.checked_add(span.len()).ok_or_else(internal)?;
-        end = span.end;
-    }
-    if length > message.input.len() {
-        return Err(internal());
-    }
-    proof.expected_length = length;
     Ok(proof)
 }
 struct Frame {
@@ -285,16 +263,16 @@ impl Iterator for RetainedSpans<'_, '_> {
                         suffix.clone()
                     } else {
                         let id = proof.children[frame.kept];
-                        while children
-                            .get(frame.source_child)
-                            .is_some_and(|child| child.id != id)
-                        {
-                            frame.source_child += 1;
-                        }
-                        let Some(child) = children.get(frame.source_child) else {
+                        let Some((position, child)) = children
+                            .iter()
+                            .enumerate()
+                            .skip(frame.source_child)
+                            .find(|(_, child)| child.id == id)
+                        else {
                             self.stack.clear();
                             return Some(Err(internal()));
                         };
+                        frame.source_child = position;
                         match frame.stage {
                             4 => {
                                 frame.stage = 5;
@@ -362,24 +340,7 @@ pub(crate) fn verify_candidate(
 ) -> Result<(), PreparationError> {
     #[cfg(test)]
     crate::work_bounds::stage(crate::work_bounds::Stage::ExactComparison);
-    if authorization.expected_length != bytes.len() {
-        return Err(internal());
-    }
-    let mut offset = 0usize;
-    for span in RetainedSpans::new(source, authorization) {
-        control.checkpoint()?;
-        let span = span?;
-        let end = offset.checked_add(span.len()).ok_or_else(internal)?;
-        let expected = source.input.get(span).ok_or_else(internal)?;
-        let actual = bytes.get(offset..end).ok_or_else(internal)?;
-        if !equal(expected, actual, control)? {
-            return Err(internal());
-        }
-        offset = end;
-    }
-    if offset != bytes.len() {
-        return Err(internal());
-    }
+    compare_retained_bytes(source, authorization, bytes, control)?;
     #[cfg(test)]
     crate::work_bounds::stage(crate::work_bounds::Stage::CandidateParse);
     let output = crate::message::parse(bytes, control).map_err(|e| {
@@ -394,15 +355,45 @@ pub(crate) fn verify_candidate(
     compare(source, authorization, 0, &output, 0, control)?;
     #[cfg(test)]
     crate::work_bounds::stage(crate::work_bounds::Stage::FixedPoint);
-    let fixed = independent(&output, control)?;
-    if !fixed.claims.is_empty()
-        || !fixed.stripped.is_empty()
-        || fixed.expected_length != bytes.len()
-    {
+    verify_fixed_point(&output, control)
+}
+
+fn compare_retained_bytes(
+    source: &Message<'_>,
+    authorization: &Authorization,
+    bytes: &[u8],
+    control: &RunControl,
+) -> Result<(), PreparationError> {
+    let mut offset = 0usize;
+    let mut source_end = 0;
+    for span in RetainedSpans::new(source, authorization) {
+        control.checkpoint()?;
+        let span = span?;
+        if span.start < source_end {
+            return Err(internal());
+        }
+        source_end = span.end;
+        let expected = source.input.get(span).ok_or_else(internal)?;
+        let end = offset.checked_add(expected.len()).ok_or_else(internal)?;
+        let actual = bytes.get(offset..end).ok_or_else(internal)?;
+        if !equal(expected, actual, control)? {
+            return Err(internal());
+        }
+        offset = end;
+    }
+    if offset != bytes.len() {
         return Err(internal());
     }
+    Ok(())
+}
+
+fn verify_fixed_point(output: &Message<'_>, control: &RunControl) -> Result<(), PreparationError> {
+    let fixed = independent(output, control)?;
+    // Every removed entity and stripped field owns a nonempty span. Checking
+    // ordered contiguous coverage also detects discarded bytes with no claim,
+    // such as a whitespace-only epilogue.
     let mut cursor = 0;
-    for span in RetainedSpans::new(&output, &fixed) {
+    for span in RetainedSpans::new(output, &fixed) {
         control.checkpoint()?;
         let span = span?;
         if span.start != cursor {
@@ -410,7 +401,7 @@ pub(crate) fn verify_candidate(
         }
         cursor = span.end;
     }
-    if cursor != bytes.len() {
+    if cursor != output.input.len() {
         return Err(internal());
     }
     Ok(())
@@ -580,6 +571,21 @@ mod tests {
     pub(super) fn source(control: &RunControl) -> Message<'static> {
         crate::message::parse(b"Content-Type: multipart/alternative; boundary=B\r\n\r\n--B\r\nContent-Type: text/plain\r\n\r\nplain\r\n--B\r\nContent-Type: text/html\r\n\r\n<p>html</p>\r\n--B--\r\n", control).unwrap()
     }
+
+    #[test]
+    fn independent_authorization_rejects_each_disallowed_retained_media_fact() {
+        let control = RunControl::default();
+        let mut tree = source(&control);
+        assert!(authorize_deletions(&tree, &[], &control).is_ok());
+        // Model a wrong parser fact to exercise the verifier independently.
+        for media in ["multipart/signed", "multipart/report"] {
+            tree.nodes[0].media = media.to_owned();
+            assert!(
+                authorize_deletions(&tree, &[], &control).is_err(),
+                "{media}"
+            );
+        }
+    }
     #[test]
     fn z2_compare_rejects_retained_epilogues_and_changed_suffixes() {
         let control = RunControl::default();
@@ -599,6 +605,59 @@ mod tests {
             let output = crate::message::parse(&bytes, &control).unwrap();
             assert!(compare(&message, &proof, 0, &output, 0, &control).is_err());
         }
+    }
+
+    #[test]
+    fn structure_check_rejects_single_forged_parser_facts() {
+        let control = RunControl::default();
+        let message = source(&control);
+        let proof = authorize_deletions(&message, &[], &control).unwrap();
+        for defect in 0..6 {
+            let mut output = source(&control);
+            let node = &mut output.nodes[0];
+            match defect {
+                0 => node.media = "multipart/mixed".to_owned(),
+                1 => node.root = false,
+                2 => node.envelope = 0..1,
+                3 => node.separator = 0..0,
+                _ => {
+                    let Kind::Multipart { children, .. } = &mut node.kind else {
+                        panic!("Expected a multipart fixture");
+                    };
+                    if defect == 4 {
+                        children[0].opening.start += 1;
+                    } else {
+                        children[0].framing = 0..0;
+                    }
+                }
+            }
+            assert!(
+                compare(&message, &proof, 0, &output, 0, &control).is_err(),
+                "defect {defect}"
+            );
+        }
+    }
+
+    #[test]
+    fn structure_check_follows_forwarded_mail_and_ignores_only_stale_fields() {
+        let control = RunControl::default();
+        let forwarded =
+            include_bytes!("../../../tests/contract/mime/golden/05-forwarded-inline-message.eml");
+        let tree = crate::message::parse(forwarded, &control).unwrap();
+        let proof = authorize_deletions(&tree, &[], &control).unwrap();
+        compare(&tree, &proof, 0, &tree, 0, &control).unwrap();
+
+        let golden = source(&control);
+        let with_stale = [
+            b"DKIM-Signature: stale\r\n".as_slice(),
+            golden.input,
+            b"\r\n",
+        ]
+        .concat();
+        let tree = crate::message::parse(&with_stale, &control).unwrap();
+        let proof = authorize_deletions(&tree, &[], &control).unwrap();
+        assert!(proof.stripped.contains("dkim-signature"));
+        compare(&tree, &proof, 0, &golden, 0, &control).unwrap();
     }
     #[test]
     fn rejects_forged_kept_html_even_when_plain_survives() {
@@ -688,7 +747,7 @@ mod span_tests {
     fn corrupt_retained_sequences_cannot_authorize_missing_duplicate_or_reordered_bytes() {
         let control = RunControl::default();
         let message = super::tests::source(&control);
-        for mutation in 0..4 {
+        for mutation in 0..3 {
             let mut proof = authorize_deletions(&message, &[], &control).unwrap();
             let children = &mut proof.nodes[0].as_mut().unwrap().children;
             match mutation {
@@ -696,19 +755,44 @@ mod span_tests {
                     children.remove(0);
                 }
                 1 => children.push(children[0]),
-                2 => children.swap(0, 1),
-                _ => {
-                    proof.expected_length += 1;
-                }
+                _ => children.swap(0, 1),
             }
             assert!(verify_candidate(&message, &proof, message.input, &control).is_err());
         }
         let proof = authorize_deletions(&message, &[], &control).unwrap();
+        verify_candidate(&message, &proof, message.input, &control).unwrap();
+        let mut overwritten = message.input.to_vec();
+        let body = b"plain\r\n--B";
+        let position = message
+            .input
+            .windows(body.len())
+            .position(|window| window == body)
+            .unwrap();
+        overwritten[position] = b'P';
         for changed in [
+            overwritten,
             message.input[..message.input.len() - 1].to_vec(),
             [message.input, b"extra"].concat(),
         ] {
-            assert!(verify_candidate(&message, &proof, &changed, &control).is_err());
+            assert!(compare_retained_bytes(&message, &proof, &changed, &control).is_err());
         }
+    }
+    #[test]
+    fn fixed_point_refuses_candidate_that_still_requires_removal_or_stripping() {
+        let control = RunControl::default();
+        let input = include_bytes!("../../../tests/contract/mime/inputs/01-gmail-attachment.eml");
+        let golden = include_bytes!("../../../tests/contract/mime/golden/01-gmail-attachment.eml");
+        let candidate = crate::message::parse(input, &control).unwrap();
+        assert!(verify_fixed_point(&candidate, &control).is_err());
+        let candidate = crate::message::parse(golden, &control).unwrap();
+        verify_fixed_point(&candidate, &control).unwrap();
+        let stale = [
+            b"DKIM-Signature: stale\r\n".as_slice(),
+            golden,
+            b"obsolete epilogue\r\n",
+        ]
+        .concat();
+        let candidate = crate::message::parse(&stale, &control).unwrap();
+        assert!(verify_fixed_point(&candidate, &control).is_err());
     }
 }

@@ -129,3 +129,92 @@ impl RunOutcome {
             )
     }
 }
+
+/// Observed preparation facts for offering the create capability.
+pub enum CopyPreview<'a> {
+    /// No preview has settled yet.
+    Pending(Option<&'a RunStart>),
+    /// Outcomes available from the settled preview.
+    Settled(&'a [SettledItem], Option<&'a RunOutcome>),
+    /// Retry a cooperatively stopped create.
+    Retry,
+    /// The adapter has no current preview or retry to offer.
+    Inactive,
+}
+
+/// Decision for offering create. Actual execution must independently admit the
+/// current request and verify the native bindings.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CopyAvailability {
+    /// Offer create with the selected inputs.
+    Available,
+    /// There are no selected inputs.
+    NoSelection,
+    /// A core observation proved that the requested save folder is unavailable.
+    SaveFolderUnavailable,
+    /// An explicit save folder needs its first observation.
+    AwaitingSaveFolder,
+    /// The preview established a blocking failure.
+    BlockedPreview,
+    /// The settled preview has no actionable items.
+    NoActionableItems,
+    /// No preview or retry is available.
+    Inactive,
+}
+
+impl CopyPreview<'_> {
+    /// Decide from observed facts without performing filesystem operations.
+    pub fn availability(
+        self,
+        selected: bool,
+        explicit_output: bool,
+        start: Option<&RunStart>,
+        failure: Option<&OperationFailure>,
+    ) -> CopyAvailability {
+        use CopyAvailability::*;
+        if !selected {
+            return NoSelection;
+        }
+        if save_folder_unavailable(start, failure) {
+            return SaveFolderUnavailable;
+        }
+        match self {
+            Self::Retry => Available,
+            Self::Pending(None) if explicit_output => AwaitingSaveFolder,
+            Self::Pending(start) => {
+                if vocabulary::blocks_copy(
+                    start
+                        .and_then(|s| s.run_error.as_ref())
+                        .map(OperationFailure::code),
+                ) {
+                    BlockedPreview
+                } else {
+                    Available
+                }
+            }
+            Self::Settled(items, summary) => {
+                let error = summary
+                    .and_then(RunOutcome::run_error)
+                    .map(OperationFailure::code);
+                if vocabulary::blocks_copy(error) {
+                    BlockedPreview
+                } else if vocabulary::can_offer_copy(items.iter().map(SettledItem::outcome), error)
+                {
+                    Available
+                } else {
+                    NoActionableItems
+                }
+            }
+            Self::Inactive => Inactive,
+        }
+    }
+}
+
+/// Save-folder availability reported by core, independent of screen state.
+pub fn save_folder_unavailable(
+    start: Option<&RunStart>,
+    failure: Option<&OperationFailure>,
+) -> bool {
+    start.is_some_and(|start| start.output_unavailable)
+        || failure.is_some_and(OperationFailure::is_save_folder_unavailable)
+}

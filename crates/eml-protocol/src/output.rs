@@ -4,6 +4,7 @@ use std::io::{self, Write};
 
 /// Maximum encoded protocol line, including its terminating LF byte.
 pub const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_JSON_PAYLOAD_BYTES: usize = MAX_LINE_BYTES - b"\n".len();
 /// Strict upper bound on encoded events retained/delivered for one run.
 pub const MAX_RUN_BYTES: usize = 256 * 1024 * 1024;
 
@@ -38,10 +39,7 @@ impl<W: Write> EventSink for JsonSink<W> {
             ));
         }
         let result = (|| {
-            let mut buffer = LimitedBuffer {
-                bytes: Vec::new(),
-                limit: MAX_LINE_BYTES - 1,
-            };
+            let mut buffer = LimitedBuffer::new(MAX_JSON_PAYLOAD_BYTES);
             crate::event::write_json(&mut buffer, event).map_err(io::Error::other)?;
             buffer.bytes.push(b'\n');
             let total = self
@@ -73,7 +71,7 @@ mod tests {
     use super::*;
     fn expected_json_start() -> String {
         format!(
-            "{{\"type\":\"start\",\"protocol\":1,\"program\":\"emlattachmentremover\",\"version\":\"{}\",\"dry_run\":true,\"total\":1,\"collection_complete\":true}}\n",
+            "{{\"type\":\"start\",\"protocol\":2,\"program\":\"emlattachmentremover\",\"version\":\"{}\",\"dry_run\":true,\"total\":1,\"collection_complete\":true}}\n",
             env!("CARGO_PKG_VERSION")
         )
     }
@@ -83,7 +81,7 @@ mod tests {
         sink.emit(Event::Start(&start())).unwrap();
         let writer = sink.into_inner();
         let expected = format!(
-            "{{\"type\":\"start\",\"protocol\":1,\"program\":\"emlattachmentremover\",\"version\":\"{}\",\"dry_run\":true,\"total\":1,\"collection_complete\":true}}\n",
+            "{{\"type\":\"start\",\"protocol\":2,\"program\":\"emlattachmentremover\",\"version\":\"{}\",\"dry_run\":true,\"total\":1,\"collection_complete\":true}}\n",
             env!("CARGO_PKG_VERSION")
         );
         assert_eq!(writer.bytes, expected.as_bytes());
@@ -128,10 +126,8 @@ mod tests {
     #[test]
     fn exact_line_bound_reserves_lf_and_one_more_byte_is_rejected() {
         assert_eq!(MAX_LINE_BYTES, 67_108_864);
-        let mut buffer = LimitedBuffer {
-            bytes: Vec::new(),
-            limit: MAX_LINE_BYTES - 1,
-        };
+        assert_eq!(MAX_JSON_PAYLOAD_BYTES, 67_108_863);
+        let mut buffer = LimitedBuffer::new(MAX_JSON_PAYLOAD_BYTES);
         let chunk = vec![b'x'; 65_536];
         while buffer.bytes.len() + chunk.len() < MAX_LINE_BYTES {
             buffer.write_all(&chunk).unwrap();
@@ -147,8 +143,16 @@ mod tests {
     }
     #[test]
     fn run_bound_failure_happens_before_output_and_does_not_restart() {
+        assert_eq!(MAX_RUN_BYTES, 268_435_456);
         let mut sink = JsonSink::new(Writer::default());
-        sink.attempted_bytes = MAX_RUN_BYTES - 1;
+        let line = expected_json_start();
+        sink.attempted_bytes = MAX_RUN_BYTES - line.len() - 1;
+        sink.emit(Event::Start(&start())).unwrap();
+        assert_eq!(sink.writer.bytes, line.as_bytes());
+        assert_eq!(sink.attempted_bytes, MAX_RUN_BYTES - 1);
+        // The entire next record would reach the exclusive ceiling.
+        let mut sink = JsonSink::new(Writer::default());
+        sink.attempted_bytes = MAX_RUN_BYTES - line.len();
         assert!(sink.emit(Event::Start(&start())).is_err());
         assert!(sink.writer.bytes.is_empty());
         assert_eq!(sink.writer.flush_calls, 0);

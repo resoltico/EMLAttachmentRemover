@@ -286,16 +286,7 @@ fn run_failure(batch: &Batch) -> Option<OperationFailure> {
     })
 }
 pub(super) fn folder_unavailable(batch: &Batch) -> bool {
-    let slot = batch.create.as_ref().or(batch.check.as_ref());
-    slot.is_some_and(|slot| {
-        slot.completion
-            .as_ref()
-            .and_then(|c| c.failure.as_ref())
-            .is_some_and(eml_core::OperationFailure::is_save_folder_unavailable)
-            || slot.report.as_ref().is_some_and(|r| {
-                r.with_report(|report| report.start().is_some_and(|s| s.output_unavailable))
-            })
-    })
+    batch.with_copy_observations(eml_core::save_folder_unavailable)
 }
 fn folder_notice(batch: &Batch) -> String {
     if folder_unavailable(batch) {
@@ -313,14 +304,18 @@ pub(super) fn banner(batch: &Batch) -> String {
     if slot.launch_error {
         return words::LAUNCH_FAILED.into();
     }
-    if slot
-        .completion
-        .as_ref()
-        .is_some_and(|c| c.state == crate::worker::WorkerState::Panicked)
-    {
-        return words::STOPPED_UNEXPECTEDLY.into();
+    if let Some(error) = run_failure(batch) {
+        return error.explanation();
     }
-    run_failure(batch).map_or_else(String::new, |error| error.explanation())
+    if slot.completion.as_ref().is_some_and(|c| {
+        matches!(
+            c.state,
+            crate::worker::WorkerState::Panicked | crate::worker::WorkerState::Incomplete
+        )
+    }) {
+        return eml_core::vocabulary::RUN_INCOMPLETE.into();
+    }
+    String::new()
 }
 impl crate::DesktopController {
     pub(super) fn refresh(&self) {
@@ -582,10 +577,10 @@ impl crate::DesktopController {
                 .borrow()
                 .as_ref()
                 .filter(|(_, at)| now_ms().saturating_sub(*at) < 6000)
-                .map_or(String::new(), |(text, _)| text.clone())
+                .map_or(String::new(), |(notice, _)| notice.text().to_owned())
                 .into(),
             primary: if state == State::Stopped {
-                wording::CONTINUE.into()
+                eml_core::vocabulary::CONTINUE_COPY.into()
             } else {
                 eml_core::vocabulary::remove_attachments_label(inventory.and_then(|(total, _)| {
                     eml_core::vocabulary::create_scope(
@@ -600,6 +595,17 @@ impl crate::DesktopController {
                 let unavailable = folder_notice(&r.batch);
                 if !unavailable.is_empty() {
                     unavailable
+                } else if r
+                    .batch
+                    .create
+                    .as_ref()
+                    .or(r.batch.check.as_ref())
+                    .and_then(|slot| slot.completion.as_ref())
+                    .is_some_and(|completion| {
+                        matches!(completion.capture, worker::ReportCapture::Failed)
+                    })
+                {
+                    eml_core::vocabulary::REPORT_CAPTURE_FAILED.into()
                 } else if r.preferences.unreadable() {
                     wording::SETTINGS_UNREADABLE.into()
                 } else {

@@ -185,6 +185,15 @@ impl Preferences {
 mod tests {
     use super::*;
 
+    #[test]
+    fn missing_settings_and_unreadable_settings_have_distinct_status() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        assert!(!Preferences::load(path.clone()).unreadable());
+        std::fs::create_dir(&path).unwrap();
+        assert!(Preferences::load(path).unreadable());
+    }
+
     fn assert_native_folder_round_trip(first: PathBuf, second: PathBuf, report: PathBuf) {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("settings.json");

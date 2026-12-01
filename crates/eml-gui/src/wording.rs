@@ -182,8 +182,6 @@ pub(super) fn controls() -> crate::AppWords {
 pub(super) const BUSY_ADDING: &str = "Wait for this batch to finish before adding more emails.";
 pub(super) const NEXT_TO: &str = "Next to originals";
 pub(super) const ABSOLUTE_REPORT: &str = "Choose an absolute report path.";
-pub(super) const REPORT_SAVED: &str = "Report saved.";
-pub(super) const CONTINUE: &str = "Continue";
 pub(super) const SETTINGS_UNREADABLE: &str =
     "Saved settings couldn't be read; using Next to originals.";
 pub(super) fn footer(state: State) -> String {
@@ -241,8 +239,6 @@ pub(super) const MISSING: &str = "No longer found";
 pub(super) const MISSING_DETAIL: &str = "This file was no longer there when the copies were made.";
 pub(super) const START_FAILED: &str = "Couldn’t copy";
 pub(super) const LAUNCH_FAILED: &str = "Couldn’t start processing. Try again.";
-pub(super) const STOPPED_UNEXPECTEDLY: &str =
-    "Processing stopped unexpectedly. Results shown may be incomplete. Save Report… for details.";
 pub(super) const STARTING: &str = "Starting…";
 pub(super) const CHECK_METADATA: &str = "Metadata from: read-only check\n";
 pub(super) const CREATE_METADATA: &str = "Metadata from: attachment removal\n";
@@ -323,4 +319,21 @@ pub(super) fn copyright() -> String {
         .find(|line| line.starts_with("Copyright"))
         .expect("Project notice must include the owner copyright")
         .to_owned()
+}
+
+#[test]
+fn estimate_wording_covers_unknown_subminute_and_rounded_minutes() {
+    for (seconds, expected) in [
+        (None, "Estimating time…"),
+        (Some(59), "Less than a minute"),
+        (Some(60), "About 1 minute"),
+        (Some(61), "About 2 minutes"),
+    ] {
+        assert_eq!(estimate(seconds), expected);
+    }
+}
+
+#[test]
+fn suggested_report_name_keeps_the_supplied_date_and_jsonl_suffix() {
+    assert_eq!(report_filename("2026-01-02"), "EML emails 2026-01-02.jsonl");
 }

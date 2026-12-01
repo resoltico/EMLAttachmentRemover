@@ -95,7 +95,8 @@ fn payload_work_is_linear_at_shallow_middle_and_admitted_deep_shapes() {
                 bytes.len()
             );
             let m = measured();
-            assert!(m.max_unit <= crate::PREPARATION_CHUNK_BYTES, "{m:?}");
+            // Both fixtures have enough retained bytes for a full work unit.
+            assert_eq!(m.max_unit, 65_536, "{m:?}");
             for stage in [Stage::SourceParse, Stage::CandidateParse] {
                 let physical = m.bytes.get(&(stage, Work::Physical)).copied().unwrap_or(0);
                 let classification = m

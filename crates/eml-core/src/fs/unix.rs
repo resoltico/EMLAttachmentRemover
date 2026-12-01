@@ -54,10 +54,15 @@ pub(super) fn directory_identity(directory: &Directory) -> io::Result<Identity> 
     identity(&stat)
 }
 pub(super) fn name_limit(directory: &Directory) -> io::Result<usize> {
-    Ok(usize::try_from(fs::fstatvfs(&directory.0)?.f_namemax)
+    Ok(usable_name_limit(fs::fstatvfs(&directory.0)?.f_namemax))
+}
+fn usable_name_limit(observed: u64) -> usize {
+    use std::num::NonZeroUsize;
+
+    usize::try_from(observed)
         .ok()
-        .filter(|value| *value > 0)
-        .unwrap_or(255))
+        .and_then(NonZeroUsize::new)
+        .map_or(255, NonZeroUsize::get)
 }
 pub(super) fn sync_directory(directory: &Directory) -> io::Result<()> {
     Ok(fs::fsync(&directory.0)?)
@@ -193,9 +198,88 @@ fn publish_with(
         Err(error) => Err(error.into()),
     }
 }
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn name_limit_preserves_positive_values_and_defaults_when_absent() {
+        for (observed, expected) in [(0, 255), (1, 1), (31, 31), (255, 255), (1024, 1024)] {
+            assert_eq!(usable_name_limit(observed), expected);
+        }
+        #[cfg(target_pointer_width = "32")]
+        assert_eq!(usable_name_limit(u64::from(u32::MAX) + 1), 255);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn directory_sync_preserves_native_procfs_failure() {
+        let proc_self = open_directory(None, Path::new("/proc/self"), true).unwrap();
+        assert_eq!(
+            fs::fstatfs(&proc_self.0).unwrap().f_type,
+            fs::PROC_SUPER_MAGIC
+        );
+        assert_eq!(
+            sync_directory(&proc_self).unwrap_err().raw_os_error(),
+            Some(rustix::io::Errno::INVAL.raw_os_error())
+        );
+
+        let root = tempfile::tempdir().unwrap();
+        let ordinary = open_directory(None, root.path(), true).unwrap();
+        sync_directory(&ordinary).unwrap();
+    }
+
+    #[test]
+    fn staging_creation_is_exclusive_and_close_on_exec() {
+        use std::io::Write;
+
+        let root = tempfile::tempdir().unwrap();
+        let directory = open_directory(None, root.path(), true).unwrap();
+        let name = OsStr::new("candidate");
+        let mut file = create_file(&directory, name).unwrap();
+        assert!(
+            rustix::io::fcntl_getfd(&file)
+                .unwrap()
+                .contains(rustix::io::FdFlags::CLOEXEC)
+        );
+        file.write_all(b"owned staging bytes").unwrap();
+        assert_eq!(
+            create_file(&directory, name).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(
+            std::fs::read(root.path().join(name)).unwrap(),
+            b"owned staging bytes"
+        );
+    }
+
+    #[test]
+    fn directory_open_preserves_native_handle_flags_and_no_follow() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = open_directory(None, root.path(), true).unwrap();
+        assert!(
+            fs::fcntl_getfl(&directory.0)
+                .unwrap()
+                .contains(OFlags::NONBLOCK)
+        );
+        assert!(
+            rustix::io::fcntl_getfd(&directory.0)
+                .unwrap()
+                .contains(rustix::io::FdFlags::CLOEXEC)
+        );
+
+        let file = root.path().join("file");
+        std::fs::write(&file, b"ordinary file").unwrap();
+        assert_eq!(
+            open_directory(None, &file, true).err().unwrap().kind(),
+            io::ErrorKind::NotADirectory
+        );
+        std::os::unix::fs::symlink(".", root.path().join("alias")).unwrap();
+        assert!(open_directory(Some(&directory), Path::new("alias"), true).is_ok());
+        assert!(open_directory(Some(&directory), Path::new("alias"), false).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn unsupported_rename_falls_back_without_replacing_an_existing_name() {
         let root = tempfile::tempdir().unwrap();

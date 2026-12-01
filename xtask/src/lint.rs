@@ -77,6 +77,7 @@ pub(crate) fn run() -> Result<()> {
         "*_test.py",
     ]))?;
     command(Command::new("python3").arg("install/check-sync.py"))?;
+    command(Command::new("python3").arg("scripts/mutation_campaign_test.py"))?;
     let analyzer = crate::tools::read()?
         .get("psscriptanalyzer")
         .ok_or("missing psscriptanalyzer tool pin")?

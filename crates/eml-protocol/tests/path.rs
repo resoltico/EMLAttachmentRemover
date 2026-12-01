@@ -1,6 +1,8 @@
 //! Output transport oracles contain independently reviewed native bytes, not file I/O.
 #![cfg(any(unix, windows))]
+use base64::{Engine, engine::general_purpose::STANDARD};
 use eml_protocol::PathValue;
+use eml_protocol::records::{NativePathRecord, PathEncoding};
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -73,4 +75,33 @@ fn distinct_core_display_and_native_facts_match_hand_authored_wire_bytes() {
     let expected =
         r#"{"display":"request alias","native":{"encoding":"windows-utf16le","base64":"QQA="}}"#;
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn record_navigation_rejects_foreign_native_units_and_enforces_exact_byte_budget() {
+    let (native, foreign) = if cfg!(windows) {
+        (PathEncoding::WindowsUtf16Le, PathEncoding::UnixBytes)
+    } else {
+        (PathEncoding::UnixBytes, PathEncoding::WindowsUtf16Le)
+    };
+    // Both encodings could interpret these two nonzero bytes.
+    let small = |encoding| NativePathRecord {
+        encoding,
+        base64: "YWE=".into(),
+    };
+    assert!(small(native).native_path().is_some());
+    assert!(small(foreign).native_path().is_none());
+    let bytes = vec![b'a'; 8_388_608 + 2];
+    let exact = NativePathRecord {
+        encoding: native,
+        base64: STANDARD.encode(&bytes[..8_388_608]),
+    };
+    assert!(exact.native_path().is_some());
+    for excess in [1, 2] {
+        let oversized = NativePathRecord {
+            encoding: native,
+            base64: STANDARD.encode(&bytes[..8_388_608 + excess]),
+        };
+        assert!(oversized.native_path().is_none());
+    }
 }

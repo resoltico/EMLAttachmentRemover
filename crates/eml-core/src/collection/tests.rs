@@ -174,6 +174,56 @@ fn repeated_unadmitted_inputs_do_not_gain_an_operational_dedupe_key() {
     drop(found);
     root.close().unwrap();
 }
+
+#[test]
+fn a_reopened_source_root_with_another_identity_is_not_walked() {
+    let root = scratch();
+    for (name, child) in [
+        ("source", "original.eml"),
+        ("replacement", "substituted.eml"),
+        ("later", "unrelated.eml"),
+    ] {
+        std::fs::create_dir(root.path().join(name)).unwrap();
+        std::fs::write(root.path().join(name).join(child), b"owned").unwrap();
+    }
+    std::fs::write(root.path().join("first.eml"), b"owned").unwrap();
+    let mut req = request(root.path(), OutputLocation::BesideSource);
+    req.paths = ["first.eml", "source", "later"].map(PathBuf::from).to_vec();
+    let first_observations = std::cell::Cell::new(0);
+    let found = collect_with_hash(&req, &RunControl::default(), |path| {
+        if Path::new(path).file_name() == Some(OsStr::new("first.eml")) {
+            let count = first_observations.get() + 1;
+            first_observations.set(count);
+            // The first hash binds the selection. The second records the
+            // first file after every root's original identity has been held.
+            if count == 2 {
+                std::fs::rename(root.path().join("source"), root.path().join("original")).unwrap();
+                std::fs::rename(root.path().join("replacement"), root.path().join("source"))
+                    .unwrap();
+            }
+        }
+        0
+    })
+    .unwrap();
+    assert_eq!(first_observations.get(), 2);
+    assert_eq!(found.state(), CollectionState::InputAdmissionFailed);
+    assert!(!found.collection_complete());
+    assert_eq!(found.examined_entries(), 0);
+    let [first, refused] = found.items() else {
+        panic!("Only the first file and refused root should be reported");
+    };
+    assert!(matches!(
+        first.observation(),
+        CollectedObservation::File { .. }
+    ));
+    let CollectedObservation::Failed(error) = refused.observation() else {
+        panic!("The rebound source root should be refused");
+    };
+    assert_eq!(error.code(), ErrorCode::SourceChanged);
+    assert_eq!(error.phase(), ErrorPhase::Collection);
+    assert!(root.path().join("original/original.eml").is_file());
+    assert!(root.path().join("source/substituted.eml").is_file());
+}
 #[test]
 fn late_explicit_root_failure_is_not_hidden_by_an_earlier_walked_file() {
     let root = scratch();
@@ -316,8 +366,49 @@ fn cross_anchor_directory_routes_walk_independently_then_compare_leaf_bindings()
     assert_eq!(found.items().len(), 1);
     assert_eq!(found.request_index(0), Some(1));
     assert_eq!(found.items()[0].origin(), SourceOrigin::Walked);
+    assert_eq!(
+        found.source_path_bytes(),
+        root.path()
+            .join("source/a.eml")
+            .as_os_str()
+            .as_encoded_bytes()
+            .len()
+    );
     drop(found);
     root.close().unwrap();
+}
+
+#[test]
+fn duplicate_walked_file_prefers_the_nearer_selected_directory() {
+    let root = scratch();
+    std::fs::create_dir_all(root.path().join("source/nested")).unwrap();
+    std::fs::write(root.path().join("source/nested/a.eml"), b"owned").unwrap();
+    for paths in [["source", "source/nested"], ["source/nested", "source"]] {
+        let mut req = request(root.path(), OutputLocation::BesideSource);
+        req.paths = paths.map(PathBuf::from).to_vec();
+        let found = collect_with_hash(&req, &RunControl::default(), |_| 0).unwrap();
+        assert!(found.collection_complete());
+        assert_eq!(found.items().len(), 1);
+        let selected = found.request_index(0).unwrap();
+        assert_eq!(req.paths[selected], Path::new("source/nested"));
+        assert_eq!(found.items()[0].relative_path(), Path::new("a.eml"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn colliding_hashes_do_not_evict_a_source_before_its_next_observation() {
+    let root = scratch();
+    for name in ["a.eml", "b.eml"] {
+        std::fs::write(root.path().join(name), b"owned").unwrap();
+    }
+    let mut req = request(root.path(), OutputLocation::BesideSource);
+    req.paths = vec!["a.eml".into(), "b.eml".into(), root.path().join("a.eml")];
+    let found = collect_with_hash(&req, &RunControl::default(), |_| 0).unwrap();
+    assert!(found.collection_complete());
+    assert_eq!(found.items().len(), 2);
+    assert_eq!(found.request_index(0), Some(2));
+    assert_eq!(found.request_index(1), Some(1));
 }
 
 #[test]
@@ -360,4 +451,69 @@ fn changed_signature_for_one_parent_and_basename_keeps_the_original_version_and_
             .count(),
         1
     );
+}
+
+#[test]
+fn a_preferred_spelling_cannot_erase_an_observed_source_version_conflict() {
+    let root = scratch();
+    let source = root.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("a.eml"), b"owned").unwrap();
+    let mut request = request(root.path(), OutputLocation::BesideSource);
+    request.paths.push("source/a.eml".into());
+    let control = RunControl::default();
+    let context = WorkingContext::capture(root.path()).unwrap();
+    let parent = context.observe(Path::new("source")).ok().unwrap().identity;
+    let signature = context
+        .observe(Path::new("source/a.eml"))
+        .ok()
+        .unwrap()
+        .file
+        .unwrap();
+    let mut result = CollectedSources::empty(&request);
+    result.context = Some(context);
+    result.roots = vec![
+        Root {
+            request_index: 0,
+            kind: RootKind::Directory(parent),
+        },
+        Root {
+            request_index: 1,
+            kind: RootKind::File(signature, parent),
+        },
+    ];
+    let mut collector = Collector {
+        result,
+        control: &control,
+        hash: |_: &OsStr| 0,
+        entries: HashMap::new(),
+        unknown: false,
+    };
+    let observed = CollectedObservation::File { signature, parent };
+    let mut changed = signature;
+    changed.size += 1;
+    collector.push(0, "a.eml".into(), SourceOrigin::Walked, observed.clone());
+    collector.push(
+        0,
+        "a.eml".into(),
+        SourceOrigin::Walked,
+        CollectedObservation::File {
+            signature: changed,
+            parent,
+        },
+    );
+    let row = &collector.result.items()[0];
+    assert_eq!(
+        row.version_failure().unwrap().code(),
+        ErrorCode::SourceChanged
+    );
+    collector.push(1, PathBuf::new(), SourceOrigin::Explicit, observed);
+    assert_eq!(collector.result.items().len(), 1);
+    let row = &collector.result.items()[0];
+    assert_eq!(row.origin(), SourceOrigin::Walked);
+    assert_eq!(
+        row.version_failure().unwrap().code(),
+        ErrorCode::SourceChanged
+    );
+    assert_eq!(std::fs::read(source.join("a.eml")).unwrap(), b"owned");
 }

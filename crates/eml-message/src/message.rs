@@ -92,3 +92,12 @@ pub(crate) use parse::parse;
 
 #[cfg(test)]
 mod differential;
+
+#[cfg(test)]
+#[test]
+fn previous_terminator_does_not_cross_a_child_start() {
+    assert_eq!(previous_terminator(b"x\r\n", 3, 1), 1);
+    assert_eq!(previous_terminator(b"x\r\n", 3, 2), 2);
+    assert_eq!(previous_terminator(b"x\n", 2, 2), 2);
+    assert_eq!(previous_terminator(b"xy", 2, 1), 2);
+}

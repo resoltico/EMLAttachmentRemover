@@ -13,6 +13,7 @@ defaults:
   run:
     shell: bash
 env:
+  MUTATION_SHARD_COUNT: 32
   EML_SOURCE_REVISION: ${{ github.sha }}
 jobs:
   fuzz:
@@ -35,7 +36,7 @@ jobs:
         id: tools
         shell: bash
         run: cargo xtask tool-versions >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-fuzz@${{ steps.tools.outputs.cargo_fuzz }}
       - run: rustup toolchain install ${{ steps.tools.outputs.fuzz_compiler }} --profile minimal
@@ -59,42 +60,123 @@ jobs:
             ~/.cargo/git
             fuzz/target
           key: ${{ steps.cache.outputs.cache-primary-key }}
-  mutation:
+  inventory:
     runs-on: ubuntu-26.04
-    timeout-minutes: 300
-    strategy:
-      fail-fast: false
-      matrix:
-        # 2,848 listed mutants / 16 = 178; see CONTRIBUTING for measured sizing.
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    timeout-minutes: 15
+    outputs:
+      shards: ${{ steps.discover.outputs.shards }}
+      cargo_mutants: ${{ steps.tools.outputs.cargo_mutants }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Restore locked mutation crate archives
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: mutation-cache
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: cargo-test-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'xtask/tools.toml') }}
-          restore-keys: cargo-test-${{ runner.os }}-${{ runner.arch }}-
-      - name: Native prerequisites
-        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libwayland-dev pkg-config
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: cargo-mutation-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Fetch locked mutation dependencies
+        id: fetch-mutation-dependencies
+        if: steps.mutation-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: cargo fetch --locked --target x86_64-unknown-linux-gnu
+      - name: Save locked mutation crate archives
+        if: github.ref == 'refs/heads/main' && steps.fetch-mutation-dependencies.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: ${{ steps.mutation-cache.outputs.cache-primary-key }}
       - name: Read tool versions
         id: tools
         run: cargo xtask tool-versions >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-mutants@${{ steps.tools.outputs.cargo_mutants }}
+      - name: Discover the locked mutation selection
+        id: discover
+        run: cargo mutants --list --json | python3 scripts/check-mutation-campaign.py discover
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mutation-inventory-${{ github.run_id }}-${{ github.run_attempt }}
+          path: inventory.json
+          if-no-files-found: error
+  mutation:
+    name: Mutation shard ${{ matrix.shard }}
+    needs: inventory
+    runs-on: ubuntu-26.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.inventory.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # cargo-mutants builds its own temporary tree without the checkout's target.
+      - name: Restore locked mutation crate archives
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: cargo-mutation-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Native prerequisites
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libwayland-dev pkg-config
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-mutants@${{ needs.inventory.outputs.cargo_mutants }}
       - name: Mutate product code against all product tests
+        id: mutate
         env:
           SHARD: ${{ matrix.shard }}
-        run: cargo mutants --shard "$SHARD/16" --sharding round-robin --jobs 1
+        run: |
+          mutation_exit=0
+          cargo mutants --shard "$SHARD/$MUTATION_SHARD_COUNT" --sharding round-robin --jobs 1 || mutation_exit=$?
+          printf 'exit_code=%s\n' "$mutation_exit" >> "$GITHUB_OUTPUT" ||
+            exit "$((mutation_exit == 0 ? 1 : mutation_exit))"
+          exit "$mutation_exit"
+      - name: Stamp mutation result
+        if: always() && steps.mutate.outputs.exit_code != ''
+        env:
+          SHARD: ${{ matrix.shard }}
+          MUTATION_EXIT_CODE: ${{ steps.mutate.outputs.exit_code }}
+        run: python3 scripts/check-mutation-campaign.py stamp "$SHARD" "$MUTATION_EXIT_CODE"
       - name: Retain mutation results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: mutation-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: mutation-shard-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: mutants.out
           if-no-files-found: error
+  mutation-evidence:
+    name: Mutation campaign evidence
+    if: always()
+    needs: [inventory, mutation]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: mutation-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: mutation-evidence
+      - name: Reconcile results for this attempt
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" > mutation-jobs.json || rm -f mutation-jobs.json
+          python3 scripts/check-mutation-campaign.py verify mutation-evidence mutation-jobs.json

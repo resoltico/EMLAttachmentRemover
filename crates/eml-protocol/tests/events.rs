@@ -1,7 +1,10 @@
 //! Hand-authored protocol output and actual owned-library integration.
-use eml_core::{ExitClass, OutputLocation, RunControl, RunMode, RunRequest, run};
+use eml_core::{Event, EventSink, OutputLocation, RunControl, RunMode, RunRequest, RunResult, run};
 use eml_protocol::JsonSink;
-use std::{fs, path::Path};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 fn root() -> tempfile::TempDir {
     let parent = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/event-tests");
     fs::create_dir_all(&parent).unwrap();
@@ -24,6 +27,63 @@ fn values(bytes: &[u8]) -> Vec<serde_json::Value> {
         .collect()
 }
 #[test]
+fn replaced_destination_mirror_reports_a_wire_address_error_without_a_publication() {
+    struct ReplaceMirror {
+        wire: JsonSink<Vec<u8>>,
+        mirror: PathBuf,
+        former: PathBuf,
+    }
+    impl EventSink for ReplaceMirror {
+        fn emit(&mut self, event: Event<'_>) -> io::Result<()> {
+            if matches!(event, Event::Start(_)) {
+                fs::rename(&self.mirror, &self.former)?;
+                fs::create_dir(&self.mirror)?;
+            }
+            self.wire.emit(event)
+        }
+    }
+
+    let root = root();
+    let source = root.path().join("selected");
+    let output = root.path().join("copies");
+    let mirror = output.join("selected");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir_all(&mirror).unwrap();
+    let message = source.join("a.eml");
+    let input = b"Content-Type: text/plain\r\n\r\nbody\r\n";
+    fs::write(&message, input).unwrap();
+    let request = RunRequest::from_absolute(
+        vec![source],
+        OutputLocation::Directory(output),
+        RunMode::DryRun,
+    )
+    .unwrap();
+    let mut sink = ReplaceMirror {
+        wire: JsonSink::new(Vec::new()),
+        mirror,
+        former: root.path().join("former"),
+    };
+    let outcome = run(&request, &RunControl::default(), &mut sink).unwrap();
+    assert_eq!(outcome.result(), RunResult::Failure);
+    let events = values(&sink.wire.into_inner());
+    assert_eq!(events.len(), 3);
+    assert_eq!(
+        events[1]["error"],
+        serde_json::json!({
+            "code": "ADDRESS_CHANGED",
+            "phase": "address",
+            "detail": "Destination parent differs from its planned binding",
+            "section": null,
+        })
+    );
+    assert_eq!(events[1]["publication"]["state"], "not_published");
+    assert_eq!(events[1]["publication"]["address"], "changed");
+    assert_eq!(events[2]["counts"]["failed"], 1);
+    assert_eq!(fs::read(message).unwrap(), input);
+    assert_eq!(fs::read_dir(sink.mirror).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(sink.former).unwrap().count(), 0);
+}
+#[test]
 fn actual_dry_run_matches_hand_authored_native_path_and_fixed_receipt_golden() {
     let root = root();
     let input = b"Content-Type: text/plain\r\n\r\nbody\r\n";
@@ -32,7 +92,7 @@ fn actual_dry_run_matches_hand_authored_native_path_and_fixed_receipt_golden() {
     let req = request(root.path(), RunMode::DryRun);
     let mut sink = JsonSink::new(Vec::new());
     let outcome = run(&req, &RunControl::default(), &mut sink).unwrap();
-    assert_eq!(outcome.exit_class(), ExitClass::Success);
+    assert_eq!(outcome.result(), RunResult::Success);
     let bytes = sink.into_inner();
     #[cfg(unix)]
     let actual = String::from_utf8(bytes).unwrap();
@@ -88,7 +148,7 @@ fn actual_created_and_up_to_date_wire_fields_come_from_qualified_core_results() 
     for status in ["created", "up_to_date"] {
         let mut sink = JsonSink::new(Vec::new());
         let outcome = run(&req, &RunControl::default(), &mut sink).unwrap();
-        assert_eq!(outcome.exit_class(), ExitClass::Success);
+        assert_eq!(outcome.result(), RunResult::Success);
         let events = values(&sink.into_inner());
         assert_eq!(events.len(), 3);
         let item = &events[1];
@@ -112,7 +172,7 @@ fn actual_created_and_up_to_date_wire_fields_come_from_qualified_core_results() 
         assert_eq!(receipt["namespace_sync"]["state"], "succeeded");
         assert_eq!(receipt["namespace_sync"]["required_edges"], 1);
         assert_eq!(receipt["namespace_sync"]["completed_edges"], 1);
-        assert_eq!(events[2]["exit_code"], 0);
+        assert_eq!(events[2]["result"], "success");
         #[cfg(unix)]
         assert_unix_result_golden(&events, status);
         assert_eq!(
@@ -186,7 +246,7 @@ fn actual_json_lines_keep_raw_unicode_separators_inside_strings() {
     req.paths = vec![name.into()];
     let mut sink = JsonSink::new(Vec::new());
     let outcome = run(&req, &RunControl::default(), &mut sink).unwrap();
-    assert_eq!(outcome.exit_class(), ExitClass::Success);
+    assert_eq!(outcome.result(), RunResult::Success);
     let bytes = sink.into_inner();
     assert!(bytes.windows(2).any(|part| part == [0xc2, 0x85]));
     assert!(bytes.windows(3).any(|part| part == [0xe2, 0x80, 0xa8]));

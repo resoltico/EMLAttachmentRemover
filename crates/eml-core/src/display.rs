@@ -9,7 +9,7 @@ use std::{
 /// Literal `<` is doubled, distinguishing native-unit markers from filename text.
 /// Controls use the same escapes as [`DisplayText`]. Native-unit distinctions are
 /// preserved; this is not a general reversible encoding of control characters,
-/// shell quoting, or an operational path value. Protocol-1 serialization is separate.
+/// shell quoting, or an operational path value. Protocol-2 serialization is separate.
 pub struct DisplayPath<'a>(&'a Path);
 impl<'a> DisplayPath<'a> {
     /// Borrow the native path without resolving or changing its spelling.

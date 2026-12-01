@@ -111,6 +111,7 @@ mod tests {
     fn failed_observations_retain_native_cause_through_inventory_adapter() {
         let error = BoundFileError::from(io::Error::from_raw_os_error(5));
         assert_eq!(error.native_code(), Some(5));
+        assert!(error.to_string().starts_with("File observation failed: "));
         assert_eq!(
             error
                 .source()

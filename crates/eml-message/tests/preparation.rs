@@ -334,6 +334,19 @@ fn changed_root_and_container_stale_fields_are_complete_deletions() {
         ]
     );
 }
+
+#[test]
+fn stale_field_removal_refuses_to_merge_retained_line_endings() {
+    let input = b"Content-Type: multipart/mixed; boundary=B\rContent-Length: 1\r\n\n--B\r\nContent-Type: text/plain\r\n\r\nbody\r\n--B\r\nContent-Type: image/png\r\n\r\ndata\r\n--B--\r\n";
+    assert!(matches!(
+        prepare_message(input, &RunControl::default()),
+        Err(PreparationError::Refused {
+            kind: Refusal::Malformed,
+            section: None,
+            detail: "Removing stale fields would merge retained MIME line endings",
+        })
+    ));
+}
 #[test]
 fn cooperative_preparation_control_is_per_run() {
     let cancelled = RunControl::default();

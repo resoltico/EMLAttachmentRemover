@@ -2,12 +2,14 @@
 
 ## [Unreleased]
 
-- Weekly mutation checks use one worker per shard to reduce test timeouts caused by runner contention.
+- JSON automation and desktop reports now use [protocol 2](docs/protocol.md). Update requests and read the summary's `result` instead of `exit_code`. CLI exit statuses are unchanged.
+- Save Report requires a complete capture of the selected run. Desktop processing and results continue if report capture fails.
+- Weekly verifies all 32 mutation shards against discovery and reports incomplete evidence separately from survivors and timeouts.
 - Refuse emails as malformed when removing stale MIME headers would change retained line endings.
 - The CLI quick start leaves no installer script after success. Save a reviewed copy separately for offline uninstall. A failed Windows installer run keeps a temporary copy for recovery.
 - The Windows CLI installer warns when another executable wins on PATH and prints the full path of the installed copy. [Installation](docs/INSTALL.md#troubleshooting)
-- Refresh Rust dependencies, including clap 4.6.9, ctrlc 3.5.3 and zip 9.8.2. The Slint build graph uses url 2.5.9 to address RUSTSEC-2026-0592.
-- CI uses cargo-deny 0.22.0 with the existing dependency advisory scope and install-action v2.90.8.
+- Refresh the locked dependencies, including Slint 1.19.1, clap 4.6.10, ctrlc 3.5.3 and zip 9.9.0. The Slint build graph retains url 2.5.9 for RUSTSEC-2026-0592.
+- Builds use Rust 1.100.1. CI uses cargo-deny 0.22.2, install-action v2.90.11 and the 2026-11-30 fuzz compiler.
 
 ## [10.0.0] - 2026-11-16
 

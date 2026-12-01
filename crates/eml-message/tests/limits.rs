@@ -171,3 +171,35 @@ fn related_start_identifier_limit_excludes_outer_cfws() {
     accepted(&wire(996));
     limited(&wire(997));
 }
+
+#[test]
+fn forwarded_message_depth_at_and_above_limit() {
+    let wire = |wrappers| {
+        let mut wire = b"Content-Type: message/rfc822\r\n\r\n".repeat(wrappers);
+        wire.extend_from_slice(b"Subject: original\r\n\r\nbody");
+        wire
+    };
+    accepted(&wire(63));
+    limited(&wire(64));
+}
+
+#[test]
+fn multipart_boundary_length_is_nonempty_and_at_most_200_bytes() {
+    let wire = |length| {
+        let boundary = "B".repeat(length);
+        format!(
+            "Content-Type: multipart/mixed; boundary=\"{boundary}\"\r\n\r\n--{boundary}\r\n\r\nbody\r\n--{boundary}--"
+        )
+    };
+    accepted(wire(200).as_bytes());
+    for length in [0, 201] {
+        assert!(matches!(
+            prepare_message(wire(length).as_bytes(), &RunControl::default()),
+            Err(PreparationError::Refused {
+                kind: Refusal::Malformed,
+                detail: "Multipart boundary length is invalid",
+                ..
+            })
+        ));
+    }
+}

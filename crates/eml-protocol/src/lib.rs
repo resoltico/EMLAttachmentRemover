@@ -1,12 +1,14 @@
-//! Protocol-1 wire representation for the native Rust business library.
+//! Protocol-2 wire representation for the native Rust business library.
 //!
 //! Request decoding and native path output are independent of stdin reading,
 //! signals and execution. Successful transport is not filesystem admission or a run.
 #![forbid(unsafe_code)]
 
-/// Protocol 1's canonical program identity, shared by both product adapters.
+/// Protocol 2's canonical program identity, shared by both product adapters.
 /// It identifies the wire contract; it does not imply invoking the CLI binary.
 pub const PROGRAM_ID: &str = eml_core::product::CLI_NAME;
+
+const PROTOCOL_VERSION: u32 = 2;
 
 mod event;
 mod output;

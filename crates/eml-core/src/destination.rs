@@ -9,7 +9,6 @@ use crate::{
     selection::{SelectionError, append},
 };
 use std::{
-    borrow::Cow,
     collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
     io,
@@ -145,14 +144,14 @@ impl DestinationPlan<'_> {
         &self.records
     }
     /// Derived original request display expression; no duplicate full path is retained.
-    pub fn display_path(&self, index: usize) -> Option<Cow<'_, Path>> {
+    pub fn display_path(&self, index: usize) -> Option<PathBuf> {
         let info = self.records.get(index)?.destination()?;
-        let display = display_destination(&self.sources, index, &self.labels, info.basename());
-        Some(if display.as_os_str() == info.native.as_os_str() {
-            Cow::Borrowed(&info.native)
-        } else {
-            Cow::Owned(display)
-        })
+        Some(display_destination(
+            &self.sources,
+            index,
+            &self.labels,
+            info.basename(),
+        ))
     }
     /// Authoritative structural outcome; Complete still is not MIME verification.
     pub fn state(&self) -> DestinationPlanState {
@@ -662,7 +661,8 @@ fn plan_one(
             )),
         })
         .collect::<Result<_, _>>()?;
-    let (current, prefix, missing) = inspect_mirrored_route(base, &components, control)?;
+    let (current, prefix, missing) =
+        inspect_mirrored_route(base, &components, control, BoundDirectory::open_child)?;
     let mut failure = None;
     let directory = current.as_ref().unwrap_or(base);
     let limit = directory.name_limit().map_err(|error| {
@@ -746,6 +746,7 @@ fn inspect_mirrored_route(
     base: &BoundDirectory,
     components: &[&OsStr],
     control: &RunControl,
+    mut open_child: impl FnMut(&BoundDirectory, &OsStr) -> io::Result<BoundDirectory>,
 ) -> Result<(Option<BoundDirectory>, Vec<Identity>, bool), PlanningFailure> {
     let mut current: Option<BoundDirectory> = None;
     let mut prefix = vec![base.identity()];
@@ -760,13 +761,16 @@ fn inspect_mirrored_route(
                 break;
             }
             Ok(Some(observed)) if observed.kind == EntryKind::Directory => {
-                match directory.open_child(name) {
+                match open_child(directory, name) {
                     Ok(child) if child.identity() == observed.identity => {
                         prefix.push(child.identity());
                         current = Some(child);
                     }
                     Ok(_) => {
-                        failure = Some(changed("Mirrored parent changed while opening"));
+                        failure = Some(
+                            address_changed("Mirrored save folder changed while opening")
+                                .for_save_folder(base.requested_path().to_owned()),
+                        );
                         break;
                     }
                     Err(error) => {
@@ -835,15 +839,8 @@ fn is_source_alias(
 }
 
 pub(super) fn source_identities(sources: &CollectedSources<'_>) -> HashSet<Identity> {
-    let mut ids: HashSet<_> = sources
-        .items()
-        .iter()
-        .filter_map(|item| match item.observation() {
-            CollectedObservation::File { signature, .. } => Some(signature.identity),
-            _ => None,
-        })
-        .collect();
-    ids.extend(sources.observed_identities.iter().copied());
+    // Collection records each file identity before resolving duplicate rows.
+    let mut ids = sources.observed_identities.clone();
     for root in &sources.roots {
         if let RootKind::File(signature, _) = root.kind {
             ids.insert(signature.identity);
@@ -857,6 +854,36 @@ pub(super) struct ReadOnlyParent {
     pub(super) directory: BoundDirectory,
     pub(super) prefix: Vec<Identity>,
     pub(super) complete: bool,
+}
+/// A complete route observed with precisely the expected native identities.
+pub(super) struct QualifiedParent {
+    directory: BoundDirectory,
+    identities: Vec<Identity>,
+}
+impl QualifiedParent {
+    pub(super) fn directory(&self) -> &BoundDirectory {
+        &self.directory
+    }
+    pub(super) fn identities(&self) -> &[Identity] {
+        &self.identities
+    }
+}
+
+impl ReadOnlyParent {
+    pub(super) fn qualify(
+        self,
+        expected: &[Identity],
+        detail: &'static str,
+    ) -> Result<QualifiedParent, OperationFailure> {
+        if self.complete && self.prefix == expected {
+            Ok(QualifiedParent {
+                directory: self.directory,
+                identities: self.prefix,
+            })
+        } else {
+            Err(address_changed(detail))
+        }
+    }
 }
 impl DestinationInfo {
     pub(super) fn planned_prefix(&self) -> &[Identity] {
@@ -1012,6 +1039,283 @@ fn destination_binding_failure(error: SelectionError) -> OperationFailure {
 #[cfg(test)]
 mod execution_tests {
     use super::*;
+
+    #[test]
+    fn unavailable_destination_records_labels_only_for_walked_roots() {
+        let root = tempfile::tempdir().unwrap();
+        let inbox = root.path().join("inbox");
+        let explicit = root.path().join("single.eml");
+        std::fs::create_dir(&inbox).unwrap();
+        for path in [inbox.join("a.eml"), inbox.join("b.eml"), explicit.clone()] {
+            std::fs::write(path, b"source").unwrap();
+        }
+        let out = root.path().join("absent");
+        let request = crate::RunRequest::from_absolute(
+            vec![inbox, explicit],
+            OutputLocation::Directory(out.clone()),
+            crate::RunMode::DryRun,
+        )
+        .unwrap();
+        let control = RunControl::default();
+        let plan = plan_destinations(
+            crate::collect_sources(&request, &control).unwrap(),
+            &control,
+        );
+        assert_eq!(
+            plan.labels,
+            HashMap::from([(0, Some(OsString::from("inbox")))])
+        );
+        let mut paths: Vec<_> = (0..plan.records().len())
+            .map(|index| plan.display_path(index).unwrap())
+            .collect();
+        paths.sort();
+        assert_eq!(
+            paths,
+            [
+                out.join("inbox/a.no-attachments.eml"),
+                out.join("inbox/b.no-attachments.eml"),
+                out.join("single.no-attachments.eml"),
+            ]
+        );
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn planned_mirror_counts_unbound_parents_and_preserves_known_identities() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let out = root.path().join("out");
+        std::fs::create_dir_all(source.join("nested")).unwrap();
+        std::fs::write(source.join("nested/one.eml"), b"source").unwrap();
+        std::fs::create_dir_all(out.join("source/nested")).unwrap();
+        let control = RunControl::default();
+        for (destination, unbound, names) in [
+            (&out, 0, &["", "source", "source/nested"][..]),
+            (&root.path().join("absent"), 3, &[][..]),
+        ] {
+            let request = crate::RunRequest::from_absolute(
+                vec![source.clone()],
+                OutputLocation::Directory(destination.clone()),
+                crate::RunMode::DryRun,
+            )
+            .unwrap();
+            let plan = plan_destinations(
+                crate::collect_sources(&request, &control).unwrap(),
+                &control,
+            );
+            let info = plan.records()[0].destination().unwrap();
+            let expected: Vec<_> = names
+                .iter()
+                .map(|name| {
+                    BoundDirectory::open(&destination.join(name))
+                        .unwrap()
+                        .identity()
+                })
+                .collect();
+            assert_eq!(info.unbound_parents, unbound);
+            assert_eq!(info.planned_prefix(), expected);
+        }
+    }
+
+    #[test]
+    fn planning_refuses_a_mirror_reopened_with_a_different_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let planned_name = OsStr::new("observed");
+        let other_name = OsStr::new("replacement");
+        std::fs::create_dir(root.path().join(planned_name)).unwrap();
+        std::fs::create_dir(root.path().join(other_name)).unwrap();
+        let base = BoundDirectory::open(root.path()).unwrap();
+        let observed = base.observe_child(planned_name).unwrap();
+        let replacement = base.open_child(other_name).unwrap();
+        assert_ne!(observed.identity, replacement.identity());
+        let control = RunControl::default();
+        let (opened, prefix, missing) =
+            inspect_mirrored_route(&base, &[planned_name], &control, BoundDirectory::open_child)
+                .ok()
+                .unwrap();
+        assert!(!missing);
+        assert_eq!(opened.unwrap().identity(), observed.identity);
+        assert_eq!(prefix, [base.identity(), observed.identity]);
+
+        let failure =
+            inspect_mirrored_route(&base, &[planned_name], &control, |directory, name| {
+                assert_eq!(directory.identity(), base.identity());
+                assert_eq!(name, planned_name);
+                Ok(replacement.clone())
+            })
+            .err()
+            .expect("The reopened directory cannot stand in for the observed one");
+        assert_eq!(
+            (failure.error.code(), failure.error.phase()),
+            (ErrorCode::AddressChanged, ErrorPhase::Address)
+        );
+        assert_eq!(
+            failure.error.detail(),
+            "Mirrored save folder changed while opening"
+        );
+        assert_eq!(
+            failure.error.explanation(),
+            format!(
+                "The save folder {} changed while it was being checked. Choose it again and retry.",
+                crate::display::DisplayPath::new(base.requested_path())
+            )
+        );
+        assert_eq!(
+            changed("Selected source directory differs from inventory").code(),
+            ErrorCode::SourceChanged
+        );
+        assert!(failure.blocker.is_none());
+    }
+
+    #[test]
+    fn missing_unseen_mirror_is_distinct_from_a_missing_or_replaced_bound_mirror() {
+        let root = tempfile::tempdir().unwrap();
+        let selected = root.path().join("selected");
+        let output = root.path().join("copies");
+        std::fs::create_dir_all(selected.join("nested")).unwrap();
+        std::fs::create_dir(&output).unwrap();
+        std::fs::write(
+            selected.join("nested/mail.eml"),
+            b"Subject: Test\r\n\r\nBody",
+        )
+        .unwrap();
+        let control = RunControl::default();
+        let request = crate::RunRequest::from_absolute(
+            vec![selected],
+            OutputLocation::Directory(output.clone()),
+            crate::RunMode::Create,
+        )
+        .unwrap();
+        let plan = || {
+            plan_destinations(
+                crate::collect_sources(&request, &control).unwrap(),
+                &control,
+            )
+        };
+        let initial = plan();
+        let route = output.join("selected/nested");
+        let destination = initial.records()[0].destination().unwrap();
+        assert_eq!(
+            destination.closest_parent(),
+            Some(BoundDirectory::open(&output).unwrap().identity())
+        );
+        assert!(!destination.all_parents_observed());
+        let missing = initial.read_parent(0, &control).unwrap();
+        assert!(!missing.complete);
+        assert_eq!(missing.prefix.len(), 1);
+        assert!(!route.exists());
+        drop(missing);
+
+        std::fs::create_dir_all(&route).unwrap();
+        let observed = plan();
+        let destination = observed.records()[0].destination().unwrap();
+        assert_eq!(
+            destination.closest_parent(),
+            Some(BoundDirectory::open(&route).unwrap().identity())
+        );
+        assert!(destination.all_parents_observed());
+        let complete = observed.read_parent(0, &control).unwrap();
+        assert!(complete.complete);
+        assert_eq!(complete.prefix.len(), 3);
+        drop(complete);
+        std::fs::rename(&route, root.path().join("original-mirror")).unwrap();
+        for replace in [false, true] {
+            if replace {
+                std::fs::create_dir(&route).unwrap();
+            }
+            let error = observed
+                .read_parent(0, &control)
+                .err()
+                .expect("Bound mirror identity must remain current");
+            assert_eq!(
+                (error.code(), error.phase()),
+                (ErrorCode::AddressChanged, ErrorPhase::Address)
+            );
+        }
+    }
+
+    #[test]
+    fn acquisition_never_recreates_a_mirror_that_disappeared_after_inspection() {
+        let root = tempfile::tempdir().unwrap();
+        let selected = root.path().join("selected");
+        let output = root.path().join("copies");
+        let mirror = output.join("selected");
+        std::fs::create_dir_all(&mirror).unwrap();
+        std::fs::create_dir(&selected).unwrap();
+        std::fs::write(selected.join("mail.eml"), b"Subject: Test\r\n\r\nBody").unwrap();
+        let request = crate::RunRequest::from_absolute(
+            vec![selected],
+            OutputLocation::Directory(output.clone()),
+            crate::RunMode::Create,
+        )
+        .unwrap();
+        let control = RunControl::default();
+        let plan = plan_destinations(
+            crate::collect_sources(&request, &control).unwrap(),
+            &control,
+        );
+        let inspected = plan.read_parent(0, &control).unwrap();
+        assert!(inspected.complete);
+        let moved = root.path().join("previous-mirror");
+        std::fs::rename(&mirror, &moved).unwrap();
+        let failure = crate::binding::DestinationBinding::acquire(
+            &plan,
+            0,
+            &inspected,
+            &control,
+            &mut crate::binding::PendingLayout::default(),
+        )
+        .err()
+        .expect("A frozen mirror cannot be recreated");
+        assert_eq!(
+            (failure.error.code(), failure.error.phase()),
+            (ErrorCode::AddressChanged, ErrorPhase::Address)
+        );
+        assert_eq!(failure.namespace.required_edges, 1);
+        assert_eq!(failure.namespace.completed_edges, 0);
+        assert_eq!(failure.cleanup.state, crate::CleanupState::NotNeeded);
+        assert!(!mirror.exists());
+        assert!(moved.is_dir());
+    }
+    #[test]
+    fn route_qualification_requires_completeness_and_exact_identity_order() {
+        let roots = tempfile::tempdir().unwrap();
+        let mirror = roots.path().join("mirror");
+        std::fs::create_dir(&mirror).unwrap();
+        let context = crate::selection::WorkingContext::capture(roots.path()).unwrap();
+        let root = context.directory(Path::new(".")).ok().unwrap();
+        let child = root.open_child(OsStr::new("mirror")).unwrap();
+        let expected = [root.identity(), child.identity()];
+        for (complete, prefix, allowed) in [
+            (false, expected.to_vec(), false),
+            (true, expected.iter().rev().copied().collect(), false),
+            (true, expected[..1].to_vec(), false),
+            (true, expected.to_vec(), true),
+        ] {
+            let directory = context.directory(Path::new("mirror")).ok().unwrap();
+            let prompt = "Synthetic route mismatch";
+            let result = (ReadOnlyParent {
+                directory,
+                prefix,
+                complete,
+            })
+            .qualify(&expected, prompt);
+            assert_eq!(result.is_ok(), allowed);
+            match result {
+                Ok(qualified) => {
+                    assert_eq!(qualified.identities(), expected);
+                    assert_eq!(qualified.directory().identity(), expected[1]);
+                }
+                Err(error) => {
+                    assert_eq!(
+                        (error.code(), error.phase()),
+                        (ErrorCode::AddressChanged, ErrorPhase::Address)
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn parent_stop_and_failed_observation_have_distinct_execution_results() {
         for phase in [ErrorPhase::Read, ErrorPhase::Existing] {

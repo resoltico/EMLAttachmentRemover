@@ -45,7 +45,7 @@ fn explicit_files_are_flat_and_walked_files_keep_root_and_relative_layout() {
     .map(PathBuf::from);
     assert_eq!(
         (0..plan.records().len())
-            .map(|index| plan.display_path(index).unwrap().into_owned())
+            .map(|index| plan.display_path(index).unwrap())
             .collect::<Vec<_>>(),
         expected
     );
@@ -122,7 +122,7 @@ fn missing_mirror_tail_reservations_use_the_bound_prefix_for_all_contenders() {
             DestinationObservation::MissingParent
         );
         assert_eq!(
-            plan.display_path(index).unwrap().as_ref(),
+            plan.display_path(index).unwrap().as_path(),
             Path::new("out/Inbox/a.no-attachments.eml")
         );
     }
@@ -285,7 +285,7 @@ fn selected_dot_uses_captured_working_label_without_creating_the_mirror() {
     assert_eq!(plan.state(), DestinationPlanState::Complete);
     assert!(plan.records()[0].failure().is_none());
     assert_eq!(
-        plan.display_path(0).unwrap().as_ref(),
+        plan.display_path(0).unwrap().as_path(),
         root.path().join("out/working-label/a.no-attachments.eml")
     );
     assert!(!root.path().join("out/working-label").exists());
@@ -308,7 +308,7 @@ fn nameless_nonroot_selection_keeps_selected_folder_label_after_normalization() 
     assert_eq!(plan.records().len(), 1);
     assert!(plan.records()[0].failure().is_none());
     assert_eq!(
-        plan.display_path(0).unwrap().as_ref(),
+        plan.display_path(0).unwrap().as_path(),
         Path::new("out/selected-folder/a.no-attachments.eml")
     );
     assert_eq!(fs::read_dir(root.path().join("out")).unwrap().count(), 0);
@@ -389,6 +389,10 @@ fn actual_combined_path_budget_retains_all_source_positions_and_only_admitted_de
     assert_eq!(sources.source_path_bytes(), source_charge);
     let plan = plan_destinations(sources, &RunControl::default());
     assert_eq!(plan.state(), DestinationPlanState::InputLimitExceeded);
+    let planning_error = plan.run_error().unwrap();
+    assert_eq!(planning_error.code(), ErrorCode::InputLimitExceeded);
+    assert_eq!(planning_error.phase(), eml_core::ErrorPhase::Admission);
+    assert!(plan.sources().run_error().is_none());
     assert!(plan.sources().collection_complete());
     assert_eq!(plan.sources().items().len(), count);
     assert_eq!(plan.records().len(), count);
@@ -445,7 +449,7 @@ fn ownership_names_and_execution_order_are_independent_of_argument_permutation()
             .map(|(index, row)| {
                 (
                     plan.sources().display_path(index).unwrap().into_owned(),
-                    plan.display_path(index).unwrap().into_owned(),
+                    plan.display_path(index).unwrap(),
                     plan.sources().items()[index].origin(),
                     row.failure().map(|error| error.code()),
                 )
@@ -527,4 +531,133 @@ fn an_existing_file_used_as_a_mirror_refuses_all_known_contenders() {
     }));
     assert_eq!(fs::read(&blocker).unwrap(), b"winner");
     assert_eq!(fs::read_dir(root.path().join("out")).unwrap().count(), 1);
+}
+
+#[test]
+fn lexical_reservation_survives_disappearance_of_selected_copy_name_and_parent() {
+    let root = scratch();
+    let planned = "out/Inbox/nested/a.no-attachments.eml";
+    fs::create_dir_all(root.path().join("Inbox/nested")).unwrap();
+    fs::create_dir_all(root.path().join("out/Inbox/nested")).unwrap();
+    fs::write(root.path().join("Inbox/nested/a.eml"), b"original").unwrap();
+    fs::write(root.path().join(planned), b"selected copy name").unwrap();
+    let request = request(root.path(), &["Inbox", planned], Some("out"));
+    let control = RunControl::default();
+    let sources = collect_sources(&request, &control).unwrap();
+    assert_eq!(sources.items().len(), 2);
+    fs::remove_file(root.path().join(planned)).unwrap();
+    fs::remove_dir(root.path().join("out/Inbox/nested")).unwrap();
+    let plan = plan_destinations(sources, &control);
+    let index = (0..plan.records().len())
+        .find(|&index| {
+            plan.sources()
+                .display_path(index)
+                .is_some_and(|p| p == Path::new("Inbox/nested/a.eml"))
+        })
+        .unwrap();
+    let record = &plan.records()[index];
+    assert_eq!(
+        record.destination().unwrap().observation(),
+        DestinationObservation::MissingParent
+    );
+    assert_eq!(
+        record.failure().map(|error| error.code()),
+        Some(ErrorCode::SourceDestinationAlias)
+    );
+    assert!(!root.path().join(planned).exists());
+    assert_eq!(
+        fs::read(root.path().join("Inbox/nested/a.eml")).unwrap(),
+        b"original"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_missing_selected_copy_name_is_reserved_by_its_held_parent() {
+    let root = scratch();
+    let selected_copy = root.path().join("out/Inbox/a.no-attachments.eml");
+    fs::create_dir(root.path().join("Inbox")).unwrap();
+    fs::create_dir_all(selected_copy.parent().unwrap()).unwrap();
+    fs::write(root.path().join("Inbox/a.eml"), b"original").unwrap();
+    fs::write(&selected_copy, b"selected copy name").unwrap();
+    let mut request = request(root.path(), &["Inbox"], Some("out"));
+    request.paths.push(selected_copy.clone());
+    let control = RunControl::default();
+    let sources = collect_sources(&request, &control).unwrap();
+    assert_eq!(sources.items().len(), 2);
+    fs::remove_file(&selected_copy).unwrap();
+
+    let plan = plan_destinations(sources, &control);
+    let original = (0..plan.records().len())
+        .find(|&index| {
+            plan.sources()
+                .display_path(index)
+                .is_some_and(|path| path == Path::new("Inbox/a.eml"))
+        })
+        .unwrap();
+    let record = &plan.records()[original];
+    let destination = record.destination().unwrap();
+    assert!(destination.native_path().is_relative());
+    assert_eq!(destination.observation(), DestinationObservation::Missing);
+    assert_eq!(
+        record.failure().map(|error| error.code()),
+        Some(ErrorCode::SourceDestinationAlias)
+    );
+    assert!(selected_copy.parent().unwrap().is_dir());
+    assert!(!selected_copy.exists());
+    assert_eq!(
+        fs::read(root.path().join("Inbox/a.eml")).unwrap(),
+        b"original"
+    );
+}
+
+#[test]
+fn destination_display_preserves_relative_request_spelling() {
+    let root = scratch();
+    fs::create_dir(root.path().join("out")).unwrap();
+    fs::write(root.path().join("a.eml"), b"original").unwrap();
+    let request = request(root.path(), &["a.eml"], Some("out/"));
+    let control = RunControl::default();
+    let plan = plan_destinations(collect_sources(&request, &control).unwrap(), &control);
+    let record = &plan.records()[0];
+    assert!(record.failure().is_none());
+    let display = plan.display_path(0).unwrap();
+    assert_eq!(display.as_os_str(), "out/a.no-attachments.eml");
+    let native = record.destination().unwrap().native_path();
+    #[cfg(unix)]
+    assert_eq!(native.as_os_str(), display.as_os_str());
+    #[cfg(windows)]
+    {
+        let canonical = fs::canonicalize(root.path().join("out")).unwrap();
+        assert_eq!(native, canonical.join("a.no-attachments.eml"));
+        assert!(matches!(
+            native.components().next(),
+            Some(std::path::Component::Prefix(prefix))
+                if matches!(prefix.kind(), std::path::Prefix::VerbatimDisk(_) | std::path::Prefix::VerbatimUNC(..))
+        ));
+        assert_ne!(native.as_os_str(), display.as_os_str());
+    }
+}
+
+#[test]
+fn one_blocked_mirror_is_refused_without_creating_a_collision() {
+    let root = scratch();
+    fs::create_dir_all(root.path().join("Inbox/nested")).unwrap();
+    fs::create_dir(root.path().join("out")).unwrap();
+    fs::write(root.path().join("Inbox/nested/a.eml"), b"owned source").unwrap();
+    let blocker = root.path().join("out/Inbox");
+    fs::write(&blocker, b"existing winner").unwrap();
+    let request = request(root.path(), &["Inbox"], Some("out"));
+    let control = RunControl::default();
+    let plan = plan_destinations(collect_sources(&request, &control).unwrap(), &control);
+    let [record] = plan.records() else {
+        panic!("There is one known source");
+    };
+    assert_eq!(
+        record.failure().unwrap().code(),
+        ErrorCode::DestinationExists
+    );
+    assert!(!record.is_unplanned());
+    assert!(record.destination().is_none());
+    assert_eq!(fs::read(blocker).unwrap(), b"existing winner");
 }

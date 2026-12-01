@@ -9,8 +9,8 @@ Arguments:
 Options:
       --output-dir <DIR>  Save copies in an existing folder; mirror selected directory trees
       --dry-run           Check inputs and planned destinations without writing copies
-      --format <FORMAT>   Choose readable results or protocol-1 JSON lines [default: human] [possible values: human, json]
-      --request <FILE|->  Read a protocol-1 JSON request from FILE, or from stdin with '-'
+      --format <FORMAT>   Choose readable results or protocol-2 JSON lines [default: human] [possible values: human, json]
+      --request <FILE|->  Read a protocol-2 JSON request from FILE, or from stdin with '-'
   -h, --help              Print help
   -V, --version           Print version
 

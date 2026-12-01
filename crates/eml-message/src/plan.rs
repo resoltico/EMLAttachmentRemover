@@ -99,7 +99,7 @@ fn visit(
     let (keep, changed) = match &node.kind {
         Kind::Multipart {
             children, epilogue, ..
-        } if node.media.starts_with("multipart/") => {
+        } => {
             let selected = if node.media == "multipart/related" {
                 Some(related_root(message, id, children)?)
             } else {
@@ -138,11 +138,7 @@ fn visit(
             }
             (keep, changed)
         }
-        Kind::Message(child)
-            if matches!(node.media.as_str(), "message/rfc822" | "message/global") =>
-        {
-            visit(message, *child, plan, control)?
-        }
+        Kind::Message(child) => visit(message, *child, plan, control)?,
         _ => {
             if id != 0 {
                 plan.claims.push(Claim {

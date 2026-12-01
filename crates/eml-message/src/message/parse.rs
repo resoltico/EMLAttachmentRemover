@@ -389,7 +389,6 @@ impl Parser<'_, '_> {
         if multi.first.is_none() {
             multi.first = Some(line.content.start);
         }
-        self.cursor.consume();
         if closing {
             multi.closed = true;
             multi.close = line.content.start;
@@ -489,10 +488,10 @@ pub(crate) fn parse<'a>(
     parser.push(root, 1, false)?;
     while let Some(line) = parser.cursor.peek(control)? {
         control.checkpoint()?;
-        if let Some((owner, closing)) = parser.matched(line.content.clone())? {
+        let delimiter = parser.matched(line.content.clone())?;
+        parser.cursor.consume();
+        if let Some((owner, closing)) = delimiter {
             parser.delimiter(owner, closing, line)?;
-        } else {
-            parser.cursor.consume();
         }
     }
     while !parser.frames.is_empty() {

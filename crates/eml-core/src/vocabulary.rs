@@ -1141,15 +1141,7 @@ pub fn can_offer_copy(
     outcomes: impl IntoIterator<Item = Outcome>,
     error: Option<crate::ErrorCode>,
 ) -> bool {
-    if error.is_some_and(|code| {
-        matches!(
-            code,
-            crate::ErrorCode::NoInputs
-                | crate::ErrorCode::BindFailed
-                | crate::ErrorCode::InputLimitExceeded
-                | crate::ErrorCode::OutputOverlap
-        )
-    }) {
+    if blocks_copy(error) {
         return false;
     }
     outcomes.into_iter().any(|outcome| match outcome {
@@ -1353,20 +1345,16 @@ fn safe_document_field(name: &str) -> String {
     }
 }
 
-/// Copy eligibility while a check is pending, using only already established facts.
-pub fn pending_copy_allowed(start: Option<&crate::RunStart>, explicit_output: bool) -> bool {
-    start.map_or(!explicit_output, |s| {
-        !s.output_unavailable
-            && !matches!(
-                s.run_error.as_ref().map(|e| e.code()),
-                Some(
-                    crate::ErrorCode::BindFailed
-                        | crate::ErrorCode::NoInputs
-                        | crate::ErrorCode::InputLimitExceeded
-                        | crate::ErrorCode::OutputOverlap
-                )
-            )
-    })
+pub(crate) fn blocks_copy(error: Option<crate::ErrorCode>) -> bool {
+    matches!(
+        error,
+        Some(
+            crate::ErrorCode::BindFailed
+                | crate::ErrorCode::NoInputs
+                | crate::ErrorCode::InputLimitExceeded
+                | crate::ErrorCode::OutputOverlap
+        )
+    )
 }
 /// Emails a create can act on, excluding established failures without pretending to predict success.
 pub fn create_scope(
@@ -1374,15 +1362,7 @@ pub fn create_scope(
     outcomes: impl IntoIterator<Item = Outcome>,
     error: Option<&crate::OperationFailure>,
 ) -> Option<usize> {
-    if error.is_some_and(|e| {
-        matches!(
-            e.code(),
-            crate::ErrorCode::BindFailed
-                | crate::ErrorCode::NoInputs
-                | crate::ErrorCode::InputLimitExceeded
-                | crate::ErrorCode::OutputOverlap
-        )
-    }) {
+    if blocks_copy(error.map(crate::OperationFailure::code)) {
         return None;
     }
     Some(
@@ -1394,6 +1374,8 @@ pub fn create_scope(
         ),
     )
 }
+/// Repeat an interrupted removal for the same selection.
+pub const CONTINUE_COPY: &str = "Continue";
 /// Capability action label shared with counts and eligibility meaning.
 pub fn remove_attachments_label(scope: Option<usize>) -> String {
     scope.map_or_else(
@@ -1413,6 +1395,15 @@ pub fn showing_results(shown: usize, total: usize, parts: &str) -> String {
         parts
     )
 }
+
+/// A complete operation report could not be captured.
+pub const REPORT_CAPTURE_FAILED: &str =
+    "The processing report could not be captured. Save Report is unavailable for this run.";
+/// An operation ended without a complete typed result.
+pub const RUN_INCOMPLETE: &str =
+    "Processing stopped unexpectedly. Results shown may be incomplete.";
+/// A completed report was saved.
+pub const REPORT_SAVED: &str = "Report saved.";
 
 /// Exact report writing ended by unwinding, with no invented native cause.
 pub const REPORT_WRITER_STOPPED: &str =

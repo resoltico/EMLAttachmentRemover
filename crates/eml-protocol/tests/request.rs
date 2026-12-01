@@ -8,10 +8,36 @@ use eml_core::{
 use eml_protocol::{MAX_REQUEST_BYTES, RequestDecodeError, decode_request};
 use std::path::PathBuf;
 
-const EMPTY: &str = r#"{"protocol":1,"paths":[],"output_directory":null,"dry_run":false}"#;
+const EMPTY: &str = r#"{"protocol":2,"paths":[],"output_directory":null,"dry_run":false}"#;
 
 fn root() -> PathBuf {
     PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" })
+}
+#[test]
+fn truncated_request_reports_end_of_document() {
+    let error = decode_request(&EMPTY.as_bytes()[..EMPTY.len() - 1], root()).unwrap_err();
+    assert!(matches!(
+        error,
+        RequestDecodeError::InvalidDocument {
+            reason: eml_core::vocabulary::RequestDocumentReason::EndOfDocument,
+            ..
+        }
+    ));
+}
+#[test]
+fn wrong_dry_run_type_is_not_invalid_json_syntax() {
+    let request = br#"{"protocol":2,"paths":[],"output_directory":null,"dry_run":"true"}"#;
+    let error = decode_request(request, root()).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            RequestDecodeError::InvalidDocument {
+                reason: eml_core::vocabulary::RequestDocumentReason::Type,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
 }
 fn host_encoding() -> &'static str {
     if cfg!(windows) {
@@ -27,7 +53,7 @@ fn native(base64: &str) -> String {
     )
 }
 fn document(path: &str) -> String {
-    format!(r#"{{"protocol":1,"paths":[{path}],"output_directory":null,"dry_run":false}}"#)
+    format!(r#"{{"protocol":2,"paths":[{path}],"output_directory":null,"dry_run":false}}"#)
 }
 fn invalid_document(bytes: &[u8]) {
     assert!(matches!(
@@ -46,9 +72,9 @@ fn encode_ascii(text: &str) -> String {
 #[test]
 fn hand_authored_request_preserves_native_paths_and_explicit_options() {
     #[cfg(unix)]
-    let input = br#"{"protocol":1,"paths":[{"encoding":"unix-bytes","base64":"YS5lbWw="}],"output_directory":{"encoding":"unix-bytes","base64":"b3V0"},"dry_run":true}"#;
+    let input = br#"{"protocol":2,"paths":[{"encoding":"unix-bytes","base64":"YS5lbWw="}],"output_directory":{"encoding":"unix-bytes","base64":"b3V0"},"dry_run":true}"#;
     #[cfg(windows)]
-    let input = br#"{"protocol":1,"paths":[{"encoding":"windows-utf16le","base64":"YQAuAGUAbQBsAA=="}],"output_directory":{"encoding":"windows-utf16le","base64":"bwB1AHQA"},"dry_run":true}"#;
+    let input = br#"{"protocol":2,"paths":[{"encoding":"windows-utf16le","base64":"YQAuAGUAbQBsAA=="}],"output_directory":{"encoding":"windows-utf16le","base64":"bwB1AHQA"},"dry_run":true}"#;
     let result = decode_request(input, root()).unwrap();
     assert_eq!(result.paths, [PathBuf::from("a.eml")]);
     assert_eq!(
@@ -67,9 +93,9 @@ fn hand_authored_request_preserves_native_paths_and_explicit_options() {
 fn every_top_level_field_is_required_including_nullable_output() {
     for input in [
         r#"{"paths":[],"output_directory":null,"dry_run":false}"#,
-        r#"{"protocol":1,"output_directory":null,"dry_run":false}"#,
-        r#"{"protocol":1,"paths":[],"dry_run":false}"#,
-        r#"{"protocol":1,"paths":[],"output_directory":null}"#,
+        r#"{"protocol":2,"output_directory":null,"dry_run":false}"#,
+        r#"{"protocol":2,"paths":[],"dry_run":false}"#,
+        r#"{"protocol":2,"paths":[],"output_directory":null}"#,
     ] {
         invalid_document(input.as_bytes());
     }
@@ -81,7 +107,7 @@ fn every_top_level_field_is_required_including_nullable_output() {
 #[test]
 fn duplicate_fields_are_rejected_at_both_object_levels() {
     for field in [
-        r#""protocol":1"#,
+        r#""protocol":2"#,
         r#""paths":[]"#,
         r#""output_directory":null"#,
         r#""dry_run":false"#,
@@ -97,7 +123,7 @@ fn duplicate_fields_are_rejected_at_both_object_levels() {
     }
     // Distinct spellings after JSON unescaping are still the same field name.
     invalid_document(
-        br#"{"protocol":1,"proto\u0063ol":1,"paths":[],"output_directory":null,"dry_run":false}"#,
+        br#"{"protocol":2,"proto\u0063ol":2,"paths":[],"output_directory":null,"dry_run":false}"#,
     );
 }
 
@@ -105,7 +131,7 @@ fn duplicate_fields_are_rejected_at_both_object_levels() {
 fn unknown_fields_and_unknown_encodings_are_rejected() {
     invalid_document(
         EMPTY
-            .replace("\"protocol\":1", "\"protocol\":1,\"other\":0")
+            .replace("\"protocol\":2", "\"protocol\":2,\"other\":0")
             .as_bytes(),
     );
     invalid_document(document(r#"{"encoding":"unix-bytes","base64":"","other":0}"#).as_bytes());
@@ -154,7 +180,7 @@ fn field_types_and_integer_protocol_are_strict() {
     for value in ["null", "true", "[]", "{}", "\"1\"", "1.0", "1e0", "-1"] {
         invalid_document(
             EMPTY
-                .replace("\"protocol\":1", &format!("\"protocol\":{value}"))
+                .replace("\"protocol\":2", &format!("\"protocol\":{value}"))
                 .as_bytes(),
         );
     }
@@ -192,12 +218,11 @@ fn field_types_and_integer_protocol_are_strict() {
 
 #[test]
 fn protocol_mismatch_is_not_a_compatibility_decoder() {
-    for number in [0, 2, 3, u64::MAX] {
-        let input = EMPTY.replace("\"protocol\":1", &format!("\"protocol\":{number}"));
-        assert_eq!(
-            decode_request(input.as_bytes(), root()),
-            Err(RequestDecodeError::UnsupportedProtocol)
-        );
+    for number in [0, 1, 3, u64::MAX] {
+        let input = EMPTY.replace("\"protocol\":2", &format!("\"protocol\":{number}"));
+        let error = decode_request(input.as_bytes(), root()).unwrap_err();
+        assert_eq!(error, RequestDecodeError::UnsupportedProtocol);
+        assert_eq!(error.to_string(), "Request must use protocol 2");
     }
 }
 
@@ -269,6 +294,27 @@ fn exact_document_byte_bound_includes_whitespace_and_precedes_parse() {
     assert_eq!(
         decode_request(&input, root()),
         Err(RequestDecodeError::TooLarge)
+    );
+}
+
+#[test]
+fn native_path_encoded_budget_precedes_base64_decode() {
+    let encoded = encode_ascii(&"x".repeat(MAX_PATH_UNITS));
+    let malformed = "!".repeat(encoded.len());
+    assert_eq!(
+        decode_request(document(&native(&malformed)).as_bytes(), root()),
+        Err(RequestDecodeError::InvalidBase64 {
+            path: RequestPath::Input(0),
+        })
+    );
+    assert_eq!(
+        decode_request(document(&native(&(malformed + "!"))).as_bytes(), root()),
+        Err(RequestDecodeError::InvalidRequest(
+            RequestPathError::InvalidPath {
+                path: RequestPath::Input(0),
+                violation: PathViolation::TooManyUnits,
+            }
+        ))
     );
 }
 
@@ -366,7 +412,7 @@ fn native_unit_and_aggregate_bytes_bounds_survive_transport() {
 #[test]
 fn diagnostics_are_bounded_and_never_echo_request_content() {
     let marker = "private-request-marker".repeat(10000);
-    let input = EMPTY.replace("\"protocol\":1", &format!("\"protocol\":1,\"{marker}\":0"));
+    let input = EMPTY.replace("\"protocol\":2", &format!("\"protocol\":2,\"{marker}\":0"));
     let error = decode_request(input.as_bytes(), root()).unwrap_err();
     for text in [error.to_string(), format!("{error:?}")] {
         assert!(text.len() < 200);
@@ -378,7 +424,7 @@ fn diagnostics_are_bounded_and_never_echo_request_content() {
 #[test]
 fn unix_nonunicode_control_bytes_and_symlink_parent_spelling_are_lossless() {
     use std::os::unix::ffi::OsStrExt;
-    let input = br#"{"protocol":1,"paths":[{"encoding":"unix-bytes","base64":"/w=="}],"output_directory":null,"dry_run":false}"#;
+    let input = br#"{"protocol":2,"paths":[{"encoding":"unix-bytes","base64":"/w=="}],"output_directory":null,"dry_run":false}"#;
     assert_eq!(
         decode_request(input, root()).unwrap().paths[0]
             .as_os_str()
@@ -399,7 +445,7 @@ fn unix_nonunicode_control_bytes_and_symlink_parent_spelling_are_lossless() {
 #[test]
 fn windows_unpaired_surrogates_are_lossless_and_odd_bytes_are_rejected() {
     use std::os::windows::ffi::OsStrExt;
-    let input = br#"{"protocol":1,"paths":[{"encoding":"windows-utf16le","base64":"ANg="}],"output_directory":null,"dry_run":false}"#;
+    let input = br#"{"protocol":2,"paths":[{"encoding":"windows-utf16le","base64":"ANg="}],"output_directory":null,"dry_run":false}"#;
     assert_eq!(
         decode_request(input, root()).unwrap().paths[0]
             .as_os_str()

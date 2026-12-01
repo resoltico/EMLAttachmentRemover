@@ -1,4 +1,4 @@
-//! Owned protocol-1 records for frontend consumers. Processing policy stays in
+//! Owned protocol-2 records for frontend consumers. Processing policy stays in
 //! eml-core; independent fixtures check this decoder and the borrowed producer.
 use serde::{
     Deserialize, Deserializer, Serialize,
@@ -12,7 +12,7 @@ macro_rules! record {
         $(#[$doc])*
         #[derive(Clone, Debug, Serialize)]
         pub struct $name {
-            $($(#[$attr])* #[doc=concat!("Protocol 1 `",stringify!($field),"` observation.")] pub $field:$ty),*
+            $($(#[$attr])* #[doc=concat!("Protocol 2 `",stringify!($field),"` observation.")] pub $field:$ty),*
         }
         impl<'de> Deserialize<'de> for $name {
             fn deserialize<D:Deserializer<'de>>(deserializer:D)->Result<Self,D::Error> {
@@ -128,13 +128,25 @@ record! { /// One terminal item observation; index may have gaps.
     ItemRecord {index:u32,source:ReportPathRecord,status:ItemStatus,destination:Nullable<ReportPathRecord>,source_bytes:Nullable<u64>,copy_bytes:Nullable<u64>,removed:Vec<RemovedRecord>,stripped_fields:Vec<String>,plan:Nullable<Plan>,publication:PublicationRecord,existing_observation:Nullable<ExistingRecord>,error:Nullable<ErrorRecord>}
 }
 record! { /// Start facts emitted after core collection/admission.
-    StartRecord {protocol:u32,program:String,version:String,dry_run:bool,total:u32,collection_complete:bool}
+    StartRecord {#[serde(deserialize_with = "protocol_version")] protocol:u32,program:String,version:String,dry_run:bool,total:u32,collection_complete:bool}
 }
 record! { /// Summary counts checked against accepted item observations.
     CountRecord {created:u32,up_to_date:u32,planned:u32,failed:u32,not_processed:u32}
 }
-record! { /// One final summary, whose exit must match actual normal process exit.
-    SummaryRecord {counts:CountRecord,interrupted:bool,collection_complete:bool,run_error:Nullable<ErrorRecord>,exit_code:i32}
+vocabulary! { /// Semantic run result at the time of summary emission.
+    ResultValue {Success=>"success",Failure=>"failure",Interrupted=>"interrupted"}
+}
+impl From<eml_core::RunResult> for ResultValue {
+    fn from(value: eml_core::RunResult) -> Self {
+        match value {
+            eml_core::RunResult::Success => Self::Success,
+            eml_core::RunResult::Failure => Self::Failure,
+            eml_core::RunResult::Interrupted => Self::Interrupted,
+        }
+    }
+}
+record! { /// One final summary, reflecting the run state at emission.
+    SummaryRecord {counts:CountRecord,interrupted:bool,collection_complete:bool,run_error:Nullable<ErrorRecord>,result:ResultValue}
 }
 /// Current protocol events. Unknown event kinds are refused; additive object
 /// fields may be ignored. No old protocol or compatibility decoder exists.
@@ -149,9 +161,20 @@ pub enum EventRecord {
     Summary(SummaryRecord),
 }
 /// Decode one complete LF-free protocol record with strict map/value shapes.
-/// Stateful order, receipts, aggregate bounds and exit checks belong to eml-app.
+/// Consumers separately check record order, receipts and aggregate bounds.
 pub fn decode_record(bytes: &[u8]) -> Result<EventRecord, serde_json::Error> {
     serde_json::from_slice(bytes)
+}
+
+fn protocol_version<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    let version = u32::deserialize(deserializer)?;
+    if version == crate::PROTOCOL_VERSION {
+        Ok(version)
+    } else {
+        Err(serde::de::Error::custom(
+            "Unsupported event protocol version",
+        ))
+    }
 }
 
 // Core owns these closed domain vocabularies; JSON adaptation stays here.

@@ -1,9 +1,9 @@
 //! Real serial library execution, independent of any CLI renderer or signal adapter.
 #![cfg(any(unix, windows))]
 use eml_core::{
-    Counts, DeliveryPhase, ErrorCode, ErrorPhase, Event, EventSink, ExitClass, FailureEffect,
-    InvalidRequest, ItemResult, OutputLocation, PlanAction, RunControl, RunMode, RunRequest,
-    RunStart, dry_run,
+    Counts, DeliveryPhase, ErrorCode, ErrorPhase, Event, EventSink, FailureEffect, InvalidRequest,
+    ItemResult, OutputLocation, PlanAction, RunControl, RunMode, RunRequest, RunResult, RunStart,
+    dry_run,
 };
 use std::{
     fs, io,
@@ -41,7 +41,7 @@ struct ObservedItem {
 struct Sink {
     start: Option<RunStart>,
     items: Vec<ObservedItem>,
-    summary: Option<(Counts, bool, u8)>,
+    summary: Option<(Counts, bool, RunResult)>,
     fail: Option<DeliveryPhase>,
     stop_after: Option<(DeliveryPhase, RunControl)>,
     after_start: Option<Box<dyn FnOnce()>>,
@@ -65,11 +65,7 @@ impl EventSink for Sink {
                 assert!(self.start.is_some());
                 assert!(
                     self.summary
-                        .replace((
-                            outcome.counts(),
-                            outcome.interrupted(),
-                            outcome.exit_class().code()
-                        ))
+                        .replace((outcome.counts(), outcome.interrupted(), outcome.result()))
                         .is_none()
                 );
                 let counts = outcome.counts();
@@ -170,7 +166,7 @@ fn library_plans_actual_mime_and_mirrored_layout_without_creating_entries() {
         &mut sink,
     )
     .unwrap();
-    assert_eq!(outcome.exit_class(), ExitClass::Success);
+    assert_eq!(outcome.result(), RunResult::Success);
     assert_eq!(outcome.counts().planned(), 1);
     assert_eq!(sink.items[0].action, Some(PlanAction::Create));
     assert_eq!(sink.items[0].removals, Some(1));
@@ -183,7 +179,7 @@ fn library_plans_actual_mime_and_mirrored_layout_without_creating_entries() {
         fs::read(root.path().join("Inbox/nested/a.eml")).unwrap(),
         INPUT
     );
-    assert_eq!(sink.summary.unwrap().2, 0);
+    assert_eq!(sink.summary.unwrap().2, RunResult::Success);
     root.close().unwrap();
 }
 #[test]
@@ -204,7 +200,7 @@ fn matching_readonly_existing_copy_is_a_verify_plan_without_sync() {
         &mut sink,
     )
     .unwrap();
-    assert_eq!(outcome.exit_class(), ExitClass::Success);
+    assert_eq!(outcome.result(), RunResult::Success);
     assert_eq!(outcome.counts().planned(), 1);
     assert_eq!(outcome.counts().up_to_date(), 0);
     assert_eq!(sink.items[0].action, Some(PlanAction::VerifyExisting));
@@ -230,7 +226,7 @@ fn differing_existing_bytes_keep_the_comparison_and_fail_without_overwrite() {
         &mut sink,
     )
     .unwrap();
-    assert_eq!(outcome.exit_class(), ExitClass::Failure);
+    assert_eq!(outcome.result(), RunResult::Failure);
     assert_eq!(outcome.counts().failed(), 1);
     assert_eq!(
         sink.items[0].error,
@@ -287,13 +283,13 @@ fn stop_from_start_or_after_a_terminal_item_preserves_discovery_and_counts() {
         )
         .unwrap();
         let done = usize::from(phase == DeliveryPhase::Item);
-        assert_eq!(outcome.exit_class(), ExitClass::Interrupted);
+        assert_eq!(outcome.result(), RunResult::Interrupted);
         assert!(outcome.collection_complete());
         assert_eq!(outcome.total(), 2);
         assert_eq!(outcome.counts().planned(), done);
         assert_eq!(outcome.counts().not_processed(), 2 - done);
         assert_eq!(sink.items.len(), done);
-        assert_eq!(sink.summary.unwrap().2, 130);
+        assert_eq!(sink.summary.unwrap().2, RunResult::Interrupted);
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
         root.close().unwrap();
     }
@@ -324,7 +320,7 @@ fn sink_failure_stops_delivery_and_work_without_requesting_user_stop() {
             DeliveryPhase::Item => 1,
             DeliveryPhase::Summary => 2,
         };
-        assert_eq!(outcome.exit_class(), ExitClass::Failure);
+        assert_eq!(outcome.result(), RunResult::Failure);
         assert!(!control.is_stopped());
         assert!(!outcome.interrupted());
         assert_eq!(outcome.delivery_failure().unwrap().phase(), phase);
@@ -377,7 +373,7 @@ fn no_inputs_and_output_overlap_are_run_errors_without_fabricated_items() {
     .unwrap();
     assert_eq!(outcome.total(), 0);
     assert_eq!(outcome.run_error().unwrap().code(), ErrorCode::NoInputs);
-    assert_eq!(outcome.exit_class(), ExitClass::Failure);
+    assert_eq!(outcome.result(), RunResult::Failure);
     assert!(sink.items.is_empty());
     fs::create_dir_all(root.path().join("Inbox/out")).unwrap();
     fs::write(root.path().join("Inbox/a.eml"), INPUT).unwrap();
@@ -553,6 +549,27 @@ fn exact_run_removal_budget_includes_reported_failures_and_refuses_the_next_entr
 }
 
 #[test]
+fn stop_during_failed_start_delivery_wins_without_processing_any_items() {
+    let root = root();
+    fs::write(root.path().join("a.eml"), INPUT).unwrap();
+    let control = RunControl::default();
+    let mut sink = Sink {
+        stop_after: Some((DeliveryPhase::Start, control.clone())),
+        fail: Some(DeliveryPhase::Start),
+        ..Sink::default()
+    };
+    let outcome = dry_run(&request(root.path(), &["a.eml"], None), &control, &mut sink).unwrap();
+    assert_eq!(outcome.result(), RunResult::Interrupted);
+    assert_eq!(outcome.counts().not_processed(), 1);
+    assert_eq!(
+        outcome.delivery_failure().unwrap().phase(),
+        DeliveryPhase::Start
+    );
+    assert!(sink.items.is_empty());
+    assert!(sink.summary.is_none());
+}
+
+#[test]
 fn completed_summary_is_the_stop_cutoff_and_failed_delivery_keeps_stop_precedence() {
     for fail in [false, true] {
         let root = root();
@@ -566,11 +583,18 @@ fn completed_summary_is_the_stop_cutoff_and_failed_delivery_keeps_stop_precedenc
         let outcome =
             dry_run(&request(root.path(), &["a.eml"], None), &control, &mut sink).unwrap();
         assert!(control.is_stopped());
-        assert_eq!(sink.summary.unwrap().2, 0);
+        assert_eq!(sink.summary.unwrap().2, RunResult::Success);
         assert_eq!(outcome.counts().planned(), 1);
         assert_eq!(outcome.interrupted(), fail);
         assert_eq!(outcome.delivery_failure().is_some(), fail);
-        assert_eq!(outcome.exit_class().code(), if fail { 130 } else { 0 });
+        assert_eq!(
+            outcome.result(),
+            if fail {
+                RunResult::Interrupted
+            } else {
+                RunResult::Success
+            }
+        );
         root.close().unwrap();
     }
 }
@@ -707,7 +731,7 @@ fn native_filename_units_survive_actual_serial_preparation_and_destination_repor
     };
     let mut sink = Sink::default();
     let outcome = dry_run(&req, &RunControl::default(), &mut sink).unwrap();
-    assert_eq!(outcome.exit_class(), ExitClass::Success);
+    assert_eq!(outcome.result(), RunResult::Success);
     assert_eq!(
         sink.items[0].source_native.file_name(),
         Some(name.as_os_str())
@@ -752,7 +776,7 @@ fn relative_io_keeps_the_captured_directory_after_its_address_moves() {
         &mut sink,
     )
     .unwrap();
-    assert_eq!(outcome.exit_class(), ExitClass::Success);
+    assert_eq!(outcome.result(), RunResult::Success);
     assert_eq!(sink.items[0].action, Some(PlanAction::Create));
     assert_eq!(sink.items[0].source_native, Path::new("a.eml"));
     assert_eq!(fs::read(moved.join("a.eml")).unwrap(), INPUT);
@@ -785,7 +809,7 @@ fn selected_directory_alias_keeps_reported_spelling_through_preparation_and_comp
             &mut sink,
         )
         .unwrap();
-        assert_eq!(outcome.exit_class(), ExitClass::Success);
+        assert_eq!(outcome.result(), RunResult::Success);
         assert_eq!(outcome.total(), 1);
         assert!(sink.items[0].source_native.ends_with("alias/a.eml"));
         let expected = if output.is_some() {

@@ -52,12 +52,9 @@ pub fn copy_basename(source: &OsStr, max_units: usize) -> Result<OsString, Namin
             source
         };
         let stem = if stem.is_empty() { b"message" } else { stem };
-        let mut length = stem.len().min(capacity);
-        if let Ok(unicode) = std::str::from_utf8(stem) {
-            while !unicode.is_char_boundary(length) {
-                length -= 1;
-            }
-        }
+        let maximum = stem.len().min(capacity);
+        let length = std::str::from_utf8(stem)
+            .map_or(maximum, |unicode| unicode.floor_char_boundary(maximum));
         let mut name = stem[..length].to_vec();
         name.extend_from_slice(COPY_SUFFIX.as_bytes());
         Ok(OsString::from_vec(name))
@@ -196,14 +193,31 @@ mod tests {
             &mixed[1..],
             ".no-attachments.eml".encode_utf16().collect::<Vec<_>>()
         );
+        let terminal = copy_utf16(&[0xd800], 20).unwrap();
+        assert_eq!(terminal[0], 0xd800);
+        assert_eq!(
+            &terminal[1..],
+            ".no-attachments.eml".encode_utf16().collect::<Vec<_>>()
+        );
         assert_eq!(
             copy_utf16(&[46, 101, 109, 108], 255).unwrap(),
             "message.no-attachments.eml"
                 .encode_utf16()
                 .collect::<Vec<_>>()
         );
-        for source in [&[0][..], &[58], &[92], &[47], &[46, 46]] {
+        for source in [&[][..], &[0], &[46], &[58], &[92], &[47], &[46, 46]] {
             assert_eq!(copy_utf16(source, 255), Err(NamingError::InvalidComponent));
+        }
+        for (source, expected) in [
+            ("a", "a.no-attachments.eml"),
+            ("a.eMl", "a.no-attachments.eml"),
+            ("a.emx", "a.emx.no-attachments.eml"),
+        ] {
+            let source: Vec<_> = source.encode_utf16().collect();
+            assert_eq!(
+                String::from_utf16(&copy_utf16(&source, 255).unwrap()).unwrap(),
+                expected
+            );
         }
     }
     #[cfg(windows)]

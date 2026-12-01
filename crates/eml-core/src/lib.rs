@@ -14,7 +14,7 @@ mod outcome;
 #[cfg(any(unix, windows))]
 mod settled;
 #[cfg(any(unix, windows))]
-pub use settled::SettledItem;
+pub use settled::{CopyAvailability, CopyPreview, SettledItem, save_folder_unavailable};
 #[cfg(any(unix, windows))]
 mod run;
 #[cfg(any(unix, windows))]
@@ -24,9 +24,9 @@ pub use existing::{
 #[cfg(any(unix, windows))]
 pub use outcome::{
     AddressState, Counts, CreatedCopy, DeliveryFailure, DeliveryPhase, Event, EventSink,
-    ExistingCopy, ExistingObservation, ExitClass, FailureEffect, ItemEvent, ItemFailure,
-    ItemResult, MAX_NAMESPACE_EDGES, MessageMetadata, NamespaceObservation, PlanAction,
-    PlannedCopy, PublishedCopy, ReportPath, RunOutcome, RunStart, UnknownPublication,
+    ExistingCopy, ExistingObservation, FailureEffect, ItemEvent, ItemFailure, ItemResult,
+    MAX_NAMESPACE_EDGES, MessageMetadata, NamespaceObservation, PlanAction, PlannedCopy,
+    PublishedCopy, ReportPath, RunOutcome, RunResult, RunStart, UnknownPublication,
 };
 #[cfg(any(unix, windows))]
 pub use run::{MAX_REMOVAL_ENTRIES, dry_run, run};

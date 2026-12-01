@@ -21,7 +21,7 @@ fn contract_item(name: &str) -> records::ItemRecord {
     }
 }
 #[test]
-fn w4_report_is_the_protocol_one_contract_from_real_core() {
+fn w4_report_is_the_protocol_two_contract_from_real_core() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     write(root.path(), "one.eml", ATTACHMENT);
@@ -52,13 +52,13 @@ fn w4_report_is_the_protocol_one_contract_from_real_core() {
         let records: Vec<_> = bytes
             .split(|b| *b == b'\n')
             .filter(|l| !l.is_empty())
-            .map(|l| records::decode_record(l).expect("protocol-1 record"))
+            .map(|l| records::decode_record(l).expect("protocol-2 record"))
             .collect();
         assert_eq!(records.len(), 5);
         let EventRecord::Start(start) = &records[0] else {
             panic!("start record must be first")
         };
-        assert_eq!(start.protocol, 1);
+        assert_eq!(start.protocol, 2);
         assert_eq!(start.program, "emlattachmentremover");
         assert_eq!(start.version, eml_core::product::VERSION);
         assert_eq!(start.total, 3);
@@ -167,7 +167,7 @@ fn w4_report_is_the_protocol_one_contract_from_real_core() {
         assert_eq!(summary.counts.up_to_date, if existing { 2 } else { 0 });
         assert_eq!(summary.counts.failed, 1);
         assert_eq!(summary.counts.not_processed, 0);
-        assert_eq!(summary.exit_code, 1);
+        assert_eq!(summary.result, records::ResultValue::Failure);
         assert!(summary.collection_complete);
     }
 }
@@ -189,6 +189,14 @@ fn s16_export_pins_exact_bytes_and_rejects_stale_panels() {
     let old = c.capture_export().unwrap();
     assert!(c.capture_export().is_none());
     let expected = exported_after_cancel(&c, &old, root.path());
+    let cancelled = c.capture_export().unwrap();
+    c.cancel_export(&cancelled);
+    let current = c.capture_export().unwrap();
+    let rejected = root.path().join("cancelled.jsonl");
+    c.start_captured_export(cancelled, rejected.clone());
+    assert!(!c.is_busy());
+    assert!(!rejected.exists());
+    c.cancel_export(&current);
     let old = c.capture_export().unwrap();
     c.start_over();
     let target = root.path().join("pinned.jsonl");
@@ -219,26 +227,42 @@ fn report_export_is_atomic_and_preserves_approved_replacement() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let c = done(root.path(), &["one.eml"]);
-    let target = root.path().join("report.jsonl");
+    assert_eq!(c.report_directory(), root.path());
+    assert_eq!(c.saved_report_path(), None);
+    let reports = root.path().join("reports");
+    fs::create_dir(&reports).unwrap();
+    let target = reports.join("report.jsonl");
     fs::write(&target, b"old report").unwrap();
+    assert!(!c.window().get_view().export_running);
     c.start_export(target.clone());
+    assert!(c.window().get_view().export_running);
     pump(&c, || !c.is_busy());
+    assert!(!c.window().get_view().export_running);
+    assert_eq!(c.report_directory(), reports);
+    assert_eq!(c.saved_report_path().as_deref(), Some(target.as_path()));
     let bytes = fs::read(&target).unwrap();
     assert!(!bytes.is_empty());
     assert!(records::decode_record(bytes.split(|b| *b == b'\n').next().unwrap()).is_ok());
-    assert!(!fs::read_dir(root.path()).unwrap().any(|e| {
+    assert!(!fs::read_dir(&reports).unwrap().any(|e| {
         e.unwrap()
             .file_name()
             .to_string_lossy()
             .starts_with(".emlattachmentremover-report-")
     }));
-    let target = root.path().join("cannot-replace-directory");
-    fs::create_dir(&target).unwrap();
-    write(&target, "retained", b"unchanged");
-    c.start_export(target.clone());
+    let refused = reports.join("cannot-replace-directory");
+    fs::create_dir(&refused).unwrap();
+    write(&refused, "retained", b"unchanged");
+    c.start_export(refused.clone());
     pump(&c, || !c.is_busy());
-    assert_eq!(fs::read(target.join("retained")).unwrap(), b"unchanged");
-    assert!(!fs::read_dir(root.path()).unwrap().any(|e| {
+    assert!(
+        c.window()
+            .get_view()
+            .notice
+            .starts_with("The report couldn’t be saved")
+    );
+    assert_eq!(fs::read(refused.join("retained")).unwrap(), b"unchanged");
+    assert_eq!(c.saved_report_path().as_deref(), Some(target.as_path()));
+    assert!(!fs::read_dir(&reports).unwrap().any(|e| {
         e.unwrap()
             .file_name()
             .to_string_lossy()

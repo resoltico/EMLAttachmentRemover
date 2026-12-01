@@ -17,11 +17,7 @@ pub(super) fn new_copy_failure<'a>(
     cleanup: CleanupReceipt,
 ) -> Box<ItemFailure<'a>> {
     let mut item = failure(error);
-    let address = match item.error.code() {
-        ErrorCode::AddressChanged => AddressState::Changed,
-        ErrorCode::AddressUnverified => AddressState::Unknown,
-        _ => AddressState::NotChecked,
-    };
+    let address = unpublished_address(item.error.code());
     item.metadata = Some(data);
     item.effect = FailureEffect::NotPublished {
         candidate_identity: identity,
@@ -160,19 +156,16 @@ pub(super) fn verify_published_address(
         .map_err(final_address_error)?;
     let frame = plan
         .read_parent(index, &finish)
-        .map_err(final_address_error)?;
-    if !frame.complete || frame.prefix != binding.identities() {
-        return Err(OperationFailure::new(
-            ErrorCode::AddressChanged,
-            ErrorPhase::Address,
+        .map_err(final_address_error)?
+        .qualify(
+            &binding.identities(),
             "Published copy's requested directory address changed",
-        ));
-    }
+        )?;
     let info = plan.records()[index]
         .destination()
         .expect("known destination");
     let entry = frame
-        .directory
+        .directory()
         .observe_child_if_present(info.basename())
         .map_err(|error| {
             OperationFailure::io(
@@ -216,16 +209,13 @@ pub(super) fn verify_published_address(
     let compared = qualify_published_file(&frame, info, identity, source, &finish)?;
     let final_frame = plan
         .read_parent(index, &finish)
-        .map_err(final_address_error)?;
-    if !final_frame.complete || final_frame.prefix != frame.prefix {
-        return Err(OperationFailure::new(
-            ErrorCode::AddressChanged,
-            ErrorPhase::Address,
+        .map_err(final_address_error)?
+        .qualify(
+            frame.identities(),
             "Published address changed during final comparison",
-        ));
-    }
+        )?;
     let final_entry = final_frame
-        .directory
+        .directory()
         .observe_child_if_present(info.basename())
         .map_err(|error| {
             OperationFailure::io(
@@ -307,13 +297,34 @@ pub(super) fn publish_item<'a>(
 }
 
 fn qualify_published_file(
-    frame: &crate::destination::ReadOnlyParent,
+    frame: &crate::destination::QualifiedParent,
     info: &crate::DestinationInfo,
     identity: Identity,
     source: &PreparedSource,
     finish: &RunControl,
 ) -> Result<crate::ComparedExisting, OperationFailure> {
-    let file = open_existing(&frame.directory, info).map_err(|error| match error {
+    let file = open_existing(frame.directory(), info).map_err(published_open_failure)?;
+    if file.initial_signature().identity != identity {
+        return Err(OperationFailure::new(
+            ErrorCode::AddressChanged,
+            ErrorPhase::Address,
+            "Published file changed while reopening",
+        ));
+    }
+    let compared = compare_existing(source, file, finish)
+        .map_err(|error| published_comparison_failure(error.into_error()))?;
+    if !compared.bytes_equal() {
+        return Err(OperationFailure::new(
+            ErrorCode::AddressUnverified,
+            ErrorPhase::Address,
+            "Published file no longer matches verified bytes",
+        ));
+    }
+    Ok(compared)
+}
+
+fn published_open_failure(error: BoundFileError) -> OperationFailure {
+    match error {
         BoundFileError::ObservationFailed(error) => OperationFailure::io(
             ErrorCode::AddressUnverified,
             ErrorPhase::Address,
@@ -325,45 +336,32 @@ fn qualify_published_file(
             ErrorPhase::Address,
             "Published file could not be rebound as ordinary",
         ),
-    })?;
-    if file.initial_signature().identity != identity {
-        return Err(OperationFailure::new(
-            ErrorCode::AddressChanged,
-            ErrorPhase::Address,
-            "Published file changed while reopening",
-        ));
     }
-    let compared =
-        compare_existing(source, file, finish).map_err(|error| match error.into_error() {
-            ExistingComparisonError::Source(
-                BoundFileError::Changed | BoundFileError::NotRegular,
-            ) => OperationFailure::new(
+}
+
+fn published_comparison_failure(error: ExistingComparisonError) -> OperationFailure {
+    match error {
+        ExistingComparisonError::Source(BoundFileError::Changed | BoundFileError::NotRegular) => {
+            OperationFailure::new(
                 ErrorCode::SourceChanged,
                 ErrorPhase::Publish,
                 "Source changed after publication",
-            ),
-            ExistingComparisonError::Source(BoundFileError::ObservationFailed(error))
-            | ExistingComparisonError::Existing(BoundFileError::ObservationFailed(error))
-            | ExistingComparisonError::Read(error) => OperationFailure::io(
-                ErrorCode::AddressUnverified,
-                ErrorPhase::Address,
-                "Final source/copy qualification could not complete",
-                error,
-            ),
-            _ => OperationFailure::new(
-                ErrorCode::AddressUnverified,
-                ErrorPhase::Address,
-                "Final copy comparison could not be qualified",
-            ),
-        })?;
-    if !compared.bytes_equal() {
-        return Err(OperationFailure::new(
+            )
+        }
+        ExistingComparisonError::Source(BoundFileError::ObservationFailed(error))
+        | ExistingComparisonError::Existing(BoundFileError::ObservationFailed(error))
+        | ExistingComparisonError::Read(error) => OperationFailure::io(
             ErrorCode::AddressUnverified,
             ErrorPhase::Address,
-            "Published file no longer matches verified bytes",
-        ));
+            "Final source/copy qualification could not complete",
+            error,
+        ),
+        _ => OperationFailure::new(
+            ErrorCode::AddressUnverified,
+            ErrorPhase::Address,
+            "Final copy comparison could not be qualified",
+        ),
     }
-    Ok(compared)
 }
 
 fn prepare_candidate<'a>(
@@ -459,14 +457,10 @@ fn check_publication_edge(
     checkpoint(control, ErrorPhase::Publish)?;
     source_before_publication(source)?;
     binding.check_held(control, false)?;
-    let current = plan.read_parent(index, control)?;
-    if !current.complete || current.prefix != binding.identities() {
-        return Err(OperationFailure::new(
-            ErrorCode::AddressChanged,
-            ErrorPhase::Address,
-            "Destination route changed before publication",
-        ));
-    }
+    plan.read_parent(index, control)?.qualify(
+        &binding.identities(),
+        "Destination route changed before publication",
+    )?;
     guard_existing_identity(
         identity,
         &context.source_ids,
@@ -638,6 +632,143 @@ impl PublicationEvidence {
                 cleanup,
             ));
             ItemResult::Failed(item)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn published_file_failures_keep_the_observation_and_native_cause() {
+        let native = || BoundFileError::ObservationFailed(std::io::Error::from_raw_os_error(5));
+        for error in [
+            published_open_failure(native()),
+            published_comparison_failure(ExistingComparisonError::Source(native())),
+            published_comparison_failure(ExistingComparisonError::Existing(native())),
+            published_comparison_failure(ExistingComparisonError::Read(
+                std::io::Error::from_raw_os_error(5),
+            )),
+        ] {
+            assert_eq!(
+                (error.code(), error.phase()),
+                (ErrorCode::AddressUnverified, ErrorPhase::Address)
+            );
+            assert_eq!(error.native_error().unwrap().raw_os_error(), Some(5));
+        }
+        let source =
+            published_comparison_failure(ExistingComparisonError::Source(BoundFileError::Changed));
+        assert_eq!(
+            (source.code(), source.phase()),
+            (ErrorCode::SourceChanged, ErrorPhase::Publish)
+        );
+        assert!(source.native_error().is_none());
+    }
+
+    #[test]
+    fn native_publication_observes_success_and_collision_without_losing_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source.eml");
+        std::fs::write(&source, b"Subject: Test\r\n\r\nBody\r\n").unwrap();
+        let request = RunRequest::from_absolute(
+            vec![source],
+            crate::OutputLocation::BesideSource,
+            RunMode::Create,
+        )
+        .unwrap();
+        let control = RunControl::default();
+        let plan = plan_destinations(collect_sources(&request, &control).unwrap(), &control);
+        let frame = plan.read_parent(0, &control).unwrap();
+        let binding = crate::binding::DestinationBinding::acquire(
+            &plan,
+            0,
+            &frame,
+            &control,
+            &mut crate::binding::PendingLayout::default(),
+        )
+        .ok()
+        .unwrap();
+        let info = plan.records()[0].destination().unwrap();
+        for (contents, confirmed, expected) in [
+            (b"published".as_slice(), true, None),
+            (
+                b"replacement".as_slice(),
+                false,
+                Some(ErrorCode::DestinationExists),
+            ),
+        ] {
+            let ready = binding
+                .directory()
+                .stage_bytes(contents, || Ok(()))
+                .unwrap();
+            let identity = ready.identity();
+            let attempt = ready.publish(info.basename());
+            let (evidence, candidate) = PublicationEvidence::from_attempt(attempt, &binding, info);
+            assert_eq!(evidence.confirmed, confirmed);
+            assert_eq!(
+                evidence.state == crate::fs::PublicationState::Published,
+                confirmed
+            );
+            assert_eq!(
+                evidence.error.as_ref().map(OperationFailure::code),
+                expected
+            );
+            assert_eq!(evidence.identity, identity);
+            assert!(candidate.cleanup().succeeded());
+            assert_eq!(std::fs::read(info.native_path()).unwrap(), b"published");
+        }
+    }
+
+    #[test]
+    fn cleanup_preserves_prior_failure_and_fails_for_either_cleanup_signal() {
+        for (state, native_code, primary, expected) in [
+            (CleanupState::Complete, None, None, None),
+            (
+                CleanupState::Complete,
+                Some(5),
+                None,
+                Some(ErrorCode::CleanupFailed),
+            ),
+            (
+                CleanupState::Residual,
+                None,
+                None,
+                Some(ErrorCode::CleanupFailed),
+            ),
+            (
+                CleanupState::Residual,
+                Some(5),
+                Some(ErrorCode::WriteFailed),
+                Some(ErrorCode::WriteFailed),
+            ),
+        ] {
+            let mut observed = PublicationEvidence {
+                state: crate::fs::PublicationState::Published,
+                confirmed: true,
+                error: primary.map(|code| {
+                    OperationFailure::new(code, ErrorPhase::Publish, "Prior write failure")
+                }),
+                address: AddressState::Verified,
+                identity: Identity::Posix {
+                    device: 1,
+                    inode: 2,
+                },
+                file_sync: crate::fs::SyncReceipt {
+                    method: crate::fs::SyncMethod::Fsync,
+                    state: crate::fs::SyncState::Succeeded,
+                    native_code: None,
+                },
+            };
+            observed.record_cleanup(&CleanupReceipt {
+                state,
+                residual_name: (state == CleanupState::Residual).then(|| "owned-stage".into()),
+                native_code,
+            });
+            assert_eq!(
+                observed.error.as_ref().map(OperationFailure::code),
+                expected
+            );
         }
     }
 }

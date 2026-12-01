@@ -27,38 +27,7 @@ impl DesktopController {
         if self.locked() {
             return false;
         }
-        let r = self.runtime.borrow();
-        if r.batch.inputs.is_empty() {
-            return false;
-        }
-        if crate::present::folder_unavailable(&r.batch) {
-            return false;
-        }
-        match r.batch.state() {
-            // A stopped request is repeatable even before any preview/item exists.
-            State::Checking => r
-                .batch
-                .check
-                .as_ref()
-                .and_then(|s| s.report.as_ref())
-                .map_or(r.batch.destination.is_none(), |r| {
-                    r.with_report(|report| {
-                        eml_core::vocabulary::pending_copy_allowed(
-                            report.start(),
-                            self.runtime.borrow().batch.destination.is_some(),
-                        )
-                    })
-                }),
-            State::Stopped => true,
-            State::Ready => r
-                .batch
-                .check
-                .as_ref()
-                .and_then(|slot| slot.report.as_ref())
-                .map(|handle| handle.with_report(worker::RunReport::can_offer_copy))
-                .unwrap_or(false),
-            State::Empty | State::Removing | State::Done => false,
-        }
+        self.runtime.borrow().batch.copy_availability() == eml_core::CopyAvailability::Available
     }
     pub(super) fn can_stop(&self) -> bool {
         !self.locked()
@@ -107,8 +76,8 @@ impl DesktopController {
     pub(super) fn can_show_report(&self) -> bool {
         !self.locked()
             && self.saved_report.borrow().is_some()
-            && self.notice.borrow().as_ref().is_some_and(|(text, at)| {
-                text == wording::REPORT_SAVED && now_ms().saturating_sub(*at) < 6000
+            && self.notice.borrow().as_ref().is_some_and(|(notice, at)| {
+                matches!(notice, Notice::ReportSaved) && now_ms().saturating_sub(*at) < 6000
             })
     }
 }

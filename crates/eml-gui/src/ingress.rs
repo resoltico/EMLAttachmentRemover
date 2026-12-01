@@ -49,6 +49,18 @@ impl DropBatch {
     }
 }
 
+#[test]
+fn only_the_first_path_schedules_the_drop_commit() {
+    let mut batch = DropBatch::default();
+    assert!(batch.push("first.eml".into()));
+    assert!(!batch.push("second.eml".into()));
+    assert_eq!(
+        batch.commit().unwrap(),
+        ["first.eml", "second.eml"].map(PathBuf::from)
+    );
+    assert!(batch.push("after-commit.eml".into()));
+}
+
 /// Connect native drops and parented file panels to the same admission boundary.
 #[cfg(feature = "native")]
 pub fn install_native(

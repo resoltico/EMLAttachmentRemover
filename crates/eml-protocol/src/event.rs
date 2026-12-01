@@ -1,5 +1,5 @@
-//! Protocol-1 projection of borrowed typed business observations; no filesystem policy.
-use crate::PathValue;
+//! Protocol-2 projection of borrowed typed business observations; no filesystem policy.
+use crate::{PathValue, records::ResultValue};
 use eml_core::{
     AddressState, CleanupReceipt, CleanupState, Counts, Event, ExistingObservation, FailureEffect,
     Identity, ItemEvent, ItemResult, MessageMetadata, NamespaceObservation, OperationFailure,
@@ -9,14 +9,14 @@ use eml_core::{
 use serde::Serialize;
 use std::borrow::Cow;
 
-// Protocol 1's public program identity is independent of this library's crate name.
+// Protocol 2's public program identity is independent of this library's crate name.
 pub(super) const PROGRAM: &str = crate::PROGRAM_ID;
 pub(super) const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Serialize)]
 struct Start<'a> {
     #[serde(rename = "type")]
     kind: &'static str,
-    protocol: u8,
+    protocol: u32,
     program: &'a str,
     version: &'a str,
     dry_run: bool,
@@ -31,7 +31,7 @@ struct Summary<'a> {
     interrupted: bool,
     collection_complete: bool,
     run_error: Option<ErrorFields<'a>>,
-    exit_code: u8,
+    result: ResultValue,
 }
 #[derive(Serialize)]
 struct CountFields {
@@ -379,7 +379,7 @@ fn item<'a>(value: &'a ItemEvent<'a>) -> Item<'a> {
 fn start(value: &RunStart) -> Start<'static> {
     Start {
         kind: "start",
-        protocol: 1,
+        protocol: crate::PROTOCOL_VERSION,
         program: PROGRAM,
         version: VERSION,
         dry_run: value.dry_run,
@@ -394,7 +394,7 @@ fn summary(value: &RunOutcome) -> Summary<'_> {
         interrupted: value.interrupted(),
         collection_complete: value.collection_complete(),
         run_error: value.run_error().map(|value| error(value, None)),
-        exit_code: value.exit_class().code(),
+        result: value.result().into(),
     }
 }
 pub(super) fn write_json(
@@ -609,5 +609,7 @@ mod tests {
         assert_eq!(detail.chars().count(), 1000);
         assert!(detail.ends_with(suffix));
         assert!(matches!(bounded_detail("short", ""), Cow::Borrowed(_)));
+        assert_eq!(bounded_detail("short", suffix), format!("short{suffix}"));
+        assert_eq!(bounded_detail(&(long + "tail"), "").chars().count(), 1000);
     }
 }

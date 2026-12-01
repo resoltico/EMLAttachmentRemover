@@ -45,7 +45,7 @@ impl ErrorPhase {
         Self::Delivery,
     ];
 
-    /// Stable protocol-1 spelling, without a JSON dependency.
+    /// Stable protocol-2 spelling, without a JSON dependency.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Admission => "admission",
@@ -73,7 +73,7 @@ impl std::fmt::Display for ErrorPhase {
 // Frontends consume these values rather than maintaining another code registry.
 macro_rules! error_codes {
     ($($name:ident => $wire:literal, [$($phase:ident),+], $doc:literal;)+) => {
-        /// Exhaustive protocol-1 semantic code, distinct from native OS errors.
+        /// Exhaustive protocol-2 semantic code, distinct from native OS errors.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
         pub enum ErrorCode {
             $(#[doc = $doc] $name,)+
@@ -81,7 +81,7 @@ macro_rules! error_codes {
         impl ErrorCode {
             /// Exhaustive code vocabulary, in contract order.
             pub const ALL: &'static [Self] = &[$(Self::$name,)+];
-            /// Stable protocol-1 spelling, without a JSON dependency.
+            /// Stable protocol-2 spelling, without a JSON dependency.
             pub const fn as_str(self) -> &'static str {
                 match self { $(Self::$name => $wire,)+ }
             }

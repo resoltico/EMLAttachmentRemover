@@ -1,5 +1,244 @@
 //! Controller ownership and native feedback contracts.
 use super::*;
+
+#[test]
+fn rejected_retry_releases_the_previous_create_report() {
+    use worker::{ReportCapture, ReportHandle, WorkerCompletion, WorkerState};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let c = DesktopController::new(
+        eml_core::run,
+        root.path().to_owned(),
+        preferences::Preferences::load(root.path().join("settings")),
+    )
+    .unwrap();
+    let completion = |state, report| WorkerCompletion {
+        state,
+        failure: None,
+        report,
+        capture: ReportCapture::Unavailable,
+    };
+    {
+        let mut runtime = c.runtime.borrow_mut();
+        let batch = &mut runtime.batch;
+        batch.add(vec![root.path().join("sample.eml")]);
+        let (kind, generation) = batch.start().unwrap();
+        batch.settle(
+            kind,
+            generation,
+            completion(WorkerState::Completed, ReportHandle::default()),
+            false,
+        );
+        batch.remove();
+        let (kind, generation) = batch.start().unwrap();
+        let prior = ReportHandle::default();
+        batch.slot_mut(kind).unwrap().report = Some(prior.clone());
+        batch.settle(
+            kind,
+            generation,
+            completion(WorkerState::Stopped, prior),
+            true,
+        );
+        assert_eq!(batch.state(), State::Stopped);
+        batch.remove();
+    }
+
+    c.start_pending_with(|request| {
+        assert_eq!(request.mode, RunMode::Create);
+        Err(std::io::Error::other("test launcher refused the worker"))
+    });
+    let runtime = c.runtime.borrow();
+    assert!(runtime.active.is_none());
+    assert!(runtime.batch.active.is_none());
+    assert!(runtime.batch.previous_create.is_none());
+    let slot = runtime.batch.create.as_ref().unwrap();
+    assert!(slot.launch_error);
+    assert_eq!(
+        slot.completion.as_ref().unwrap().state,
+        WorkerState::Rejected
+    );
+}
+
+#[test]
+fn output_folder_action_names_the_platform_file_manager() {
+    #[cfg(target_os = "macos")]
+    assert_eq!(platform::file_manager_label(), "Show in Finder");
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(platform::file_manager_label(), "Show in File Manager");
+}
+
+#[test]
+fn destination_requires_unlocked_controller_and_editable_batch() {
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let c = DesktopController::new(
+        eml_core::run,
+        root.path().to_owned(),
+        preferences::Preferences::load(root.path().join("settings")),
+    )
+    .unwrap();
+    assert_eq!(c.runtime.borrow().batch.state(), State::Empty);
+    let unlocked_empty = c.can_destination();
+    assert!(!c.can_reset());
+    c.runtime
+        .borrow_mut()
+        .batch
+        .inputs
+        .push(root.path().join("sample.eml"));
+    assert_eq!(c.runtime.borrow().batch.state(), State::Checking);
+    let unlocked_checking = c.can_destination();
+    assert!(c.can_reset());
+    c.runtime.borrow_mut().quit = true;
+    let locked_checking = c.can_destination();
+    assert!(!c.can_reset());
+    assert_eq!(
+        (unlocked_empty, unlocked_checking, locked_checking),
+        (false, true, false)
+    );
+}
+
+#[test]
+fn reveal_actions_require_an_unlocked_qualified_batch() {
+    #[derive(Default)]
+    struct ItemCapture(Option<eml_core::SettledItem>);
+    impl eml_core::EventSink for ItemCapture {
+        fn emit(&mut self, event: eml_core::Event<'_>) -> std::io::Result<()> {
+            if let eml_core::Event::Item(item) = event {
+                self.0 = Some(item.into());
+            }
+            Ok(())
+        }
+    }
+
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let c = DesktopController::new(
+        eml_core::run,
+        root.path().to_owned(),
+        preferences::Preferences::load(root.path().join("settings")),
+    )
+    .unwrap();
+    let source = root.path().join("mail.eml");
+    std::fs::write(&source, b"Subject: Mail\r\n\r\nBody\r\n").unwrap();
+    let request = eml_core::RunRequest::from_absolute(
+        vec![source],
+        eml_core::OutputLocation::BesideSource,
+        eml_core::RunMode::Create,
+    )
+    .unwrap();
+    let mut capture = ItemCapture::default();
+    eml_core::run(&request, &eml_core::RunControl::default(), &mut capture).unwrap();
+    let item = capture.0.unwrap();
+    let copy = item.reveal_path().unwrap().to_owned();
+    let source = item.source.clone();
+    assert!(!c.can_show_original() && !c.can_show_copy() && !c.can_show_output());
+    {
+        let mut runtime = c.runtime.borrow_mut();
+        runtime.batch.inputs.push(source.clone());
+        runtime.batch.select(Some(source.clone()));
+    }
+    assert!(c.can_show_original());
+    assert!(!c.can_show_copy() && !c.can_show_output());
+    c.rows.borrow_mut().push(present::Row {
+        key: source,
+        status: present::RowStatus::Settled(item.outcome()),
+        kind: Kind::Create,
+        item,
+        copy: Some(copy),
+    });
+    assert!(c.can_show_copy());
+    assert!(!c.can_show_output());
+    let report = worker::ReportHandle::default();
+    c.runtime.borrow_mut().batch.create = Some(state::Slot {
+        generation: 1,
+        report: Some(report.clone()),
+        completion: Some(worker::WorkerCompletion {
+            state: worker::WorkerState::Completed,
+            failure: None,
+            report,
+            capture: worker::ReportCapture::Unavailable,
+        }),
+        launch_error: false,
+        stopped: false,
+    });
+    assert!(c.can_show_output());
+    c.runtime.borrow_mut().quit = true;
+    assert!(!c.can_show_original() && !c.can_show_copy() && !c.can_show_output());
+    c.runtime.borrow_mut().quit = false;
+    c.rows.borrow_mut().clear();
+    assert!(!c.can_show_copy() && !c.can_show_output());
+}
+
+#[test]
+fn owned_save_panel_rejects_stale_epoch_and_locked_controller_independently() {
+    i_slint_backend_testing::init_no_event_loop();
+    for stale in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let c = DesktopController::new(
+            eml_core::run,
+            root.path().to_owned(),
+            preferences::Preferences::load(root.path().join("settings")),
+        )
+        .unwrap();
+        let source = ReportExport {
+            epoch: c.panel_epoch(),
+            jsonl: Arc::from(b"synthetic report\n".as_slice()),
+            token: Rc::new(()),
+        };
+        *c.pending_save.borrow_mut() = Some(source.clone());
+        if stale {
+            c.panel_epoch.set(c.panel_epoch() + 1);
+        } else {
+            c.runtime.borrow_mut().quit = true;
+        }
+        assert!(c.owns_export_panel(&source));
+        assert_eq!(c.locked(), !stale);
+        assert_eq!(source.epoch != c.panel_epoch(), stale);
+        let path = root.path().join("refused.jsonl");
+        c.start_captured_export(source, path.clone());
+        assert!(c.pending_save.borrow().is_none());
+        assert!(c.runtime.borrow().export.is_none());
+        assert!(!path.exists());
+    }
+}
+
+#[test]
+fn busy_projection_distinguishes_active_check_writer_and_pending_work() {
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let c = DesktopController::new(
+        eml_core::run,
+        root.path().to_owned(),
+        preferences::Preferences::load(root.path().join("settings")),
+    )
+    .unwrap();
+    assert!(!c.is_busy() && !c.runtime.borrow().has_active_work());
+    c.runtime.borrow_mut().batch.pending = Some(Kind::Check);
+    assert!(c.is_busy());
+    assert!(!c.runtime.borrow().has_active_work());
+    c.runtime.borrow_mut().batch.pending = None;
+    c.runtime.borrow_mut().export = Some(ExportJob {
+        path: root.path().join("report.jsonl"),
+        task: std::thread::spawn(|| Ok(())),
+    });
+    assert!(c.is_busy() && c.runtime.borrow().has_active_work());
+    c.runtime
+        .borrow_mut()
+        .export
+        .take()
+        .unwrap()
+        .task
+        .join()
+        .unwrap()
+        .unwrap();
+    let mail = root.path().join("mail.eml");
+    std::fs::write(&mail, b"Subject: Test\r\n\r\nBody").unwrap();
+    c.stage(vec![mail]).unwrap();
+    assert!(c.runtime.borrow().active.is_some());
+    assert!(c.is_busy() && c.runtime.borrow().has_active_work());
+}
+
 #[test]
 fn stale_native_opener_feedback_cannot_replace_a_later_batch_notice() {
     i_slint_backend_testing::init_no_event_loop();
@@ -25,7 +264,7 @@ fn stale_native_opener_feedback_cannot_replace_a_later_batch_notice() {
         std::thread::yield_now();
     }
     assert_eq!(
-        c.notice.borrow().as_ref().unwrap().0,
+        c.notice.borrow().as_ref().unwrap().0.text(),
         "current batch notice"
     );
 }
@@ -48,9 +287,16 @@ fn quit_waits_for_owned_report_writer_and_invalidates_late_panels() {
         path: root.path().join("report"),
         task,
     });
+    c.hover_drop(false);
+    assert!(!c.ui.get_drop_hovered());
+    c.hover_drop(true);
+    assert!(c.ui.get_drop_hovered());
     let epoch = c.panel_epoch();
     assert!(!c.request_quit());
     assert_ne!(epoch, c.panel_epoch());
+    assert!(!c.ui.get_drop_hovered());
+    c.hover_drop(true);
+    assert!(!c.ui.get_drop_hovered());
     c.stop_and_quit();
     c.tick();
     assert!(!c.should_exit());
@@ -201,6 +447,40 @@ fn native_open_remains_nonblocking_scoped_and_clears_recovered_errors() {
 }
 
 #[test]
+fn a_pending_native_open_allows_another_target_but_not_its_own_duplicate() {
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let c = DesktopController::new(
+        eml_core::run,
+        root.path().to_owned(),
+        preferences::Preferences::load(root.path().join("settings")),
+    )
+    .unwrap();
+    let (release, wait) = std::sync::mpsc::channel();
+    let deadline = std::time::Duration::from_secs(5);
+    c.open_advisory(OpenTarget::About, "Cannot open the website.", move || {
+        wait.recv_timeout(deadline)
+            .map_err(|error| error.to_string())
+    });
+    c.open_advisory(OpenTarget::About, "Duplicate open.", || Ok(()));
+    c.open_advisory(OpenTarget::Licenses, "Cannot open the notices.", || Ok(()));
+    assert_eq!(c.open_jobs.borrow().len(), 2);
+
+    let ready_by = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !c.open_jobs.borrow()[1].task.is_finished() {
+        assert!(std::time::Instant::now() < ready_by);
+        std::thread::yield_now();
+    }
+    c.poll_open_jobs();
+    let jobs = c.open_jobs.borrow();
+    assert_eq!(jobs.len(), 1);
+    assert!(jobs[0].target == OpenTarget::About);
+    assert_eq!(c.about.get_notice(), "Opening…");
+    assert_eq!(c.licenses.get_notice(), "Open command sent.");
+    release.send(()).unwrap();
+}
+
+#[test]
 fn attachment_labels_name_unnamed_parts_by_kind() {
     use eml_core::RemovalReason;
     use eml_core::RemovedPart;
@@ -278,7 +558,7 @@ fn invalid_destination_keeps_the_choice_and_renders_the_core_path_cause() {
         violation: eml_core::PathViolation::EmbeddedNul,
     }
     .to_string();
-    assert_eq!(c.notice.borrow().as_ref().unwrap().0, expected);
+    assert_eq!(c.notice.borrow().as_ref().unwrap().0.text(), expected);
 }
 
 #[test]
@@ -338,4 +618,35 @@ fn quit_now_still_waits_for_the_owned_report_writer() {
     }
     assert!(c.runtime.borrow().active.is_some());
     tx.send(()).unwrap();
+}
+
+#[test]
+fn displaying_the_saved_report_text_does_not_enable_reveal() {
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let c = DesktopController::new(
+        eml_core::run,
+        root.path().to_owned(),
+        preferences::Preferences::load(root.path().join("settings")),
+    )
+    .unwrap();
+    *c.saved_report.borrow_mut() = Some(root.path().join("saved.jsonl"));
+    c.message(eml_core::vocabulary::REPORT_SAVED);
+    assert!(!c.can_show_report());
+    c.set_notice(Notice::ReportSaved);
+    assert!(c.can_show_report());
+    assert!(!c.can_show_copy());
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(5_999));
+    c.tick();
+    assert!(c.can_show_report());
+    assert_eq!(c.ui.get_view().notice, eml_core::vocabulary::REPORT_SAVED);
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(1));
+    c.refresh();
+    assert!(c.ui.get_view().notice.is_empty());
+    c.tick();
+    assert!(c.notice.borrow().is_none());
+    assert!(!c.can_show_report());
+    c.set_notice(Notice::ReportSaved);
+    c.runtime.borrow_mut().quit = true;
+    assert!(!c.can_show_report());
 }

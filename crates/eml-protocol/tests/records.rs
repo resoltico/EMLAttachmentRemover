@@ -12,6 +12,30 @@ fn hand_authored_records_decode_without_the_producer() {
         decode_record(&serde_json::to_vec(&record).unwrap()).unwrap();
     }
 }
+
+#[test]
+fn decoded_sync_receipts_expose_null_and_present_native_codes() {
+    for (fixture, expected) in [
+        (
+            include_str!("../../../tests/contract/protocol/created.jsonl"),
+            None,
+        ),
+        (
+            include_str!("../../../tests/contract/protocol/created-limited-sync.jsonl"),
+            Some(&45),
+        ),
+    ] {
+        let item = fixture.lines().nth(1).unwrap();
+        let EventRecord::Item(item) = decode_record(item.as_bytes()).unwrap() else {
+            panic!("Expected the terminal item receipt");
+        };
+        assert_eq!(item.publication.file_sync.native_code.value(), expected);
+        assert_eq!(
+            item.publication.namespace_sync.native_code.value(),
+            expected
+        );
+    }
+}
 #[test]
 fn every_known_field_is_required_across_all_scenarios_including_present_nullable_values() {
     fn visit(value: &serde_json::Value, path: &str, root: &serde_json::Value) {
@@ -103,4 +127,33 @@ fn additive_fields_are_ignored_and_do_not_enter_technical_record_exports() {
             .unwrap()
             .contains("not retained")
     );
+}
+
+#[test]
+fn protocol_one_and_invalid_summary_results_are_refused() {
+    let records = created();
+    let encode = |record: &serde_json::Value| serde_json::to_vec(record).unwrap();
+    let mut start = records[0].clone();
+    for version in [
+        serde_json::json!(1),
+        serde_json::json!(3),
+        serde_json::json!("2"),
+    ] {
+        start["protocol"] = version;
+        assert!(decode_record(&encode(&start)).is_err());
+    }
+    let mut summary = records[2].clone();
+    for result in [
+        serde_json::json!(0),
+        serde_json::json!("Successful"),
+        serde_json::Value::Null,
+    ] {
+        summary["result"] = result;
+        assert!(decode_record(&encode(&summary)).is_err());
+    }
+    summary.as_object_mut().unwrap().remove("result");
+    summary["exit_code"] = 0.into();
+    assert!(decode_record(&encode(&summary)).is_err());
+    let valid = encode(&records[2]);
+    assert!(decode_record(&valid[..valid.len() - 1]).is_err());
 }

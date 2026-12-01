@@ -122,7 +122,7 @@ impl RemovalReason {
         Self::AfterMessageEnd,
     ];
 
-    /// Canonical protocol-1 name; rendering does not duplicate MIME decisions.
+    /// Canonical protocol-2 name; rendering does not duplicate MIME decisions.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Attachment => "attachment",

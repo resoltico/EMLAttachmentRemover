@@ -150,3 +150,7 @@ impl DesktopController {
         bind_window!(self.licenses);
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/desktop/text_context.rs"]
+mod tests;

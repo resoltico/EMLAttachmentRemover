@@ -200,3 +200,53 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
         }
     }
 }
+
+#[test]
+fn descent_refuses_a_directory_reopened_with_a_different_identity() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    let nested = source.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(nested.join("original.eml"), b"original").unwrap();
+    let request = RunRequest::from_absolute(
+        vec![source.clone()],
+        OutputLocation::BesideSource,
+        crate::RunMode::DryRun,
+    )
+    .unwrap();
+    let mut result = CollectedSources::empty(&request);
+    result.context = Some(WorkingContext::capture(&request.working_directory).unwrap());
+    let control = RunControl::default();
+    let mut collector = Collector {
+        result,
+        control: &control,
+        hash: |_: &OsStr| 0,
+        entries: HashMap::new(),
+        unknown: false,
+    };
+    assert!(collector.bind_roots());
+    let parent = collector
+        .context()
+        .directory(&source)
+        .map_err(selection_io)
+        .unwrap();
+    let observed = parent.observe_child(OsStr::new("nested")).unwrap().identity;
+    std::fs::rename(&nested, source.join("original")).unwrap();
+    std::fs::create_dir(&nested).unwrap();
+    std::fs::write(nested.join("substituted.eml"), b"substituted").unwrap();
+
+    collector.descend(0, &parent, "nested".into(), true, 1, observed);
+    collector.finish_admission();
+    assert!(!collector.result.collection_complete());
+    assert_eq!(collector.result.examined_entries(), 0);
+    let [item] = collector.result.items() else {
+        panic!("Only the changed directory should be reported");
+    };
+    let CollectedObservation::Failed(error) = item.observation() else {
+        panic!("The rebound directory should be refused");
+    };
+    assert_eq!(error.code(), ErrorCode::SourceChanged);
+    assert_eq!(error.phase(), ErrorPhase::Collection);
+    assert!(source.join("original/original.eml").is_file());
+    assert!(nested.join("substituted.eml").is_file());
+}

@@ -8,6 +8,8 @@ Thumbs.db
 .idea/
 .vscode/
 target/
+/mutants.out/
+/mutants.out.old/
 /fuzz/corpus/
 /fuzz/artifacts/
 __pycache__/
