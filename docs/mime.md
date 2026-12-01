@@ -120,3 +120,8 @@ underscore-as-space are decoded. Invalid or undecodable words remain literal.
 Whitespace is suppressed only between two successfully decoded adjacent words,
 including folded linear whitespace after header unfolding. The scanner's
 lookahead is bounded even for long repeated unterminated prefixes.
+
+The independent verifier compares authorized source spans with the candidate in
+order, reparses the candidate to compare its structure, and checks that a second
+independent retention walk covers every byte of the candidate. A skipped byte
+fails the final check even if it produces no removal entry.

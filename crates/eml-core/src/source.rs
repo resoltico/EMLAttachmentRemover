@@ -108,12 +108,12 @@ fn read_checkpoint(control: &RunControl) -> Result<(), SourcePreparationError> {
     }
 }
 fn validate_binding(
-    source: &BoundFile,
+    mut check: impl FnMut() -> Result<(), BoundFileError>,
     control: &RunControl,
 ) -> Result<(), SourcePreparationError> {
     loop {
         read_checkpoint(control)?;
-        match source.check_binding() {
+        match check() {
             Err(BoundFileError::ObservationFailed(error))
                 if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error.into()),
@@ -147,23 +147,23 @@ fn obtain_bytes(
         let offset = bytes.len();
         let length = READ_CHUNK_BYTES.min(cap - offset);
         let amount = match read(&mut buffer[..length], offset as u64) {
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(SourcePreparationError::Read(error)),
+            Err(error) => match error.kind() {
+                io::ErrorKind::Interrupted => continue,
+                _ => return Err(SourcePreparationError::Read(error)),
+            },
             Ok(amount) => amount,
         };
         read_checkpoint(control)?;
-        if amount == 0 {
-            if offset as u64 != initial_size {
-                return Err(BoundFileError::Changed.into());
-            }
-            return Ok(ObtainedBytes::Complete(bytes));
-        }
-        if (offset + amount) as u64 > initial_size {
+        let range = match amount {
+            0 if offset as u64 == initial_size => return Ok(ObtainedBytes::Complete(bytes)),
+            0 => return Err(BoundFileError::Changed.into()),
+            amount => &buffer[..amount],
+        };
+        if (offset + range.len()) as u64 > initial_size {
             // A positive data-length difference already disqualifies this source.
-            // Do not grow the allocation or mistake it for a stable size refusal.
             return Err(BoundFileError::Changed.into());
         }
-        bytes.extend_from_slice(&buffer[..amount]);
+        bytes.extend_from_slice(range);
     }
 }
 
@@ -184,7 +184,7 @@ pub fn prepare_source(
     if initial != inventory {
         return Err(BoundFileError::Changed.into());
     }
-    validate_binding(&source, control)?;
+    validate_binding(|| source.check_binding(), control)?;
     let obtained = obtain_bytes(
         |buffer, offset| source.read_at(buffer, offset),
         initial.size,
@@ -192,7 +192,7 @@ pub fn prepare_source(
         MAX_MESSAGE_BYTES,
     )?;
     // A capped prefix is not a stable oversize refusal until these checks pass.
-    validate_binding(&source, control)?;
+    validate_binding(|| source.check_binding(), control)?;
     let bytes = match obtained {
         ObtainedBytes::OverLimit => {
             return Err(crate::error(
@@ -205,13 +205,41 @@ pub fn prepare_source(
     };
     let message = crate::prepare_message(&bytes, control)?;
     drop(bytes);
-    validate_binding(&source, control)?;
+    validate_binding(|| source.check_binding(), control)?;
     Ok(PreparedSource { source, message })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binding_observation_retries_only_native_interruptions() {
+        let fault = |kind| Err(BoundFileError::ObservationFailed(io::Error::from(kind)));
+        let control = RunControl::default();
+        let mut attempts = [fault(io::ErrorKind::Interrupted), Ok(())].into_iter();
+        validate_binding(|| attempts.next().unwrap(), &control).unwrap();
+        assert!(attempts.next().is_none());
+        let mut attempts = [fault(io::ErrorKind::PermissionDenied)].into_iter();
+        let error = validate_binding(|| attempts.next().unwrap(), &control).unwrap_err();
+        let SourcePreparationError::Binding(BoundFileError::ObservationFailed(native)) = error
+        else {
+            panic!("Unexpected binding failure: {error:?}");
+        };
+        assert_eq!(native.kind(), io::ErrorKind::PermissionDenied);
+        let mut attempts = [fault(io::ErrorKind::Interrupted)].into_iter();
+        let stopped = validate_binding(
+            || {
+                control.request_stop();
+                attempts.next().unwrap()
+            },
+            &control,
+        );
+        assert!(matches!(
+            stopped,
+            Err(SourcePreparationError::InterruptedRead)
+        ));
+    }
     use std::error::Error;
     fn changed(result: Result<ObtainedBytes, SourcePreparationError>) {
         assert!(matches!(
@@ -221,15 +249,18 @@ mod tests {
     }
     #[test]
     fn short_reads_preserve_all_bytes_with_bounded_buffers_and_offsets() {
-        let expected = vec![b'x'; READ_CHUNK_BYTES * 2 + 17];
+        let expected = vec![b'x'; 128 * 1024 + 17];
         let mut next = 0;
+        let mut calls = 0;
         let result = obtain_bytes(
             |buffer, offset| {
                 assert_eq!(offset as usize, next);
-                assert!(buffer.len() <= READ_CHUNK_BYTES);
+                assert!(buffer.len() <= 64 * 1024);
+                calls += 1;
                 let amount = buffer.len().min(10007).min(expected.len() - next);
                 buffer[..amount].copy_from_slice(&expected[next..next + amount]);
                 next += amount;
+                assert!(amount > 0 || offset as usize == expected.len());
                 Ok(amount)
             },
             expected.len() as u64,
@@ -241,12 +272,15 @@ mod tests {
             panic!("Expected actual EOF");
         };
         assert_eq!(actual, expected);
+        // The size bound also permits efficient reads with this short-read schedule.
+        assert!(calls <= 16, "128 KiB took {calls} positional reads");
     }
     #[test]
     fn exact_limit_requires_a_one_byte_eof_probe_after_a_short_read() {
         let mut calls = Vec::new();
         let result = obtain_bytes(
             |buffer, offset| {
+                assert!(calls.len() < 2, "An EOF probe must terminate the read");
                 calls.push((buffer.len(), offset));
                 let count = if offset == 0 { 7 } else { 0 };
                 buffer[..count].fill(b'x');
@@ -290,7 +324,13 @@ mod tests {
             &RunControl::default(),
             7,
         ));
-        changed(obtain_bytes(|_, _| Ok(0), 1000, &RunControl::default(), 7));
+        let mut observations = [0].into_iter();
+        changed(obtain_bytes(
+            |_, _| Ok(observations.next().expect("EOF must terminate the read")),
+            1000,
+            &RunControl::default(),
+            7,
+        ));
     }
     #[test]
     fn interrupted_reads_retry_only_after_a_cooperative_checkpoint() {
@@ -299,6 +339,7 @@ mod tests {
         let result = obtain_bytes(
             |_, _| {
                 calls += 1;
+                assert_eq!(calls, 1, "A stopped reader cannot start a second call");
                 control.request_stop();
                 Err(io::Error::from(io::ErrorKind::Interrupted))
             },
@@ -315,6 +356,7 @@ mod tests {
         let result = obtain_bytes(
             |buffer, offset| {
                 calls += 1;
+                assert!(calls <= 3, "Interrupted read and EOF must not spin");
                 if calls == 1 {
                     return Err(io::Error::from(io::ErrorKind::Interrupted));
                 }
@@ -355,8 +397,13 @@ mod tests {
     }
     #[test]
     fn data_io_metadata_and_preparation_causes_keep_their_operation_context() {
+        let mut faults = [5].into_iter();
         let error = match obtain_bytes(
-            |_, _| Err(io::Error::from_raw_os_error(5)),
+            |_, _| {
+                Err(io::Error::from_raw_os_error(
+                    faults.next().expect("Native error must terminate the read"),
+                ))
+            },
             1,
             &RunControl::default(),
             1,

@@ -30,34 +30,34 @@ impl<'a> PhysicalCursor<'a> {
         if start == self.input.len() {
             return Ok(None);
         }
-        let mut end = start;
-        while end < self.input.len() {
+        let mut scanned = start;
+        for chunk in self.input[start..].chunks(PREPARATION_CHUNK_BYTES) {
             control.checkpoint()?;
-            let limit = (end + PREPARATION_CHUNK_BYTES).min(self.input.len());
-            if let Some(offset) = memchr::memchr2(b'\r', b'\n', &self.input[end..limit]) {
+            if let Some(offset) = memchr::memchr2(b'\r', b'\n', chunk) {
                 #[cfg(test)]
                 crate::work_bounds::record(
                     crate::work_bounds::Work::Physical,
                     offset + 1,
                     control,
                 )?;
-                end += offset;
-                break;
+                let end = scanned + offset;
+                let width = if self.input[end..].starts_with(b"\r\n") {
+                    2
+                } else {
+                    1
+                };
+                return Ok(Some(PhysicalLine {
+                    content: start..end,
+                    end: end + width,
+                }));
             }
             #[cfg(test)]
-            crate::work_bounds::record(crate::work_bounds::Work::Physical, limit - end, control)?;
-            end = limit;
+            crate::work_bounds::record(crate::work_bounds::Work::Physical, chunk.len(), control)?;
+            scanned += chunk.len();
         }
-        let next = if end == self.input.len() {
-            end
-        } else if self.input[end] == b'\r' && self.input.get(end + 1) == Some(&b'\n') {
-            end + 2
-        } else {
-            end + 1
-        };
         Ok(Some(PhysicalLine {
-            content: start..end,
-            end: next,
+            content: start..self.input.len(),
+            end: self.input.len(),
         }))
     }
     pub(super) fn peek(
@@ -85,6 +85,93 @@ impl<'a> PhysicalCursor<'a> {
         if let Some(current) = self.current.take() {
             self.offset = current.end;
             self.current = self.following.take();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn field_delimiter_requires_nonempty_printable_ascii_name() {
+        let control = RunControl::default();
+        for (input, expected) in [
+            (b":value".as_slice(), None),
+            (b"name", None),
+            (b"a b:value", None),
+            (b"a\x7f:value", None),
+            (b"a\xff:value", None),
+            (b"!:value", Some(1)),
+            (b"X~:value", Some(2)),
+            (b"date:12:34", Some(4)),
+        ] {
+            assert_eq!(field_colon(input, &control).unwrap(), expected, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn active_boundary_prefixes_respect_padding_closure_and_scope() {
+        let control = RunControl::default();
+        let mut active = ActiveBoundaries::new();
+        let outer = active.register(b"A", 3).unwrap();
+        let inner = active.register(b"A--", 7).unwrap();
+        assert!(active.register(b"A", 8).is_err());
+        for (line, expected) in [
+            (b"--A".as_slice(), Some((3, false))),
+            (b"--A \t", Some((3, false))),
+            (b"--AX", None),
+            (b"xx--A", None),
+            (b"--A-- \t", Some((3, true))),
+            (b"--A----", Some((7, true))),
+            (b"--A----x", None),
+        ] {
+            assert_eq!(
+                active.matches(line, &control).unwrap(),
+                expected,
+                "{line:?}"
+            );
+        }
+        active.unregister(inner);
+        assert_eq!(active.matches(b"--A----", &control).unwrap(), None);
+        assert_eq!(active.matches(b"--A--", &control).unwrap(), Some((3, true)));
+        active.unregister(outer);
+        assert_eq!(active.matches(b"--A", &control).unwrap(), None);
+
+        // The longer spelling belongs to the outer frame even when its trie
+        // match follows a valid closing delimiter for an inner frame.
+        active.register(b"A--", 3).unwrap();
+        active.register(b"A", 7).unwrap();
+        assert_eq!(
+            active.matches(b"--A--", &control).unwrap(),
+            Some((3, false))
+        );
+    }
+
+    #[test]
+    fn line_end_advances_across_empty_lines_and_stops_at_unterminated_eof() {
+        let control = RunControl::default();
+        let mut cursor = PhysicalCursor::new(b"\r\n\n\rX");
+        for (content, end) in [(0..0, 2), (2..2, 3), (3..3, 4), (4..5, 5)] {
+            let line = cursor.peek(&control).unwrap().unwrap();
+            assert_eq!(line.content, content);
+            assert_eq!(line.end, end);
+            cursor.consume();
+        }
+        assert!(cursor.peek(&control).unwrap().is_none());
+        for size in [64 * 1024 - 1, 64 * 1024 + 3] {
+            let mut input = vec![b'x'; size];
+            input.extend_from_slice(b"\r\nZ");
+            let mut cursor = PhysicalCursor::new(&input);
+            let line = cursor.peek(&control).unwrap().unwrap();
+            assert_eq!(line.content, 0..size);
+            assert_eq!(line.end, size + 2);
+            cursor.consume();
+            let tail = cursor.peek(&control).unwrap().unwrap();
+            assert_eq!(tail.content, size + 2..size + 3);
+            assert_eq!(tail.end, size + 3);
+            cursor.consume();
+            assert!(cursor.peek(&control).unwrap().is_none());
         }
     }
 }

@@ -68,6 +68,10 @@ impl OperationFailure {
                 "The save folder is inside a folder you added: {}. Choose a different save folder.",
                 crate::display::DisplayPath::new(path)
             ),
+            FailureContext::SaveFolder(path) if self.code == ErrorCode::AddressChanged => format!(
+                "The save folder {} changed while it was being checked. Choose it again and retry.",
+                crate::display::DisplayPath::new(path)
+            ),
             FailureContext::SaveFolder(path)
                 if self
                     .native_error()
@@ -295,6 +299,69 @@ pub(super) fn report_cleanup_details(error: &io::Error) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_cleanup_diagnostic_keeps_the_primary_native_cause() {
+        let error = report_cleanup_failure(
+            io::Error::from_raw_os_error(13),
+            PathBuf::from("staging.tmp"),
+            io::Error::from_raw_os_error(5),
+        );
+        let primary = std::error::Error::source(error.get_ref().unwrap())
+            .unwrap()
+            .downcast_ref::<io::Error>()
+            .unwrap();
+        assert_eq!(primary.raw_os_error(), Some(13));
+        let diagnostic = error.to_string();
+        assert!(diagnostic.contains("staging.tmp"));
+        assert!(diagnostic.contains("[Cleanup: OS error 5]"));
+    }
+
+    #[test]
+    fn save_folder_recovery_requires_the_folder_admission_context() {
+        for (kind, guidance) in [
+            (io::ErrorKind::NotADirectory, "is a file"),
+            (io::ErrorKind::NotFound, "isn't available"),
+        ] {
+            let failure = OperationFailure::io(
+                ErrorCode::BindFailed,
+                ErrorPhase::Admission,
+                "Save folder could not be opened",
+                kind.into(),
+            );
+            assert!(!failure.is_save_folder_unavailable());
+            let failure = failure.for_save_folder("chosen".into());
+            assert!(failure.is_save_folder_unavailable());
+            assert!(failure.explanation().contains(guidance));
+        }
+        let conflict = OperationFailure::new(
+            ErrorCode::OutputOverlap,
+            ErrorPhase::Admission,
+            "Output overlaps an input",
+        )
+        .for_save_folder("chosen".into());
+        assert!(!conflict.is_save_folder_unavailable());
+    }
+
+    #[test]
+    fn raw_message_size_and_mime_complexity_have_distinct_guidance() {
+        for (refusal, guidance) in [
+            (Refusal::MessageTooLarge, "256 MiB maximum"),
+            (
+                Refusal::LimitExceeded,
+                "deeply nested or has too many parts",
+            ),
+        ] {
+            let failure = OperationFailure::new(
+                ErrorCode::LimitExceeded,
+                ErrorPhase::Prepare,
+                "Message exceeds a resource limit",
+            )
+            .for_message(refusal);
+            assert!(failure.explanation().contains(guidance));
+        }
+    }
+
     #[test]
     fn y6_write_explanations_follow_typed_native_causes() {
         #[cfg(unix)]
@@ -335,6 +402,13 @@ mod tests {
                 failure.native_diagnostic(),
                 Some(NativeDiagnostic::OsCode(code))
             );
+            let staging = OperationFailure::io(
+                ErrorCode::BindFailed,
+                ErrorPhase::Stage,
+                "Destination could not be bound",
+                io::Error::from_raw_os_error(code),
+            );
+            assert_eq!(staging.explanation(), expected);
         }
     }
 }

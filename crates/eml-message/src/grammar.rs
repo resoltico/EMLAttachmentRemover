@@ -28,31 +28,25 @@ fn token(byte: u8) -> bool {
     (33..=126).contains(&byte) && !b"()<>@,;:\\\"/[]?=".contains(&byte)
 }
 fn cfws(value: &[u8], cursor: &mut usize) -> Result<(), PreparationError> {
+    let mut remaining = &value[*cursor..];
     loop {
-        while value
-            .get(*cursor)
-            .is_some_and(|b| matches!(b, b' ' | b'\t'))
-        {
-            *cursor += 1;
+        match remaining {
+            [b' ' | b'\t', tail @ ..] => remaining = tail,
+            [b'(', ..] => remaining = comment(remaining)?,
+            _ => {
+                *cursor = value.len() - remaining.len();
+                return Ok(());
+            }
         }
-        if value.get(*cursor) != Some(&b'(') {
-            return Ok(());
-        }
-        comment(value, cursor)?;
     }
 }
-fn comment(value: &[u8], cursor: &mut usize) -> Result<(), PreparationError> {
+fn comment(value: &[u8]) -> Result<&[u8], PreparationError> {
     let mut depth = 1;
-    *cursor += 1;
-    while depth != 0 {
-        let byte = *value.get(*cursor).ok_or_else(malformed)?;
-        *cursor += 1;
+    let mut bytes = value[1..].iter();
+    while let Some(byte) = bytes.next() {
         match byte {
             b'\\' => {
-                if *cursor == value.len() {
-                    return Err(malformed());
-                }
-                *cursor += 1;
+                bytes.next().ok_or_else(malformed)?;
             }
             b'(' => {
                 depth += 1;
@@ -60,29 +54,32 @@ fn comment(value: &[u8], cursor: &mut usize) -> Result<(), PreparationError> {
                     return Err(limit());
                 }
             }
-            b')' => depth -= 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Ok(bytes.as_slice());
+                }
+            }
             _ => (),
         }
     }
-    Ok(())
+    Err(malformed())
 }
 fn unquoted(value: &[u8]) -> Result<Vec<u8>, PreparationError> {
-    let mut cursor = 0;
+    let mut remaining = value;
     let mut output = Vec::new();
     let mut whitespace = Vec::new();
     let mut has_comment = false;
-    while cursor < value.len() {
-        match value[cursor] {
-            b' ' | b'\t' => {
-                whitespace.push(value[cursor]);
-                cursor += 1;
-            }
+    while let Some((&byte, tail)) = remaining.split_first() {
+        match byte {
+            b' ' | b'\t' => whitespace.push(byte),
             b'(' => {
-                comment(value, &mut cursor)?;
+                remaining = comment(remaining)?;
                 has_comment = true;
+                continue;
             }
             b')' => return Err(malformed()),
-            byte => {
+            _ => {
                 if !output.is_empty() {
                     if !whitespace.is_empty() {
                         output.extend_from_slice(&whitespace);
@@ -93,9 +90,9 @@ fn unquoted(value: &[u8]) -> Result<Vec<u8>, PreparationError> {
                 whitespace.clear();
                 has_comment = false;
                 output.push(byte);
-                cursor += 1;
             }
         }
+        remaining = tail;
     }
     // Only outside CFWS is discarded; internal literal whitespace is preserved.
     Ok(output)
@@ -103,12 +100,11 @@ fn unquoted(value: &[u8]) -> Result<Vec<u8>, PreparationError> {
 fn read_token<'a>(value: &'a [u8], cursor: &mut usize) -> Result<&'a [u8], PreparationError> {
     cfws(value, cursor)?;
     let start = *cursor;
-    while value.get(*cursor).is_some_and(|b| token(*b)) {
-        *cursor += 1;
-    }
-    if *cursor == start {
+    let length = value[start..].iter().take_while(|&&b| token(b)).count();
+    if length == 0 {
         return Err(malformed());
     }
+    *cursor = start + length;
     Ok(&value[start..*cursor])
 }
 
@@ -145,45 +141,121 @@ pub(crate) fn structured(
         return Err(malformed());
     }
     let mut parameters = Vec::new();
-    while cursor < value.len() {
-        cursor += 1; // required semicolon
-        let start = cursor;
-        let mut quote = false;
-        let mut comments = 0usize;
-        while cursor < value.len() {
-            let byte = value[cursor];
-            if byte == b'\\' && (quote || comments > 0) {
-                cursor += 1;
-                if cursor < value.len() {
-                    cursor += 1;
-                }
-                continue;
-            }
-            if byte == b'"' && comments == 0 {
-                quote = !quote;
-            } else if !quote && byte == b'(' {
-                comments += 1;
-                if comments > 32 {
-                    return Err(limit());
-                }
-            } else if !quote && byte == b')' && comments > 0 {
-                comments -= 1;
-            } else if !quote && comments == 0 && byte == b';' {
-                break;
-            }
-            cursor += 1;
-        }
+    let mut trailing = &value[cursor..];
+    while let Some((_, rest)) = trailing.split_first() {
+        let (piece, next) = rest.split_at(parameter_end(rest)?);
         *parameter_total = parameter_total.checked_add(1).ok_or_else(limit)?;
         if parameters.len() >= 256 || *parameter_total > 32_768 {
             return Err(limit());
         }
-        parameters.push(parameter(&value[start..cursor]));
+        parameters.push(parameter(piece));
+        trailing = next;
     }
     Ok(Structured {
         primary,
         parameters,
     })
 }
+fn parameter_end(value: &[u8]) -> Result<usize, PreparationError> {
+    let mut quote = false;
+    let mut comments = 0usize;
+    let mut escaped = false;
+    for (position, &byte) in value.iter().enumerate() {
+        if std::mem::take(&mut escaped) {
+            continue;
+        }
+        match byte {
+            b'\\' if quote || comments > 0 => escaped = true,
+            b'"' if comments == 0 => quote = !quote,
+            b'(' if !quote => {
+                comments += 1;
+                if comments > 32 {
+                    return Err(limit());
+                }
+            }
+            b')' if !quote && comments > 0 => comments -= 1,
+            b';' if !quote && comments == 0 => return Ok(position),
+            _ => (),
+        }
+    }
+    Ok(value.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cfws_consumes_whitespace_and_adjacent_comments_from_the_cursor() {
+        let value = b"prefix \t(outer(inner\\)escaped))(next)\t token";
+        let mut cursor = b"prefix".len();
+        cfws(value, &mut cursor).unwrap();
+        assert_eq!(&value[cursor..], b"token");
+        cfws(value, &mut cursor).unwrap();
+        assert_eq!(&value[cursor..], b"token");
+
+        let mut cursor = 0;
+        cfws(b"\t (only)\t", &mut cursor).unwrap();
+        assert_eq!(cursor, b"\t (only)\t".len());
+        for invalid in [b" (ends in \\".as_slice(), b" (escaped \\)"] {
+            assert!(matches!(
+                cfws(invalid, &mut 0),
+                Err(PreparationError::Refused {
+                    kind: Refusal::Malformed,
+                    ..
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn structured_parameter_limits_apply_independently() {
+        let at_entity_bound = [b"text/plain".as_slice(), &b";p=x".repeat(256)].concat();
+        assert_eq!(
+            structured(&at_entity_bound, true, &mut 0)
+                .unwrap()
+                .parameters
+                .len(),
+            256
+        );
+        assert!(structured(&[&at_entity_bound[..], b";p=y"].concat(), true, &mut 0).is_err());
+        let mut total = 32_767;
+        assert!(structured(b"text/plain;p=x", true, &mut total).is_ok());
+        assert_eq!(total, 32_768);
+        assert!(structured(b"text/plain;p=x", true, &mut total).is_err());
+        assert!(structured(b"text/plain extra", true, &mut 0).is_err());
+    }
+
+    #[test]
+    fn content_identifier_requires_nonempty_delimiters_after_comments() {
+        assert_eq!(
+            identifier(br"(outer(inner\)escaped)) <mail@host> (tail)").unwrap(),
+            b"mail@host"
+        );
+        for invalid in [
+            b"<>".as_slice(),
+            b"<mail@host",
+            b"mail@host>",
+            b"<mail@host> extra",
+        ] {
+            assert!(identifier(invalid).is_err(), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn parameter_delimiters_respect_quote_comment_and_escape_context() {
+        for first in [
+            br"a=plain\".as_slice(),
+            br#"a="semi; (\" quoted""#,
+            br#"a=(outer " (inner; \);))plain"#,
+            b"a=bare)",
+        ] {
+            let value = [first, b"; b=next"].concat();
+            assert_eq!(parameter_end(&value).unwrap(), first.len());
+        }
+    }
+}
+
 fn parameter(piece: &[u8]) -> Parameter {
     let mut cursor = 0;
     let Ok(name) = read_token(piece, &mut cursor) else {
@@ -200,21 +272,16 @@ fn parameter(piece: &[u8]) -> Parameter {
         cursor += 1;
         cfws(piece, &mut cursor)?;
         if piece.get(cursor) == Some(&b'"') {
-            cursor += 1;
+            let mut bytes = piece[cursor + 1..].iter();
             let mut value = Vec::new();
             loop {
-                let byte = *piece.get(cursor).ok_or_else(malformed)?;
-                cursor += 1;
-                if byte == b'"' {
-                    break;
-                }
-                if byte == b'\\' {
-                    value.push(*piece.get(cursor).ok_or_else(malformed)?);
-                    cursor += 1;
-                } else {
-                    value.push(byte);
+                match *bytes.next().ok_or_else(malformed)? {
+                    b'"' => break,
+                    b'\\' => value.push(*bytes.next().ok_or_else(malformed)?),
+                    byte => value.push(byte),
                 }
             }
+            cursor = piece.len() - bytes.len();
             cfws(piece, &mut cursor)?;
             if cursor != piece.len() {
                 return Err(malformed());
@@ -237,27 +304,25 @@ enum Form {
     Extended,
     Continuation,
 }
-fn percent(value: &[u8]) -> Result<Vec<u8>, PreparationError> {
+fn hex_pair(hi: u8, lo: u8) -> Option<u8> {
+    Some(((hi as char).to_digit(16)? * 16 + (lo as char).to_digit(16)?) as u8)
+}
+fn percent(mut value: &[u8]) -> Result<Vec<u8>, PreparationError> {
     let mut out = Vec::new();
-    let mut cursor = 0;
-    while cursor < value.len() {
-        if value[cursor] == b'%' {
-            let hi = *value.get(cursor + 1).ok_or_else(malformed)?;
-            let lo = *value.get(cursor + 2).ok_or_else(malformed)?;
-            let digit = |b: u8| {
-                (b as char)
-                    .to_digit(16)
-                    .map(|n| n as u8)
-                    .ok_or_else(malformed)
-            };
-            out.push(digit(hi)? * 16 + digit(lo)?);
-            cursor += 3;
-        } else {
-            out.push(value[cursor]);
-            cursor += 1;
+    loop {
+        match value {
+            [b'%', hi, lo, rest @ ..] => {
+                out.push(hex_pair(*hi, *lo).ok_or_else(malformed)?);
+                value = rest;
+            }
+            [b'%', ..] => return Err(malformed()),
+            [byte, rest @ ..] => {
+                out.push(*byte);
+                value = rest;
+            }
+            [] => return Ok(out),
         }
     }
-    Ok(out)
 }
 pub(crate) struct DecodedParameter {
     pub bytes: Vec<u8>,
@@ -394,19 +459,17 @@ pub(crate) fn identifier(value: &[u8]) -> Result<Vec<u8>, PreparationError> {
     if value.get(cursor) != Some(&b'<') {
         return Err(malformed());
     }
-    cursor += 1;
-    let start = cursor;
-    while value
-        .get(cursor)
-        .is_some_and(|b| (33..=126).contains(b) && !b"<>".contains(b))
-    {
-        cursor += 1;
-    }
-    if cursor == start || value.get(cursor) != Some(&b'>') {
+    let start = cursor + 1;
+    let length = value[start..]
+        .iter()
+        .take_while(|&&b| (33..=126).contains(&b) && !b"<>".contains(&b))
+        .count();
+    let end = start + length;
+    if length == 0 || value.get(end) != Some(&b'>') {
         return Err(malformed());
     }
-    let id = value[start..cursor].to_vec();
-    cursor += 1;
+    let id = value[start..end].to_vec();
+    cursor = end + 1;
     cfws(value, &mut cursor)?;
     if cursor != value.len() {
         return Err(malformed());
@@ -451,21 +514,21 @@ fn encoded_word(tail: &[u8]) -> Option<(usize, String)> {
             .ok()?,
         b'Q' | b'q' => {
             let mut result = Vec::new();
-            let mut cursor = 0;
-            while cursor < payload.len() {
-                match payload[cursor] {
-                    b'_' => result.push(b' '),
-                    b'=' => {
-                        let hi = (*payload.get(cursor + 1)? as char).to_digit(16)?;
-                        let lo = (*payload.get(cursor + 2)? as char).to_digit(16)?;
-                        result.push((hi * 16 + lo) as u8);
-                        cursor += 2;
+            let mut remaining = payload;
+            loop {
+                match remaining {
+                    [b'=', hi, lo, rest @ ..] => {
+                        result.push(hex_pair(*hi, *lo)?);
+                        remaining = rest;
                     }
-                    byte => result.push(byte),
+                    [b'=', ..] => return None,
+                    [byte, rest @ ..] => {
+                        result.push(if *byte == b'_' { b' ' } else { *byte });
+                        remaining = rest;
+                    }
+                    [] => break result,
                 }
-                cursor += 1;
             }
-            result
         }
         _ => return None,
     };
@@ -477,38 +540,34 @@ fn encoded_word(tail: &[u8]) -> Option<(usize, String)> {
         Some((end + 2, text.into_owned()))
     }
 }
-fn decode_words(value: &[u8]) -> String {
+fn decode_words(mut remaining: &[u8]) -> String {
     let mut output = String::new();
-    let mut cursor = 0;
     let mut previous_word = false;
-    while cursor < value.len() {
+    while let Some((_, tail)) = remaining.split_first() {
         if previous_word {
-            let whitespace = value[cursor..]
+            let whitespace = remaining
                 .iter()
                 .take_while(|byte| matches!(byte, b' ' | b'\t'))
                 .count();
+            let after_space = &remaining[whitespace..];
             if whitespace > 0
-                && let Some((length, text)) = encoded_word(&value[cursor + whitespace..])
+                && let Some((length, text)) = encoded_word(after_space)
             {
                 output.push_str(&text);
-                cursor += whitespace + length;
+                remaining = &after_space[length..];
                 continue;
             }
         }
-        let tail = &value[cursor..];
-        if let Some((length, text)) = encoded_word(tail) {
+        if let Some((length, text)) = encoded_word(remaining) {
             output.push_str(&text);
-            cursor += length;
+            remaining = &remaining[length..];
             previous_word = true;
         } else {
-            let next = tail
-                .iter()
-                .enumerate()
-                .skip(1)
-                .find(|(_, byte)| **byte == b'=')
-                .map_or(tail.len(), |(index, _)| index);
-            output.push_str(&String::from_utf8_lossy(&tail[..next]));
-            cursor += next;
+            let next = memchr::memchr(b'=', tail).map_or(&[][..], |index| &tail[index..]);
+            output.push_str(&String::from_utf8_lossy(
+                &remaining[..remaining.len() - next.len()],
+            ));
+            remaining = next;
             previous_word = false;
         }
     }
@@ -544,4 +603,91 @@ pub(crate) fn display_name(
         .take(255)
         .collect();
     Ok((!text.is_empty()).then_some(text))
+}
+
+#[test]
+fn media_tokens_and_comment_nesting_enforce_inclusive_bounds() {
+    for (major, minor) in [(127, 1), (1, 127)] {
+        let value = format!("{}/{}", "a".repeat(major), "b".repeat(minor));
+        assert_eq!(
+            structured(value.as_bytes(), true, &mut 0).unwrap().primary,
+            value
+        );
+    }
+    for (major, minor) in [(128, 1), (1, 128)] {
+        let value = format!("{}/{}", "a".repeat(major), "b".repeat(minor));
+        assert!(matches!(
+            structured(value.as_bytes(), true, &mut 0),
+            Err(PreparationError::Refused {
+                kind: Refusal::LimitExceeded,
+                ..
+            })
+        ));
+    }
+    let with_comment = |depth: usize| format!("{}{}<x@y>", "(".repeat(depth), ")".repeat(depth));
+    assert_eq!(identifier(with_comment(32).as_bytes()).unwrap(), b"x@y");
+    assert!(matches!(
+        identifier(with_comment(33).as_bytes()),
+        Err(PreparationError::Refused {
+            kind: Refusal::LimitExceeded,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn parameter_forms_preserve_octets_and_refuse_structural_duplicates() {
+    let value = |text: &[u8], structural| {
+        let field = structured(text, false, &mut 0).unwrap();
+        parameter_value(&field.parameters, b"filename", structural)
+    };
+    for (field, bytes, charset) in [
+        (
+            b"attachment; filename=ab".as_slice(),
+            b"ab".as_slice(),
+            None,
+        ),
+        (
+            b"attachment; filename*=utf-8'en-US'a%20b",
+            b"a b",
+            Some(b"utf-8".as_slice()),
+        ),
+        (b"attachment; filename*1=b; filename*0=a", b"ab", None),
+    ] {
+        let decoded = value(field, true).unwrap().unwrap();
+        assert_eq!(decoded.bytes, bytes);
+        assert_eq!(decoded.charset.as_deref(), charset);
+    }
+    for field in [
+        b"attachment; filename=ab; filename=cd".as_slice(),
+        b"attachment; filename*0=ab; filename*0=cd",
+    ] {
+        assert!(value(field, true).is_err());
+        assert_eq!(value(field, false).unwrap().unwrap().bytes, b"ab");
+    }
+    let gap = b"attachment; filename*0=a; filename*2=c";
+    assert!(value(gap, true).is_err());
+    assert!(value(gap, false).unwrap().is_none());
+    assert!(
+        value(b"attachment; filename**=ignored", true)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn parameter_comment_scan_accepts_exactly_the_nesting_limit() {
+    let nested = |depth: usize| format!("a={}{}x; b=next", "(".repeat(depth), ")".repeat(depth));
+    let admitted = nested(32);
+    assert_eq!(
+        parameter_end(admitted.as_bytes()).unwrap(),
+        admitted.find(';').unwrap()
+    );
+    assert!(matches!(
+        parameter_end(nested(33).as_bytes()),
+        Err(PreparationError::Refused {
+            kind: Refusal::LimitExceeded,
+            ..
+        })
+    ));
 }

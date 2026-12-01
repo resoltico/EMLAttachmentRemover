@@ -1,4 +1,4 @@
-# Protocol 1
+# Protocol 2
 
 The public `emlattachmentremover` CLI emits LF-delimited UTF-8 start/item/summary
 events with `--format json`. `--request` supplies the same public CLI contract.
@@ -12,7 +12,7 @@ It cannot be combined with positional paths, `--output-dir` or `--dry-run`.
 All four top-level fields are required; unknown/duplicate fields are rejected:
 
 ```json
-{"protocol":1,"paths":[{"encoding":"unix-bytes","base64":"bWVzc2FnZS5lbWw="}],"output_directory":null,"dry_run":true}
+{"protocol":2,"paths":[{"encoding":"unix-bytes","base64":"bWVzc2FnZS5lbWw="}],"output_directory":null,"dry_run":true}
 ```
 
 This checks `message.eml` relative to the CLI's captured working directory.
@@ -33,7 +33,7 @@ path bytes are admitted. Each expression is bounded by 32,768 native units and
 |---|---|
 | `start` | `protocol`, `program`, `version`, `dry_run`, `total`, `collection_complete` |
 | `item` | `index`, `source`, `status`, `destination`, `source_bytes`, `copy_bytes`, `removed`, `stripped_fields`, `plan`, `publication`, `existing_observation`, `error` |
-| `summary` | `counts`, `interrupted`, `collection_complete`, `run_error`, `exit_code` |
+| `summary` | `counts`, `interrupted`, `collection_complete`, `run_error`, `result` |
 
 `program` is `emlattachmentremover`. `version` is the workspace release version;
 human headers and CLI/GUI `--version` also include the full source revision when supplied.
@@ -42,7 +42,7 @@ Unobserved nullable fields are present as explicit null. Nested records and enum
 are defined in [records.rs](../crates/eml-protocol/src/records.rs), with independent
 [contract fixtures](../tests/contract/protocol). Consumers can ignore additive
 object fields, but must reject unknown event types, invalid shapes, missing fields
-and inconsistent state/count/receipt/exit combinations.
+and inconsistent state, counts, receipts or results. Protocol 1 is refused.
 
 Item indices identify positions in the known work list, rather than argument or
 emission ordinals. They increase strictly within `start.total`; gaps are valid
@@ -53,8 +53,7 @@ invented as work items. `collection_complete` separately records discovery state
 Raw `failed` counts started terminal failures, including an item with typed
 `INTERRUPTED`; `not_processed` counts known positions never started. Human CLI
 summaries and GUI categories group explicitly interrupted failed items as Not
-processed instead. This presentation does not imply that cleanup completed or
-that no existing copy was observed. Exit selection and JSON records stay raw.
+processed instead. Publication and cleanup receipts remain independent of that grouping.
 Only an accepted summary establishes never-started positions; missing results in
 an incomplete stream remain unknown.
 
@@ -77,8 +76,11 @@ Native numeric codes retain their `errno` or Win32 domain, without parsing OS pr
 ## Exit and termination
 
 Exit 0 means successful completion, 1 run/delivery failure, 2 pre-stream usage,
-request or prerequisite failure, and 130 interruption. A valid final summary fixes
-the normal process exit class. Request-reader/handler setup failures exit 1.
+request or prerequisite failure, and 130 interruption. Request-reader/handler
+setup failures exit 1. The summary's `result` is `success`, `failure` or
+`interrupted` and describes the operation at summary emission. Interruption
+takes precedence. A stdout write or flush can fail during summary delivery, so
+consumers of the CLI must also check its process status.
 Pre-stream failures have diagnostics on stderr and no event stream. Writes and
 flushes are checked; delivery failure stops further events.
 
@@ -88,8 +90,8 @@ leave a truncated stream and staging residue. Windows console close/logoff/shutd
 can end the process under the OS deadline before graceful completion.
 
 Desktop Stop uses the run's cooperative control directly. Its report export saves
-the exact bytes written by `JsonSink`, including an incomplete prefix after a
-failure. It does not substitute a GUI-owned report schema.
+the exact bytes from a complete capture of the selected run. Capture failure
+makes Save Report unavailable for that run while typed results continue to arrive.
 
 ## Error vocabulary
 

@@ -188,6 +188,10 @@ fn genuine_prerequisite_errors_are_prestream_and_keep_their_causes() {
     assert!(
         matches!(&error, InvalidRequest::OutputDirectory { error: cause, .. } if cause.raw_os_error() == Some(2))
     );
+    assert_eq!(
+        error.to_string(),
+        "The save folder isn't available: missing-output. Reconnect it or choose another folder."
+    );
     req.working_directory = root.path().join("file");
     assert!(matches!(
         collect_sources(&req, &RunControl::default()),
@@ -200,6 +204,57 @@ fn genuine_prerequisite_errors_are_prestream_and_keep_their_causes() {
     ));
     assert!(!root.path().join("missing-output").exists());
     root.close().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn walked_special_entries_are_reported_only_for_eligible_eml_names() {
+    let root = scratch();
+    fs::create_dir_all(root.path().join("selected/.hidden")).unwrap();
+    fs::create_dir(root.path().join("out")).unwrap();
+    for name in [
+        "selected/eligible.eml",
+        "selected/wrong-extension.txt",
+        "selected/.hidden/ineligible.eml",
+    ] {
+        rustix::fs::mkfifoat(
+            rustix::fs::CWD,
+            root.path().join(name),
+            rustix::fs::Mode::RUSR,
+        )
+        .unwrap();
+    }
+    let mut req = request(root.path(), &["selected"]);
+    req.output = OutputLocation::Directory(PathBuf::from("out"));
+    let found = collect_sources(&req, &RunControl::default()).unwrap();
+    assert!(found.collection_complete());
+    assert_eq!(displays(&found), [PathBuf::from("selected/eligible.eml")]);
+    let CollectedObservation::Failed(error) = found.items()[0].observation() else {
+        panic!("A FIFO cannot be processed as a regular source");
+    };
+    assert_eq!(error.code(), ErrorCode::SourceNotRegular);
+    assert_eq!(error.phase(), ErrorPhase::Collection);
+}
+
+#[cfg(unix)]
+#[test]
+fn largest_admitted_source_spelling_keeps_the_native_refusal() {
+    let root = scratch();
+    let spelling = "x".repeat(eml_core::MAX_PATH_UNITS);
+    let req = request(root.path(), &[&spelling]);
+    let found = collect_sources(&req, &RunControl::default()).unwrap();
+
+    assert_eq!(found.state(), CollectionState::InputAdmissionFailed);
+    assert_eq!(found.items().len(), 1);
+    assert_eq!(found.items()[0].native_path(), Path::new(&spelling));
+    let CollectedObservation::Failed(error) = found.items()[0].observation() else {
+        panic!("The filesystem must refuse the overlong name");
+    };
+    assert_eq!(error.code(), ErrorCode::ReadFailed);
+    assert_eq!(
+        error.native_error().unwrap().raw_os_error(),
+        Some(rustix::io::Errno::NAMETOOLONG.raw_os_error())
+    );
 }
 
 #[test]

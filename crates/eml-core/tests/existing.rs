@@ -183,6 +183,15 @@ fn actual_changed_source_and_existing_file_keep_distinct_causes() {
                 ExistingComparisonError::Existing(eml_core::fs::BoundFileError::Changed)
             )
         ));
+        let chained = std::error::Error::source(&failure)
+            .and_then(|error| error.downcast_ref::<ExistingComparisonError>())
+            .expect("Standard error chaining preserves the typed comparison cause");
+        assert!(std::ptr::eq(chained, failure.error()));
+        assert!(matches!(
+            std::error::Error::source(chained)
+                .and_then(|error| error.downcast_ref::<BoundFileError>()),
+            Some(BoundFileError::Changed)
+        ));
         assert_eq!(failure.identity(), identity);
         assert_eq!(failure.bytes_equal(), None);
         assert!(!failure.stable());

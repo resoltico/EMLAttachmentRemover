@@ -2,7 +2,7 @@
 [advisories]
 unmaintained = "all"
 ignore = [
-  { id = "RUSTSEC-2026-0543", reason = "RustSec reports chrono as unmaintained. Published Slint 1.19.0 requires it. Remove this exception when chrono leaves the dependency graph." },
+  { id = "RUSTSEC-2026-0543", reason = "RustSec reports chrono as unmaintained. Published Slint 1.19.1 requires it. Remove this exception when chrono leaves the dependency graph." },
 ]
 
 # Repository/tool approval is distinct from the shipped target notice closure.

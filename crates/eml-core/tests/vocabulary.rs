@@ -116,6 +116,15 @@ fn u2_totals_sizes_and_unnamed_parts() {
         ),
         "photo.png"
     );
+    for (content_type, expected) in [
+        ("Text/Calendar", "Calendar invite"),
+        ("application/pdf", "Other content"),
+    ] {
+        assert_eq!(
+            part_kind(eml_core::RemovalReason::NonBodyPart, content_type),
+            expected
+        );
+    }
     let totals = BatchTotals::from(
         [
             (Outcome::Ready, 2, Some((1000, 400))),
@@ -199,6 +208,17 @@ fn field_incomplete_qualification_does_not_invent_a_new_write() {
     });
     let outcome = Outcome::from(&existing, 1);
     assert_eq!(outcome, Outcome::NeedsChecking);
+    let meaning = classify(&existing);
+    assert!(
+        meaning
+            .consequences
+            .contains(&eml_core::vocabulary::Consequence::NoPublication)
+    );
+    assert!(
+        meaning
+            .consequences
+            .contains(&eml_core::vocabulary::Consequence::ExistingUnqualified)
+    );
     assert_eq!(
         outcome.explanation(),
         "A copy exists, but the final checks didn’t complete. Check the save folder, then try again. Existing copies are never replaced."
@@ -207,6 +227,7 @@ fn field_incomplete_qualification_does_not_invent_a_new_write() {
 
 #[test]
 fn completed_cleanup_with_a_native_error_is_not_reported_as_unconfirmed() {
+    use eml_core::vocabulary::Consequence;
     let mut f = facts();
     f.result = ResultKind::Failed;
     f.publication = Publication::NotPublished;
@@ -225,6 +246,27 @@ fn completed_cleanup_with_a_native_error_is_not_reported_as_unconfirmed() {
     assert_eq!(
         Outcome::from(&f, 0),
         Outcome::Failed(eml_core::ErrorCode::CleanupFailed)
+    );
+
+    f.cleanup.native_code = None;
+    assert!(
+        !classify(&f)
+            .consequences
+            .contains(&Consequence::CleanupCompletedWithError)
+    );
+
+    f.cleanup.native_code = Some(5);
+    f.cleanup.residual_name = Some("remaining.tmp".into());
+    let contradictory = classify(&f);
+    assert!(
+        contradictory
+            .consequences
+            .contains(&Consequence::UnknownCleanup)
+    );
+    assert!(
+        !contradictory
+            .consequences
+            .contains(&Consequence::CleanupCompletedWithError)
     );
 }
 
@@ -372,13 +414,19 @@ fn headline_done_counts_copied_as_is_in_verdict() {
         &[
             Outcome::CopySaved,
             Outcome::CopiedAsIs,
+            Outcome::AlreadyExists,
             Outcome::Failed(eml_core::ErrorCode::Malformed),
         ],
         HeadlineMode::Done {
             incomplete_create: false,
         },
         "2 copies saved",
-        &["100 B removed", "1 copied as is", "1 can’t be copied"],
+        &[
+            "100 B removed",
+            "1 copied as is",
+            "1 already existed",
+            "1 can’t be copied",
+        ],
     );
 }
 #[test]
@@ -516,5 +564,178 @@ fn y5_headlines_count_failures_and_keep_existing_success() {
                 .iter()
                 .any(|p| p == "6 can’t be copied")
         );
+    }
+}
+
+#[test]
+fn an_outcome_never_confirms_a_plan_with_contradictory_evidence() {
+    let mut planned = facts();
+    planned.result = ResultKind::Planned;
+    planned.plan = Some(PlanAction::Create);
+    planned.publication = Publication::NotPublished;
+    planned.address = AddressState::NotChecked;
+    planned.candidate_identity_known = false;
+    planned.final_readback = None;
+    planned.file_sync = None;
+    let no_sync = NamespaceObservation {
+        receipt: None,
+        required_edges: 0,
+        completed_edges: 0,
+        failed_edge_index: None,
+    };
+    planned.namespace_sync = no_sync;
+    planned.cleanup.state = CleanupState::NotNeeded;
+    assert_eq!(classify(&planned).kind, MeaningKind::Prepared);
+
+    type Change = (&'static str, fn(&mut OutcomeFacts));
+    let changes: [Change; 6] = [
+        ("prior publication", |f| {
+            f.publication = Publication::Published
+        }),
+        ("recorded failure", |f| {
+            f.error = Some(eml_core::ErrorCode::WriteFailed)
+        }),
+        ("unresolved cleanup", |f| {
+            f.cleanup.state = CleanupState::Unknown
+        }),
+        ("file sync recorded", |f| f.file_sync = facts().file_sync),
+        ("namespace work recorded", |f| {
+            f.namespace_sync = facts().namespace_sync
+        }),
+        ("existing-copy facts on a Create plan", |f| {
+            f.existing = Some(ExistingFacts {
+                identity_known: true,
+                bytes_equal: Some(true),
+                stable: true,
+                address: AddressState::NotChecked,
+                file_sync: None,
+                namespace_sync: f.namespace_sync,
+            })
+        }),
+    ];
+    for (name, change) in changes {
+        let mut contradictory = planned.clone();
+        change(&mut contradictory);
+        let meaning = classify(&contradictory);
+        assert_eq!(meaning.kind, MeaningKind::Unestablished, "{name}");
+        assert_eq!(meaning.removal_mode, RemovalMode::Selected, "{name}");
+    }
+
+    let mut failure = planned;
+    failure.result = ResultKind::Failed;
+    failure.error = Some(eml_core::ErrorCode::WriteFailed);
+    assert_eq!(classify(&failure).kind, MeaningKind::Unestablished);
+    failure.plan = None;
+    assert_eq!(classify(&failure).kind, MeaningKind::NotPublished);
+}
+
+#[test]
+fn failure_wording_preserves_the_specific_cause() {
+    use eml_core::ErrorCode::*;
+    for (code, label, guidance) in [
+        (MailboxFile, "Several emails in a file", "mailbox export"),
+        (NoBody, "No text to keep", "no plain-text or HTML body"),
+        (Protected, "Protected content", "signed or encrypted"),
+        (UnsupportedMime, "Unsupported format", "doesn’t support"),
+        (LimitExceeded, "Too large or complex", "deeply nested"),
+        (SourceNotRegular, "Not a file", "isn’t a regular file"),
+        (
+            SourceChanged,
+            "Changed while reading",
+            "changed while it was being read",
+        ),
+        (
+            DestinationExists,
+            "Name already taken",
+            "already has the copy’s name",
+        ),
+        (
+            DestinationCollision,
+            "Duplicate copy name",
+            "Two emails would get the same copy name",
+        ),
+        (
+            SourceDestinationAlias,
+            "Would overwrite original",
+            "replace an original",
+        ),
+        (
+            DestinationUnsupported,
+            "Folder not supported",
+            "doesn’t support safe copying",
+        ),
+        (
+            StageFailed,
+            "Couldn’t save copy",
+            "free space and permissions",
+        ),
+        (
+            WriteFailed,
+            "Couldn’t save copy",
+            "free space and permissions",
+        ),
+        (Internal, "Couldn’t copy", "internal check failed"),
+    ] {
+        let outcome = Outcome::Failed(code);
+        assert_eq!(outcome.label(), label, "{code}");
+        assert_eq!(RunFailure(code).label(), label, "{code}");
+        assert!(outcome.explanation().contains(guidance), "{code}");
+    }
+    for (code, guidance) in [
+        (InputLimitExceeded, "Add fewer files or split large folders"),
+        (OutputOverlap, "Choose a different save folder"),
+        (InputAdmissionFailed, "Check that they still exist"),
+        (OutputFailed, "stopped while reporting results"),
+    ] {
+        assert!(RunFailure(code).explanation().contains(guidance), "{code}");
+    }
+}
+
+#[test]
+fn summary_nouns_and_action_labels_preserve_counts_and_cleanup_state() {
+    assert_eq!(Outcome::CopySaved.count_label(1), "1 copy saved");
+    assert_eq!(Outcome::CopySaved.count_label(2), "2 copies saved");
+    assert_eq!(Outcome::WillVerify.count_label(1), "1 copy to verify");
+    assert_eq!(Outcome::WillVerify.count_label(2), "2 copies to verify");
+    assert_eq!(remove_attachments_label(None), "Remove Attachments");
+    assert_eq!(remove_attachments_label(Some(2)), "Remove Attachments (2)");
+    for (state, label) in [
+        (CleanupState::NotNeeded, "Not needed"),
+        (CleanupState::Complete, "Complete"),
+        (CleanupState::Residual, "Residual"),
+        (CleanupState::Unknown, "Unknown"),
+    ] {
+        assert_eq!(cleanup_label(state), label);
+    }
+}
+
+#[test]
+fn request_field_diagnostics_only_keep_short_safe_names() {
+    let safe = "x".repeat(48);
+    for (reason, wording) in [
+        (RequestDocumentReason::unknown_field(&safe), "unknown field"),
+        (
+            RequestDocumentReason::duplicate_field(&safe),
+            "duplicate field",
+        ),
+    ] {
+        assert!(request_document_error(2, 3, &reason).contains(&format!("{wording} `{safe}`")));
+    }
+    for invalid in ["x".repeat(49), "a\nb".to_owned()] {
+        for (reason, wording) in [
+            (
+                RequestDocumentReason::unknown_field(&invalid),
+                "unknown field",
+            ),
+            (
+                RequestDocumentReason::duplicate_field(&invalid),
+                "duplicate field",
+            ),
+        ] {
+            assert!(
+                request_document_error(2, 3, &reason)
+                    .contains(&format!("{wording} (name omitted)"))
+            );
+        }
     }
 }

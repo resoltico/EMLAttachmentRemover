@@ -120,7 +120,7 @@ Directory walks skip hidden entries and generated copies. Explicit selections ar
 still checked. Overlapping input/output trees and source/destination aliases are refused.
 
 `--dry-run` checks sources and destinations without writes. A later Create repeats
-admission and verification. `--request FILE|-` accepts an EOF-terminated protocol-1
+admission and verification. `--request FILE|-` accepts an EOF-terminated protocol-2
 JSON request instead of positional paths, output and dry-run options. See the
 [protocol](docs/protocol.md) for the request, JSONL events and native path encoding.
 

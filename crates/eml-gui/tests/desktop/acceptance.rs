@@ -750,10 +750,23 @@ fn w5_stop_is_cooperative_idempotent_and_continue_uses_core_totals() {
     assert_eq!(c.window().get_view().title, "Stopped");
     assert_eq!(c.window().get_view().summary, "3 not processed");
     assert_eq!(c.window().get_view().primary, "Continue");
+    assert!(
+        c.window()
+            .get_view()
+            .footer
+            .contains("Continue checks existing copies")
+    );
     c.start_selection();
     pump(&c, || !c.is_busy());
     assert_eq!(c.window().get_view().state, BatchState::Done);
     assert_eq!(c.window().get_view().title, "2 copies saved");
+    assert_eq!(c.window().get_view().progress, 1.0);
+    assert!(
+        c.window()
+            .get_view()
+            .footer
+            .contains("Drop more emails to start a new batch.")
+    );
     assert_eq!(fs::read(root.path().join("one.eml")).unwrap(), ATTACHMENT);
 }
 #[test]
@@ -763,12 +776,14 @@ fn s9_stop_and_quit_waits_for_settle_and_quit_now_honors_five_seconds() {
     let (c, release) = gate(root.path());
     assert!(!c.request_quit());
     assert!(c.window().get_view().quit);
+    assert!(!c.window().get_view().quit_committed);
     c.cancel_quit();
     assert!(!c.window().get_view().quit);
     assert!(c.is_busy());
     c.request_quit();
     c.stop_and_quit();
     c.tick();
+    assert!(c.window().get_view().quit_committed);
     assert!(!c.should_exit());
     assert!(!c.window().get_view().quit_now);
     mock_elapsed_time(Duration::from_millis(4999));
@@ -829,7 +844,7 @@ fn w5_panic_retains_report_prefix_and_a_responsive_controller() {
     pump(&c, || !c.is_busy());
     assert_eq!(
         c.window().get_view().banner,
-        "Processing stopped unexpectedly. Results shown may be incomplete. Save Report… for details."
+        "Processing stopped unexpectedly. Results shown may be incomplete."
     );
     assert_eq!(
         c.window().get_rows().row_data(0).unwrap().status,
@@ -852,14 +867,8 @@ fn w5_panic_retains_report_prefix_and_a_responsive_controller() {
     );
     let target = root.path().join("panic.jsonl");
     c.start_export(target.clone());
-    pump(&c, || !c.is_busy());
-    let bytes = fs::read(target).unwrap();
-    assert!(
-        !bytes.is_empty(),
-        "catch_unwind must preserve the report prefix"
-    );
-    assert!(bytes.starts_with(b"{\"type\":\"start\""));
-    assert_eq!(bytes.iter().filter(|b| **b == b'\n').count(), 1);
+    assert!(!c.can_save_report());
+    assert!(!target.exists());
     c.start_over();
     assert_eq!(c.window().get_view().state, BatchState::Empty);
     assert!(c.inputs_enabled());
@@ -1083,9 +1092,16 @@ fn s1_selection_admission_preserves_unique_native_operands_and_bounds() {
     let captured = calls.clone();
     let c = controller(root.path(), move |r, ctrl, sink| {
         captured.lock().unwrap().push(r.clone());
+        if r.paths.len() == MAX_INPUT_PATHS {
+            ctrl.request_stop();
+        }
         eml_core::run(r, ctrl, sink)
     });
+    c.success("Previous batch notice");
+    c.tick();
+    assert_eq!(c.window().get_view().notice, "Previous batch notice");
     c.stage(vec![file.clone(), file.clone()]).unwrap();
+    assert!(c.window().get_view().notice.is_empty());
     pump(&c, || !c.is_busy());
     assert_eq!(calls.lock().unwrap()[0].paths, [file]);
     assert!(matches!(
@@ -1100,6 +1116,15 @@ fn s1_selection_admission_preserves_unique_native_operands_and_bounds() {
         Err(RequestPathError::TooManyInputs)
     ));
     assert_eq!(calls.lock().unwrap().len(), 1);
+    let remaining = (0..MAX_INPUT_PATHS - 1)
+        .map(|n| root.path().join(format!("{n}.eml")))
+        .collect();
+    c.stage(remaining).unwrap();
+    pump(&c, || !c.is_busy());
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].paths.len(), MAX_INPUT_PATHS);
+    assert_eq!(calls[1].paths[0], root.path().join("one.eml"));
 }
 #[test]
 fn s17_keyboard_navigation_and_actions_use_current_state() {
@@ -1129,6 +1154,30 @@ fn s17_keyboard_navigation_and_actions_use_current_state() {
     c.start_selection();
     assert!(!c.is_busy());
     assert_eq!(ui.get_view().state, BatchState::Done);
+}
+
+#[test]
+fn output_roots_include_each_verified_copy_parent_once() {
+    init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let inputs = ["first/one.eml", "first/two.eml", "second/three.eml"]
+        .map(|name| write(root.path(), name, ATTACHMENT));
+    let c = controller(root.path(), eml_core::run);
+    c.stage(inputs.to_vec()).unwrap();
+    pump(&c, || !c.is_busy());
+    assert!(c.output_roots().is_empty());
+    c.start_selection();
+    pump(&c, || !c.is_busy());
+    for path in &inputs {
+        assert!(path.with_extension("no-attachments.eml").is_file());
+    }
+    let expected = ["first", "second"].map(|name| root.path().join(name));
+    assert_eq!(c.output_roots(), expected);
+    let roots: Vec<_> = c.window().get_output_roots().iter().collect();
+    assert_eq!(roots.len(), 2);
+    for (actual, expected) in roots.iter().zip(expected) {
+        assert_eq!(actual.as_str(), expected.to_str().unwrap());
+    }
 }
 #[test]
 fn t7_s17_failed_only_disables_button_shortcut_and_controller() {
@@ -2037,6 +2086,16 @@ fn z6_failure_labels_and_file_destination_are_truthful() {
     assert!(
         statuses.iter().any(|s| s == "Damaged email"),
         "{statuses:?}"
+    );
+    let empty_row = rows.iter().find(|r| r.status == "Not an email").unwrap();
+    c.window().invoke_select_email(empty_row.key);
+    assert_eq!(
+        c.window().get_detail().sentence,
+        "This file isn't an email. It may be empty or a different kind of file."
+    );
+    assert_eq!(
+        c.window().get_view().destination_full,
+        target.to_str().unwrap()
     );
     assert!(c.window().get_view().banner.contains(&format!(
         "The save folder is a file, not a folder: {}. Choose a folder.",

@@ -144,11 +144,7 @@ pub(super) fn inspect_existing<'a>(
         &mut observed,
     );
     if let Err(error) = final_check {
-        match error.code() {
-            ErrorCode::AddressChanged => observed.address = AddressState::Changed,
-            ErrorCode::AddressUnverified => observed.address = AddressState::Unknown,
-            _ => {}
-        }
+        observed.address = unpublished_address(error.code());
         return Err(fail(error, Some(observed)));
     }
     if !compared.bytes_equal() {
@@ -270,19 +266,15 @@ pub(super) fn qualify_existing_address(
 ) -> Result<(), OperationFailure> {
     checkpoint(control, ErrorPhase::Existing)?;
     binding.check_held(control, false)?;
-    let frame = plan.read_parent(index, control)?;
-    if !frame.complete || frame.prefix != binding.identities() {
-        return Err(OperationFailure::new(
-            ErrorCode::AddressChanged,
-            ErrorPhase::Address,
-            "Existing copy route differs from the retained destination",
-        ));
-    }
+    let frame = plan.read_parent(index, control)?.qualify(
+        &binding.identities(),
+        "Existing copy route differs from the retained destination",
+    )?;
     let info = plan.records()[index]
         .destination()
         .expect("known destination");
     let entry = frame
-        .directory
+        .directory()
         .observe_child_if_present(info.basename())
         .map_err(|error| {
             observed.stable = false;
@@ -357,11 +349,7 @@ pub(super) fn resynchronize_item<'a>(
         control,
         &mut observed,
     ) {
-        match error.code() {
-            ErrorCode::AddressChanged => observed.address = AddressState::Changed,
-            ErrorCode::AddressUnverified => observed.address = AddressState::Unknown,
-            _ => {}
-        }
+        observed.address = unpublished_address(error.code());
         return existing_failure(error, data, observed);
     }
     observed.address = AddressState::Verified;
@@ -447,16 +435,12 @@ fn qualify_inspected_existing(
         .destination()
         .expect("known destination");
     checkpoint(control, ErrorPhase::Existing)?;
-    let current = plan.read_parent(index, control)?;
-    if !current.complete || current.prefix != frame.prefix {
-        return Err(OperationFailure::new(
-            ErrorCode::AddressChanged,
-            ErrorPhase::Address,
-            "Existing output route changed after inspection",
-        ));
-    }
+    let current = plan.read_parent(index, control)?.qualify(
+        &frame.prefix,
+        "Existing output route changed after inspection",
+    )?;
     let entry = current
-        .directory
+        .directory()
         .observe_child_if_present(info.basename())
         .map_err(|error| {
             observed.stable = false;

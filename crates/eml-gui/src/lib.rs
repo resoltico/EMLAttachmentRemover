@@ -78,6 +78,11 @@ struct Runtime {
     quit_at: Option<u64>,
     should_exit: bool,
 }
+impl Runtime {
+    fn has_active_work(&self) -> bool {
+        self.active.is_some() || self.export.is_some()
+    }
+}
 /// Immutable bytes and unique ownership token for a native Save Report panel.
 #[derive(Clone)]
 pub struct ReportExport {
@@ -85,6 +90,19 @@ pub struct ReportExport {
     jsonl: Arc<[u8]>,
     token: Rc<()>,
 }
+enum Notice {
+    Feedback(String),
+    ReportSaved,
+}
+impl Notice {
+    fn text(&self) -> &str {
+        match self {
+            Self::Feedback(text) => text,
+            Self::ReportSaved => eml_core::vocabulary::REPORT_SAVED,
+        }
+    }
+}
+
 /// The single owner of batch transitions, core runs and UI actions.
 pub struct DesktopController {
     ui: MainWindow,
@@ -97,7 +115,7 @@ pub struct DesktopController {
     model: Rc<VecModel<EmailRow>>,
     pending_save: RefCell<Option<ReportExport>>,
     drops: RefCell<ingress::DropBatch>,
-    notice: RefCell<Option<(String, u64)>>,
+    notice: RefCell<Option<(Notice, u64)>>,
     saved_report: RefCell<Option<PathBuf>>,
     open_jobs: RefCell<Vec<OpenJob>>,
     open_feedback_generation: Cell<u64>,
@@ -302,9 +320,11 @@ impl DesktopController {
         self.refresh();
     }
     fn start_pending(&self) {
+        self.start_pending_with(|request| WorkerRun::start(self.runner.clone(), request));
+    }
+    fn start_pending_with(&self, launch: impl FnOnce(RunRequest) -> std::io::Result<WorkerRun>) {
         let mut runtime = self.runtime.borrow_mut();
-        if runtime.active.is_some()
-            || runtime.quitting
+        if runtime.quitting
             || (runtime.batch.pending == Some(Kind::Check) && runtime.retired_check.is_some())
         {
             return;
@@ -327,10 +347,7 @@ impl DesktopController {
         );
         let result = request
             .map_err(|e| eml_core::InvalidRequest::Paths(e).into_failure())
-            .and_then(|request| {
-                WorkerRun::start(self.runner.clone(), request)
-                    .map_err(eml_core::OperationFailure::delivery)
-            });
+            .and_then(|request| launch(request).map_err(eml_core::OperationFailure::delivery));
         match result {
             Ok(worker) => {
                 runtime.batch.slot_mut(kind).unwrap().report = Some(worker.report().clone());
@@ -354,7 +371,7 @@ impl DesktopController {
                 runtime.batch.active = None;
             }
         }
-        platform::set_busy(runtime.active.is_some() || runtime.export.is_some());
+        platform::set_busy(runtime.has_active_work());
     }
     fn interrupt(&self) {
         let mut runtime = self.runtime.borrow_mut();
@@ -416,7 +433,7 @@ impl DesktopController {
             {
                 runtime.should_exit = true;
             }
-            platform::set_busy(runtime.active.is_some() || runtime.export.is_some());
+            platform::set_busy(runtime.has_active_work());
         }
         self.start_pending();
         if self.is_busy()
@@ -429,7 +446,7 @@ impl DesktopController {
     /// Whether an owned worker, pending worker or report writer remains active.
     pub fn is_busy(&self) -> bool {
         let r = self.runtime.borrow();
-        r.active.is_some() || r.batch.pending.is_some() || r.export.is_some()
+        r.has_active_work() || r.batch.pending.is_some()
     }
     /// Apply create confirmation rules; obsolete checks receive cooperative stop.
     pub fn request_quit(&self) -> bool {
@@ -505,12 +522,14 @@ impl DesktopController {
     }
     /// Transient user feedback, outside report facts.
     pub fn message(&self, text: &str) {
+        self.set_notice(Notice::Feedback(
+            eml_core::display::DisplayText::new(text).to_string(),
+        ));
+    }
+    fn set_notice(&self, notice: Notice) {
         self.invalidate_open_feedback();
         self.presentation_dirty.set(true);
-        *self.notice.borrow_mut() = Some((
-            eml_core::display::DisplayText::new(text).to_string(),
-            now_ms(),
-        ));
+        *self.notice.borrow_mut() = Some((notice, now_ms()));
     }
     /// Informational feedback from native adapters.
     pub fn success(&self, text: &str) {
@@ -614,22 +633,33 @@ impl DesktopController {
             .iter()
             .filter(|row| !r.batch.problems_only || row.problem())
             .collect();
-        if visible.is_empty() {
+        let Some((&last, before_last)) = visible.split_last() else {
             return;
-        }
-        let current = visible
-            .iter()
-            .position(|row| Some(&row.key) == r.batch.selected.as_ref())
-            .map(|i| i as i32);
-        let index = if edge < 0 {
-            0
-        } else if edge > 0 {
-            visible.len() as i32 - 1
-        } else {
-            current.unwrap_or(if delta < 0 { visible.len() as i32 } else { -1 }) + delta
-        }
-        .clamp(0, visible.len() as i32 - 1);
-        r.batch.select(Some(visible[index as usize].key.clone()));
+        };
+        let target = match edge.cmp(&0) {
+            std::cmp::Ordering::Less => visible[0],
+            std::cmp::Ordering::Greater => last,
+            std::cmp::Ordering::Equal => {
+                let current = visible
+                    .iter()
+                    .position(|row| Some(&row.key) == r.batch.selected.as_ref());
+                let start = current.map_or_else(
+                    || {
+                        if delta.is_negative() {
+                            visible.len() as i32
+                        } else {
+                            -1
+                        }
+                    },
+                    |row| row as i32,
+                );
+                let index = start
+                    .saturating_add(delta)
+                    .clamp(0, before_last.len() as i32);
+                visible[index as usize]
+            }
+        };
+        r.batch.select(Some(target.key.clone()));
         drop(r);
         drop(rows);
         self.refresh();

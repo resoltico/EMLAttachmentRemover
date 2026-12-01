@@ -187,7 +187,7 @@ fn write_human(
                 writer,
                 "{}. Exit {}{}",
                 summary,
-                value.exit_class().code(),
+                crate::cli::status(value.result()),
                 if value.interrupted() {
                     "; interrupted"
                 } else {
@@ -282,7 +282,7 @@ mod output_writer;
 mod tests {
     use super::output_writer::{Writer, start};
     use super::*;
-    use eml_core::{ExitClass, OutputLocation, RunControl, RunMode, RunRequest, run};
+    use eml_core::{OutputLocation, RunControl, RunMode, RunRequest, RunResult, run};
     use std::{
         fs,
         path::{Path, PathBuf},
@@ -465,6 +465,29 @@ mod tests {
         }
     }
     #[test]
+    fn unavailable_save_folder_is_reported_after_preview_items() {
+        let root = root();
+        fs::write(root.path().join("a.eml"), b"Subject: Mail\r\n\r\nBody\r\n").unwrap();
+        let mut req = request(root.path(), RunMode::DryRun);
+        req.output = OutputLocation::Directory("missing".into());
+        let mut sink = HumanSink::new(Vec::new());
+        let outcome = run(&req, &RunControl::default(), &mut sink).unwrap();
+        assert_eq!(
+            outcome.run_error().unwrap().code(),
+            eml_core::ErrorCode::BindFailed
+        );
+        assert_eq!(sink.items.len(), 1);
+        let text = String::from_utf8(sink.into_inner()).unwrap();
+        assert!(
+            text.lines()
+                .last()
+                .unwrap()
+                .trim_start()
+                .starts_with("[Code: BIND_FAILED"),
+            "{text}"
+        );
+    }
+    #[test]
     fn human_output_escapes_unsafe_filename_units_and_reports_real_failure_effect() {
         let root = root();
         let input = b"Content-Type: text/plain\r\n\r\nbody\r\n";
@@ -474,7 +497,7 @@ mod tests {
         req.paths.push(PathBuf::from("missing\u{2028}\u{1b}.eml"));
         let mut sink = HumanSink::new(Vec::new());
         let outcome = run(&req, &RunControl::default(), &mut sink).unwrap();
-        assert_eq!(outcome.exit_class(), ExitClass::Failure);
+        assert_eq!(outcome.result(), RunResult::Failure);
         let text = String::from_utf8(sink.into_inner()).unwrap();
         assert!(!text.contains('\u{1b}'));
         assert!(!text.contains('\u{2028}'));

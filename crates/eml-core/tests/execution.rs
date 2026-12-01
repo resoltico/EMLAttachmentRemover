@@ -1,8 +1,8 @@
 //! Real serial copy/resynchronization through the reusable business operation.
 #![cfg(any(unix, windows))]
 use eml_core::{
-    AddressState, Counts, ErrorCode, ErrorPhase, Event, EventSink, ExitClass, FailureEffect,
-    ItemResult, OutputLocation, RunControl, RunMode, RunRequest, run,
+    AddressState, Counts, ErrorCode, ErrorPhase, Event, EventSink, FailureEffect, ItemResult,
+    OutputLocation, RunControl, RunMode, RunRequest, RunResult, run,
 };
 use std::{
     fs, io,
@@ -153,12 +153,7 @@ fn real_run_creates_independent_golden_then_resynchronizes_the_existing_copy() {
     let req = request(root.path(), &["a.eml"], None);
     let mut first = Sink::default();
     let outcome = run(&req, &RunControl::default(), &mut first).unwrap();
-    assert_eq!(
-        outcome.exit_class(),
-        ExitClass::Success,
-        "{:?}",
-        first.items
-    );
+    assert_eq!(outcome.result(), RunResult::Success, "{:?}", first.items);
     assert_eq!(outcome.counts().created(), 1);
     assert_eq!(first.items[0].status, "created");
     assert_eq!(first.items[0].namespace_edges, 1);
@@ -174,12 +169,7 @@ fn real_run_creates_independent_golden_then_resynchronizes_the_existing_copy() {
     }
     let mut second = Sink::default();
     let outcome = run(&req, &RunControl::default(), &mut second).unwrap();
-    assert_eq!(
-        outcome.exit_class(),
-        ExitClass::Success,
-        "{:?}",
-        second.items
-    );
+    assert_eq!(outcome.result(), RunResult::Success, "{:?}", second.items);
     assert_eq!(outcome.counts().up_to_date(), 1);
     assert_eq!(second.items[0].status, "up_to_date");
     assert_eq!(second.items[0].namespace_edges, 1);
@@ -187,6 +177,32 @@ fn real_run_creates_independent_golden_then_resynchronizes_the_existing_copy() {
     assert_eq!(fs::read(&source).unwrap(), INPUT);
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
     root.close().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn explicit_source_leaf_link_uses_its_target_and_keeps_its_selected_name() {
+    let root = root();
+    fs::write(root.path().join("target.eml"), INPUT).unwrap();
+    std::os::unix::fs::symlink("target.eml", root.path().join("alias.eml")).unwrap();
+    let mut sink = Sink::default();
+    let outcome = run(
+        &request(root.path(), &["alias.eml"], None),
+        &RunControl::default(),
+        &mut sink,
+    )
+    .unwrap();
+    assert_eq!(outcome.counts().created(), 1, "{:?}", sink.items);
+    assert_eq!(
+        fs::read(root.path().join("alias.no-attachments.eml")).unwrap(),
+        GOLDEN
+    );
+    assert_eq!(fs::read(root.path().join("target.eml")).unwrap(), INPUT);
+    assert_eq!(
+        fs::read_link(root.path().join("alias.eml")).unwrap(),
+        Path::new("target.eml")
+    );
+    assert!(!root.path().join("target.no-attachments.eml").exists());
 }
 #[test]
 fn new_multilevel_mirrors_have_all_required_namespace_edges_and_no_staging_residue() {
@@ -199,7 +215,7 @@ fn new_multilevel_mirrors_have_all_required_namespace_edges_and_no_staging_resid
     let req = request(root.path(), &["Inbox"], Some("out"));
     let mut sink = Sink::default();
     let outcome = run(&req, &RunControl::default(), &mut sink).unwrap();
-    assert_eq!(outcome.exit_class(), ExitClass::Success, "{:?}", sink.items);
+    assert_eq!(outcome.result(), RunResult::Success, "{:?}", sink.items);
     assert_eq!(sink.items[0].namespace_edges, 5);
     assert_eq!(fs::read(&copy).unwrap(), GOLDEN);
     assert_eq!(fs::read(&source).unwrap(), INPUT);
@@ -220,12 +236,7 @@ fn new_multilevel_mirrors_have_all_required_namespace_edges_and_no_staging_resid
     }
     let mut second = Sink::default();
     let outcome = run(&req, &RunControl::default(), &mut second).unwrap();
-    assert_eq!(
-        outcome.exit_class(),
-        ExitClass::Success,
-        "{:?}",
-        second.items
-    );
+    assert_eq!(outcome.result(), RunResult::Success, "{:?}", second.items);
     assert_eq!(second.items[0].namespace_edges, 1);
     root.close().unwrap();
 }
@@ -248,7 +259,7 @@ fn readable_different_readonly_copy_is_a_conflict_before_any_sync_access() {
     )
     .unwrap();
     fs::set_permissions(&copy, permissions).unwrap();
-    assert_eq!(outcome.exit_class(), ExitClass::Failure);
+    assert_eq!(outcome.result(), RunResult::Failure);
     assert_eq!(
         sink.items[0].code,
         Some((ErrorCode::DestinationExists, ErrorPhase::Existing))
@@ -307,7 +318,7 @@ fn delivery_failure_retains_the_created_result_and_stops_the_next_source() {
         &mut sink,
     )
     .unwrap();
-    assert_eq!(outcome.exit_class(), ExitClass::Failure);
+    assert_eq!(outcome.result(), RunResult::Failure);
     assert_eq!(outcome.counts().created(), 1, "{:?}", sink.items);
     assert_eq!(outcome.counts().not_processed(), 1);
     assert!(!control.is_stopped());
@@ -321,30 +332,27 @@ fn delivery_failure_retains_the_created_result_and_stops_the_next_source() {
 }
 #[test]
 fn stop_after_a_published_terminal_item_keeps_its_complete_copy_and_counts() {
-    let root = root();
-    for name in ["a.eml", "b.eml"] {
-        fs::write(root.path().join(name), INPUT).unwrap();
+    for paths in [&["a.eml"][..], &["a.eml", "b.eml"]] {
+        let root = root();
+        for name in paths {
+            fs::write(root.path().join(name), INPUT).unwrap();
+        }
+        let control = RunControl::default();
+        let mut sink = Sink {
+            stop_after: Some(control.clone()),
+            ..Sink::default()
+        };
+        let outcome = run(&request(root.path(), paths, None), &control, &mut sink).unwrap();
+        assert_eq!(outcome.result(), RunResult::Interrupted);
+        assert_eq!(outcome.counts().created(), 1, "{:?}", sink.items);
+        assert_eq!(outcome.counts().not_processed(), paths.len() - 1);
+        assert_eq!(
+            fs::read(root.path().join("a.no-attachments.eml")).unwrap(),
+            GOLDEN
+        );
+        assert!(!root.path().join("b.no-attachments.eml").exists());
+        root.close().unwrap();
     }
-    let control = RunControl::default();
-    let mut sink = Sink {
-        stop_after: Some(control.clone()),
-        ..Sink::default()
-    };
-    let outcome = run(
-        &request(root.path(), &["a.eml", "b.eml"], None),
-        &control,
-        &mut sink,
-    )
-    .unwrap();
-    assert_eq!(outcome.exit_class(), ExitClass::Interrupted);
-    assert_eq!(outcome.counts().created(), 1, "{:?}", sink.items);
-    assert_eq!(outcome.counts().not_processed(), 1);
-    assert_eq!(
-        fs::read(root.path().join("a.no-attachments.eml")).unwrap(),
-        GOLDEN
-    );
-    assert!(!root.path().join("b.no-attachments.eml").exists());
-    root.close().unwrap();
 }
 #[test]
 fn missing_explicit_root_prevents_every_other_copy_before_processing() {
@@ -390,12 +398,12 @@ fn identical_readonly_copy_retains_equality_and_never_clears_its_attribute() {
     fs::set_permissions(&copy, permissions).unwrap();
     #[cfg(unix)]
     {
-        assert_eq!(outcome.exit_class(), ExitClass::Success, "{:?}", sink.items);
+        assert_eq!(outcome.result(), RunResult::Success, "{:?}", sink.items);
         assert_eq!(outcome.counts().up_to_date(), 1);
     }
     #[cfg(windows)]
     {
-        assert_eq!(outcome.exit_class(), ExitClass::Failure);
+        assert_eq!(outcome.result(), RunResult::Failure);
         assert_eq!(
             sink.items[0].code,
             Some((ErrorCode::ExistingSyncFailed, ErrorPhase::Existing))
@@ -422,7 +430,7 @@ fn multiple_items_keep_frozen_missing_layout_provenance_without_retaining_batch_
         &mut sink,
     )
     .unwrap();
-    assert_eq!(outcome.exit_class(), ExitClass::Success, "{:?}", sink.items);
+    assert_eq!(outcome.result(), RunResult::Success, "{:?}", sink.items);
     assert_eq!(outcome.counts().created(), 2);
     assert_eq!(sink.items[0].namespace_edges, 5);
     assert_eq!(
@@ -458,12 +466,7 @@ fn selected_aliases_keep_requested_paths_through_real_publication_and_resynchron
         let req = request(root.path(), &["alias"], output);
         let mut first = Sink::default();
         let outcome = run(&req, &RunControl::default(), &mut first).unwrap();
-        assert_eq!(
-            outcome.exit_class(),
-            ExitClass::Success,
-            "{:?}",
-            first.items
-        );
+        assert_eq!(outcome.result(), RunResult::Success, "{:?}", first.items);
         assert_eq!(outcome.counts().created(), 1);
         let copy = if output.is_some() {
             root.path().join("out/alias/a.no-attachments.eml")
@@ -474,12 +477,7 @@ fn selected_aliases_keep_requested_paths_through_real_publication_and_resynchron
         assert_eq!(fs::read(target.join("a.eml")).unwrap(), INPUT);
         let mut second = Sink::default();
         let outcome = run(&req, &RunControl::default(), &mut second).unwrap();
-        assert_eq!(
-            outcome.exit_class(),
-            ExitClass::Success,
-            "{:?}",
-            second.items
-        );
+        assert_eq!(outcome.result(), RunResult::Success, "{:?}", second.items);
         assert_eq!(outcome.counts().up_to_date(), 1);
         assert_eq!(fs::read(copy).unwrap(), GOLDEN);
         root.close().unwrap();

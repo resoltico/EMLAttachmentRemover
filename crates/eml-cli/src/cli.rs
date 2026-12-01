@@ -6,7 +6,7 @@ use clap::{
 };
 use eml_core::display::DisplayText;
 use eml_core::vocabulary::{self, InterfaceIo};
-use eml_core::{InvalidRequest, OutputLocation, RunControl, RunMode, RunRequest};
+use eml_core::{InvalidRequest, OutputLocation, RunControl, RunMode, RunRequest, RunResult};
 use eml_protocol::{JsonSink, MAX_REQUEST_BYTES, decode_request};
 use std::{
     ffi::{OsStr, OsString},
@@ -32,10 +32,10 @@ struct Arguments {
     /// Check inputs and planned destinations without writing copies.
     #[arg(long, conflicts_with = "request")]
     dry_run: bool,
-    /// Choose readable results or protocol-1 JSON lines.
+    /// Choose readable results or protocol-2 JSON lines.
     #[arg(long, value_enum, default_value = "human")]
     format: Format,
-    /// Read a protocol-1 JSON request from FILE, or from stdin with '-'.
+    /// Read a protocol-2 JSON request from FILE, or from stdin with '-'.
     #[arg(long,value_name="FILE|-",conflicts_with_all=["paths","output_directory","dry_run"])]
     request: Option<OsString>,
     /// EML files or folders to process. Use '--' before filenames starting with '-'.
@@ -60,16 +60,18 @@ fn bounded_read(mut reader: impl Read, control: &RunControl) -> Result<Vec<u8>, 
         let capacity = buffer.len().min(MAX_REQUEST_BYTES + 1 - bytes.len());
         let count = match reader.read(&mut buffer[..capacity]) {
             Ok(count) => count,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(InputError::Io(error)),
+            Err(error) => match error.kind() {
+                io::ErrorKind::Interrupted => continue,
+                _ => return Err(InputError::Io(error)),
+            },
         };
         if control.is_stopped() {
             return Err(InputError::Cancelled);
         }
-        if count == 0 {
-            return Ok(bytes);
+        match count {
+            0 => return Ok(bytes),
+            count => bytes.extend_from_slice(&buffer[..count]),
         }
-        bytes.extend_from_slice(&buffer[..count]);
         if bytes.len() > MAX_REQUEST_BYTES {
             return Err(InputError::TooLarge);
         }
@@ -318,13 +320,21 @@ pub(super) fn entry() -> u8 {
             if matches!(arguments.format, Format::Human)
                 && let Some(error) = outcome.run_error()
             {
-                let code = outcome.exit_class().code();
+                let code = status(outcome.result());
                 diagnostic(&error.explanation(), code, &control)
             } else {
-                outcome.exit_class().code()
+                status(outcome.result())
             }
         }
         Err(error) => invalid_request(error, &control),
+    }
+}
+
+pub(super) const fn status(result: RunResult) -> u8 {
+    match result {
+        RunResult::Success => 0,
+        RunResult::Failure => 1,
+        RunResult::Interrupted => 130,
     }
 }
 
@@ -369,6 +379,10 @@ mod tests {
             fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
                 assert!(buffer.len() <= 65_536);
                 self.calls += 1;
+                assert!(
+                    self.calls <= 129,
+                    "EOF or the size limit must terminate the read"
+                );
                 let count = buffer.len().min(self.bytes);
                 self.eof |= count == 0;
                 buffer[..count].fill(b' ');
@@ -387,27 +401,40 @@ mod tests {
             exact.eof,
             "Exact limit still requires an actual EOF observation"
         );
+        let mut oversized = Reader {
+            bytes: 8_388_609 + 4096,
+            calls: 0,
+            eof: false,
+        };
         assert!(matches!(
-            bounded_read(
-                Reader {
-                    bytes: 8_388_609,
-                    calls: 0,
-                    eof: false,
-                },
-                &RunControl::default()
-            ),
+            bounded_read(&mut oversized, &RunControl::default()),
             Err(InputError::TooLarge)
         ));
+        assert_eq!(oversized.bytes, 4096);
+    }
+    #[test]
+    fn argument_lists_escape_embedded_line_breaks_before_formatting() {
+        let mut error = clap::Error::new(clap::error::ErrorKind::MissingRequiredArgument);
+        error.insert(
+            ContextKind::InvalidArg,
+            ContextValue::Strings(vec!["first\nsecond".into()]),
+        );
+        let rendered = argument_error_text(error);
+        assert!(rendered.contains("first\\nsecond"), "{rendered:?}");
+        assert!(!rendered.contains("first\nsecond"));
     }
     #[test]
     fn request_native_read_error_and_delivered_stop_are_distinct_from_eof() {
-        struct Failure;
+        struct Failure(Option<io::Error>);
         impl Read for Failure {
             fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-                Err(io::Error::from_raw_os_error(5))
+                Err(self.0.take().expect("Native error must terminate the read"))
             }
         }
-        let Err(InputError::Io(error)) = bounded_read(Failure, &RunControl::default()) else {
+        let Err(InputError::Io(error)) = bounded_read(
+            Failure(Some(io::Error::from_raw_os_error(5))),
+            &RunControl::default(),
+        ) else {
             panic!("Native read error was hidden");
         };
         assert_eq!(error.raw_os_error(), Some(5));
@@ -430,7 +457,7 @@ mod tests {
                     self.retried = true;
                     return Err(io::ErrorKind::Interrupted.into());
                 }
-                let input = b"{\"protocol\":1}";
+                let input = b"{\"protocol\":2}";
                 let count = 2.min(buffer.len()).min(input.len() - self.offset);
                 buffer[..count].copy_from_slice(&input[self.offset..self.offset + count]);
                 self.offset += count;
@@ -446,7 +473,7 @@ mod tests {
                 &RunControl::default()
             )
             .unwrap(),
-            b"{\"protocol\":1}"
+            b"{\"protocol\":2}"
         );
     }
 }

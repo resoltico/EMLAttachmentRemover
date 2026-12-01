@@ -183,6 +183,52 @@ pub(super) fn append(root: &Path, suffix: &Path) -> PathBuf {
     joined.into()
 }
 
+#[test]
+fn append_preserves_existing_separators_and_platform_drive_spelling() {
+    let child = Path::new("one.eml");
+    let spelling = |root| append(Path::new(root), child).into_os_string();
+    assert_eq!(spelling("selected//"), "selected//one.eml");
+    #[cfg(unix)]
+    {
+        assert_eq!(spelling("selected\\"), "selected\\/one.eml");
+        assert_eq!(spelling("Q:"), "Q:/one.eml");
+    }
+    #[cfg(windows)]
+    {
+        assert_eq!(spelling("selected\\"), "selected\\one.eml");
+        assert_eq!(spelling("Q:"), "Q:one.eml");
+    }
+}
+
+#[test]
+fn native_leaf_spelling_requires_the_captured_parent_and_file() {
+    let root = tempfile::tempdir().unwrap();
+    let name = Path::new("mail.eml");
+    std::fs::write(root.path().join(name), b"held mail").unwrap();
+    std::fs::write(root.path().join("other.eml"), b"another file").unwrap();
+    std::fs::create_dir(root.path().join("another-parent")).unwrap();
+    let context = WorkingContext::capture(root.path()).unwrap();
+    let parent = context.parent_identity(name).ok().unwrap();
+    let signature = context.observe(name).ok().unwrap().file.unwrap();
+    let other_parent = context
+        .observe(Path::new("another-parent"))
+        .ok()
+        .unwrap()
+        .identity;
+    let other_file = context
+        .observe(Path::new("other.eml"))
+        .ok()
+        .unwrap()
+        .file
+        .unwrap();
+    assert_eq!(
+        context.entry_name(name, signature, parent).as_deref(),
+        name.file_name()
+    );
+    assert!(context.entry_name(name, signature, other_parent).is_none());
+    assert!(context.entry_name(name, other_file, parent).is_none());
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;

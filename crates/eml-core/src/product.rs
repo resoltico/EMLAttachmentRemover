@@ -25,7 +25,7 @@ fn version_text(version: &str, revision: Option<&str>) -> String {
     )
 }
 
-/// Canonical public CLI executable/command and protocol-1 program identity.
+/// Canonical public CLI executable/command and protocol-2 program identity.
 /// The desktop executable and bundle use the display name.
 pub const CLI_NAME: &str = "emlattachmentremover";
 

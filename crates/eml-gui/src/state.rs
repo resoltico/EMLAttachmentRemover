@@ -108,6 +108,49 @@ impl Batch {
             State::Ready
         }
     }
+    pub(super) fn copy_availability(&self) -> eml_core::CopyAvailability {
+        use eml_core::CopyPreview;
+        let decide = |preview: CopyPreview<'_>| {
+            self.with_copy_observations(|start, failure| {
+                preview.availability(
+                    !self.inputs.is_empty(),
+                    self.destination.is_some(),
+                    start,
+                    failure,
+                )
+            })
+        };
+        let check = self.check.as_ref().and_then(|slot| slot.report.as_ref());
+        match self.state() {
+            State::Checking => check.map_or_else(
+                || decide(CopyPreview::Pending(None)),
+                |handle| handle.with_report(|report| decide(CopyPreview::Pending(report.start()))),
+            ),
+            State::Ready => check.map_or_else(
+                || decide(CopyPreview::Inactive),
+                |handle| {
+                    handle.with_report(|report| {
+                        decide(CopyPreview::Settled(report.items(), report.summary()))
+                    })
+                },
+            ),
+            State::Stopped => decide(CopyPreview::Retry),
+            State::Empty | State::Removing | State::Done => decide(CopyPreview::Inactive),
+        }
+    }
+    pub(super) fn with_copy_observations<T>(
+        &self,
+        observe: impl FnOnce(Option<&eml_core::RunStart>, Option<&eml_core::OperationFailure>) -> T,
+    ) -> T {
+        let slot = self.create.as_ref().or(self.check.as_ref());
+        let failure = slot
+            .and_then(|slot| slot.completion.as_ref())
+            .and_then(|completion| completion.failure.as_ref());
+        match slot.and_then(|slot| slot.report.as_ref()) {
+            Some(handle) => handle.with_report(|report| observe(report.start(), failure)),
+            None => observe(None, failure),
+        }
+    }
     pub(super) fn slot(&self, kind: Kind) -> Option<&Slot> {
         match kind {
             Kind::Check => self.check.as_ref(),
@@ -212,33 +255,43 @@ impl Batch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_create_after_a_settled_check_is_not_ready() {
+        let mut batch = Batch::default();
+        batch.add(vec!["/one.eml".into()]);
+        let (kind, generation) = batch.start().unwrap();
+        batch.settle(
+            kind,
+            generation,
+            WorkerCompletion {
+                state: crate::worker::WorkerState::Completed,
+                failure: None,
+                report: ReportHandle::default(),
+                capture: crate::worker::ReportCapture::Unavailable,
+            },
+            false,
+        );
+        assert_eq!(batch.state(), State::Ready);
+        assert!(batch.check.as_ref().unwrap().settled());
+        assert_eq!(batch.remove(), None);
+        assert!(batch.active.is_none());
+        assert_eq!(batch.pending, Some(Kind::Create));
+        assert_eq!(batch.state(), State::Checking);
+        assert_eq!(batch.start().unwrap().0, Kind::Create);
+        assert_eq!(batch.state(), State::Removing);
+    }
+
     #[test]
     fn stale_generation_cannot_settle_or_replace_the_current_worker() {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::write(
-            root.path().join("mail.eml"),
-            b"Subject: Plain\r\n\r\nBody\r\n",
-        )
-        .unwrap();
-        let request = eml_core::RunRequest::from_absolute(
-            vec![root.path().join("mail.eml")],
-            eml_core::OutputLocation::BesideSource,
-            eml_core::RunMode::DryRun,
-        )
-        .unwrap();
-        let paths = request.paths.clone();
-        let mut worker =
-            crate::worker::WorkerRun::start(std::sync::Arc::new(eml_core::run), request).unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        let completion = loop {
-            if let Some(c) = worker.poll() {
-                break c;
-            }
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::yield_now();
+        let completion = WorkerCompletion {
+            state: crate::worker::WorkerState::Completed,
+            failure: None,
+            report: ReportHandle::default(),
+            capture: crate::worker::ReportCapture::Unavailable,
         };
         let mut batch = Batch::default();
-        batch.add(paths);
+        batch.add(vec!["/mail.eml".into()]);
         let (kind, generation) = batch.start().unwrap();
         batch.settle(kind, generation + 1, completion.clone(), false);
         assert_eq!(batch.active, Some((kind, generation)));
@@ -253,6 +306,40 @@ mod tests {
         assert!(batch.check.is_none());
         assert!(batch.pending.is_none());
     }
+
+    #[test]
+    fn only_a_current_create_completion_releases_the_previous_report() {
+        let completion = WorkerCompletion {
+            state: crate::worker::WorkerState::Completed,
+            failure: None,
+            report: ReportHandle::default(),
+            capture: crate::worker::ReportCapture::Unavailable,
+        };
+        let mut batch = Batch::default();
+        batch.add(vec!["/mail.eml".into()]);
+        let (kind, generation) = batch.start().unwrap();
+        assert_eq!(kind, Kind::Check);
+        batch.settle(kind, generation, completion.clone(), false);
+
+        batch.remove();
+        let (kind, generation) = batch.start().unwrap();
+        assert_eq!(kind, Kind::Create);
+        batch.create.as_mut().unwrap().report = Some(completion.report.clone());
+        batch.settle(kind, generation, completion.clone(), true);
+        assert_eq!(batch.state(), State::Stopped);
+
+        batch.remove();
+        let (kind, generation) = batch.start().unwrap();
+        assert_eq!(kind, Kind::Create);
+        assert!(batch.previous_create.is_some());
+        batch.settle(kind, generation - 1, completion.clone(), false);
+        assert!(batch.previous_create.is_some());
+        assert_eq!(batch.state(), State::Removing);
+        batch.settle(kind, generation, completion, false);
+        assert!(batch.previous_create.is_none());
+        assert_eq!(batch.state(), State::Done);
+    }
+
     #[test]
     fn changes_collapse_and_create_waits_for_check_settlement() {
         let mut batch = Batch::default();
@@ -284,6 +371,29 @@ mod tests {
         assert!(batch.create.is_none());
         batch.reset();
         assert_eq!(batch.state(), State::Empty);
+    }
+
+    #[test]
+    fn progress_uses_only_advancing_samples_after_both_thresholds() {
+        let mut too_few = ProgressEstimate::start(1_000);
+        too_few.observe(4_000, 9);
+        assert_eq!(too_few.remaining(4_000, Some(170)), None);
+        let mut estimate = ProgressEstimate::start(1_000);
+        assert_eq!(estimate.remaining(4_000, Some(170)), None);
+        estimate.observe(2_000, 10);
+        assert_eq!(estimate.remaining(3_999, Some(170)), None);
+        assert_eq!(estimate.remaining(4_000, None), None);
+        assert_eq!(estimate.remaining(4_000, Some(170)), Some(16));
+        estimate.observe(2_000, 30);
+        estimate.observe(1_999, 30);
+        estimate.observe(3_000, 10);
+        estimate.observe(3_500, 9);
+        assert_eq!(estimate.remaining(4_000, Some(170)), Some(16));
+        estimate.observe(4_000, 50);
+        // Ten items per second followed by twenty blends to twelve.
+        assert_eq!(estimate.remaining(4_000, Some(170)), Some(10));
+        assert_eq!(estimate.remaining(4_000, Some(51)), Some(1));
+        assert_eq!(estimate.remaining(4_000, Some(49)), Some(0));
     }
 }
 

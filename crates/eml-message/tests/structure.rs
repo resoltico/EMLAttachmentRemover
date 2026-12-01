@@ -179,12 +179,28 @@ fn generic_multipart_subtypes_recurse_in_source_order() {
 }
 #[test]
 fn related_invalid_selection_and_selected_attachment() {
-    for children in [
-        "--R\r\nContent-ID: <other>\r\n\r\nbody\r\n",
-        "--R\r\nContent-ID: <root>\r\nContent-ID: <root>\r\n\r\nbody\r\n",
-        "--R\r\nContent-ID: <root>\r\n\r\na\r\n--R\r\nContent-ID: <root>\r\n\r\nb\r\n",
+    for (children, expected) in [
+        (
+            "--R\r\nContent-ID: <other>\r\n\r\nbody\r\n",
+            "Related start does not select exactly one direct child",
+        ),
+        (
+            "--R\r\nContent-ID: <root>\r\nContent-ID: <root>\r\n\r\nbody\r\n",
+            "Duplicate related Content-ID field",
+        ),
+        (
+            "--R\r\nContent-ID: <root>\r\n\r\na\r\n--R\r\nContent-ID: <root>\r\n\r\nb\r\n",
+            "Related start selects more than one child",
+        ),
     ] {
-        refusal(format!("Content-Type: multipart/related; boundary=R; start=\"<root>\"\r\n\r\n{children}--R--\r\n").as_bytes(),Refusal::Malformed);
+        let wire = format!(
+            "Content-Type: multipart/related; boundary=R; start=\"<root>\"\r\n\r\n{children}--R--\r\n"
+        );
+        let failure = prepare_message(wire.as_bytes(), &RunControl::default()).unwrap_err();
+        assert!(
+            matches!(failure, PreparationError::Refused { kind: Refusal::Malformed, detail, .. } if detail == expected),
+            "{failure:?}"
+        );
     }
     refusal(b"Content-Type: multipart/related; boundary=R\r\n\r\n--R\r\nContent-Disposition: attachment\r\n\r\nbody\r\n--R--\r\n",Refusal::NoBody);
 }
@@ -224,6 +240,15 @@ fn structural_parameter_forms_and_malformed_values() {
 }
 #[test]
 fn full_delimiter_lines_padding_preamble_epilogue_and_missing_close() {
+    let closing_first = b"Content-Type: multipart/mixed; boundary=B\r\n\r\n--B--\r\n";
+    assert!(matches!(
+        prepare_message(closing_first, &RunControl::default()),
+        Err(PreparationError::Refused {
+            kind: Refusal::Malformed,
+            detail: "Unexpected multipart closing or epilogue delimiter",
+            ..
+        })
+    ));
     let source=b"Content-Type: multipart/mixed; boundary=B\r\n\r\npreamble\r\n--BX\r\n--B \t\r\n\r\nbody\r\n--B-- \t\r\nepilogue";
     let result = prepare_message(source, &RunControl::default()).unwrap();
     assert_eq!(
@@ -325,4 +350,13 @@ fn cr_child_ending_and_lf_frame_merge_into_one_crlf_terminator() {
 fn ambiguous_ancestor_closing_boundary_never_becomes_an_inner_opening() {
     let wire=b"Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\nContent-Type: multipart/mixed; boundary=\"B--\"\r\n\r\n--B--\r\n\r\nbody\r\n--B----\r\n--B--\r\n";
     refusal(wire, Refusal::Malformed);
+}
+
+#[test]
+fn adjacent_delimiters_preserve_an_empty_default_body_part() {
+    let wire =
+        b"Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\n\r\nbody\r\n--B\r\n--B--\r\n";
+    let prepared = prepare_message(wire, &RunControl::default()).unwrap();
+    assert_eq!(prepared.as_bytes(), wire);
+    assert!(prepared.removed().is_empty());
 }

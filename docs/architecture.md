@@ -7,7 +7,7 @@ and human outcome vocabulary. Frontends adapt inputs and render those facts.
 |---|---|
 | `eml-message` | Pure byte-based MIME parsing, body classification, plans, independent retained-span authorization and verification |
 | `eml-core` | Native request admission, collection, destination preflight, filesystem execution, receipt qualification, settled-item facts, human display, diagnostics, product identity and vocabulary |
-| `eml-protocol` | Wire-only protocol-1 request decoding, native path encoding, records and bounded JSON output |
+| `eml-protocol` | Wire-only protocol-2 request decoding, native path encoding, records and bounded JSON output |
 | `emlattachmentremover` | Public CLI arguments, request transport, signals and human/JSON sinks |
 | `eml-gui` | Pure batch transitions, Slint views and GUI wording, exact report export, native ingress/preferences and macOS adapters |
 | `xtask` | Distribution archives, notices and the local merge gate |
@@ -20,6 +20,11 @@ size formatting and counts for both CLI and GUI. Both render those meanings;
 frontend controls and transport diagnostics retain their interface-specific owners.
 Core aggregation also counts represented pre-execution interface failures without
 inventing core outcomes; the interface keeps the failure cause and lifecycle.
+Final publication checks qualify each fresh parent observation against the
+ordered native identities held by the binding. Planning can still observe a
+partial route while mirror directories are missing. A confirmed publication
+keeps its effect receipt if a later comparison, address check or sync fails.
+
 `eml_core::qualification` owns receipt predicates used by execution constructors,
 outcome interpretation and report consumers. Complete namespace edge accounting,
 method-specific native witnesses and cleanup facts must agree. Private success
@@ -33,7 +38,7 @@ turning it into native navigation. The GUI retains core’s native operational
 paths directly instead of reconstructing them from records.
 GUI details use current accepted observations, without reinterpreting a previous
 preview as a current create result. Human diagnostics keep canonical phases and
-separate cleanup resource/native causes from protocol-1 serialization.
+separate cleanup resource/native causes from protocol-2 serialization.
 `eml_core::product` owns the command/display names, purpose and source-identity formatting;
 the workspace manifest owns the release version. `EML_SOURCE_REVISION` optionally
 embeds a full commit ID for both frontends; About displays its first 12 characters.
@@ -132,11 +137,11 @@ UI boundary; the Rust state mapping is exhaustive.
 
 `worker.rs` owns one thread per run and the runner seam; production passes
 `eml_core::run`. A sink sends owned core `SettledItem`, start and summary values
-through a channel and writes protocol-1 with `JsonSink` into a buffer strictly
-below 256 MiB. The UI drains typed facts in its tick; it never decodes report bytes.
-`DisplayPath` and `DisplayText` belong to core. Earlier receipts, failures and
-native paths stay typed through rendering. A report-write failure cannot erase a
-typed publication observation already received.
+through a channel. A separate optional protocol-2 capture uses `JsonSink` and
+a buffer strictly below 256 MiB. Capture failure discards the prefix and leaves
+typed delivery running. The UI drains typed facts in its tick and does not
+decode report bytes. Earlier receipts, failures and native paths stay typed
+through rendering. `DisplayPath` and `DisplayText` belong to core.
 
 Stop requests `RunControl` once. An obsolete check receives cooperative stop and
 is detached from the current batch; generation guards discard its results. Its
@@ -149,12 +154,10 @@ create, ending its thread when main exits. Report exports already in progress
 still settle first. Read-only checks do not delay quit. Decisions invalidate
 native-panel epochs and refuse drops; committed shutdown admits no more work.
 
-The worker catches unwinding panics, retains earlier typed observations and report
-bytes, and settles a distinct panic state without inventing a core failure. Its
-unexpected-stop banner has no Processing details because no core diagnostic exists.
-Real report delivery failures keep core’s explanation and diagnostic fields.
-Abort and out-of-memory end the app; this
-is accepted. As with a crash, Quit Now may leave a private staging file; abandoned
+The worker catches unwinding panics, retains earlier typed observations, and
+settles a distinct panic state. Without a complete typed start and summary,
+Save Report is unavailable. A typed-delivery failure retains core’s diagnostic.
+Abort and out-of-memory end the app. As with a crash, Quit Now may leave a private staging file; abandoned
 stages are never swept. Final copies are complete or absent.
 
 Settled check and create facts and exact report bytes remain in memory. Core's
@@ -167,18 +170,21 @@ or cancellation, preventing overlapping captures. Quit invalidates unsubmitted
 panels through the native-panel epoch. Physical writes already in progress settle
 before exit. There are no automatic backing files.
 
-Save Report captures exact immutable bytes from the latest settled create stream,
-or the settled check if no create stream exists. A lifetime token rejects stale
-panel cancellation/submission, while the native panel owns replacement approval.
+Save Report captures the exact immutable bytes of a complete selected report.
+A create takes precedence over its check even when the create has no exportable
+report. A lifetime token rejects stale panel cancellation and submission. The
+native panel owns replacement approval.
 The writer stages complete bytes privately in the approved target folder,
 file-synchronizes, and atomically renames over the approved target. Write failure
 preserves a prior target and attempts cleanup. Directory-entry survival across
 power loss is not promised; a crash can leave a private staging file.
 
+Core decides whether preview facts permit the UI to offer creating or retrying
+copies. Every operation still admits the current request against native state.
 `eml_core::vocabulary` owns `Outcome`, severity, explanations, run failures,
 part names, decimal byte formatting and `BatchTotals`. The CLI and GUI render
 these values; `wording.rs` holds only desktop interaction and layout wording.
-`eml_protocol` owns only protocol-1 wire representation; `RunReport` projects
+`eml_protocol` owns only protocol-2 wire representation; `RunReport` projects
 settled core facts through core aggregation. `present.rs` unites check/create rows by lossless native source
 path. A current create item takes precedence; before it arrives, the previous
 create result or a known check failure remains visible. Otherwise the row waits.

@@ -427,25 +427,15 @@ impl DeliveryFailure {
         &self.error
     }
 }
-/// Semantic process exit class, chosen by the core rather than frontend counters.
+/// Semantic run result, independent of transport spelling or process exit status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExitClass {
+pub enum RunResult {
     /// At least one terminal success and no failures.
     Success,
     /// Item, run or output delivery failure, including empty discovery.
     Failure,
     /// Cooperative user interruption takes precedence.
     Interrupted,
-}
-impl ExitClass {
-    /// Stable command-line exit value.
-    pub const fn code(self) -> u8 {
-        match self {
-            Self::Success => 0,
-            Self::Failure => 1,
-            Self::Interrupted => 130,
-        }
-    }
 }
 /// Final counts and actual outcome; no message bytes or per-item list is retained.
 #[derive(Clone, Debug)]
@@ -482,18 +472,18 @@ impl RunOutcome {
     pub fn delivery_failure(&self) -> Option<&DeliveryFailure> {
         self.delivery_failure.as_ref()
     }
-    /// Core semantic exit, including output failure and interruption precedence.
-    pub fn exit_class(&self) -> ExitClass {
+    /// Semantic result at this observation, including any known delivery failure.
+    pub fn result(&self) -> RunResult {
         if self.interrupted {
-            ExitClass::Interrupted
+            RunResult::Interrupted
         } else if self.total == 0
             || self.counts.failed > 0
             || self.run_error.is_some()
             || self.delivery_failure.is_some()
         {
-            ExitClass::Failure
+            RunResult::Failure
         } else {
-            ExitClass::Success
+            RunResult::Success
         }
     }
 }
@@ -553,6 +543,10 @@ mod tests {
     #[test]
     fn publication_evidence_cannot_qualify_created_with_missing_or_failed_requirements() {
         assert!(CreatedCopy::qualify(published()).is_ok());
+        let mut zero_edges = published();
+        zero_edges.namespace_sync.required_edges = 0;
+        zero_edges.namespace_sync.completed_edges = 0;
+        assert!(CreatedCopy::qualify(zero_edges).is_err());
         for missing in 0..6 {
             let mut publication = published();
             match missing {

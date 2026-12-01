@@ -1,4 +1,6 @@
 # One Linux campaign over product code; headless GUI tests are included.
+# Keep ignored build trees and local verification artifacts out of scratch copies.
+gitignore = true
 examine_globs = [
     "crates/eml-message/src/**", "crates/eml-core/src/**",
     "crates/eml-protocol/src/**", "crates/eml-cli/src/**", "crates/eml-gui/src/**",
@@ -33,7 +35,4 @@ exclude_re = [
     # They have no executable Linux counterpart, so all such mutations are
     # equivalent on this campaign host; keep portable ingress code in scope.
     'crates/eml-gui/src/ingress\.rs:.*(?:replace (?:install_native|install_drops)(?: ->| with)| in (?:install_native|install_drops)$)',
-    # Multipart facts are created only from multipart/* media; forcing this
-    # redundant planner guard true cannot admit any additional state.
-    'crates/eml-message/src/plan\.rs:.*replace match guard node\.media\.starts_with\("multipart/"\) with true in visit$',
 ]

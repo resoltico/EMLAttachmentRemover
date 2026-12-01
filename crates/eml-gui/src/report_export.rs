@@ -8,18 +8,18 @@ impl ReportExport {
 }
 impl DesktopController {
     pub(super) fn settled_bytes(&self) -> Option<Arc<[u8]>> {
-        let r = self.runtime.borrow();
-        r.batch
+        let runtime = self.runtime.borrow();
+        let completion = runtime
+            .batch
             .create
             .as_ref()
-            .and_then(|slot| slot.completion.as_ref())
-            .or_else(|| {
-                r.batch
-                    .check
-                    .as_ref()
-                    .and_then(|slot| slot.completion.as_ref())
-            })
-            .map(|completion| completion.jsonl.clone())
+            .or(runtime.batch.check.as_ref())?
+            .completion
+            .as_ref()?;
+        match &completion.capture {
+            worker::ReportCapture::Complete(bytes) => Some(bytes.clone()),
+            worker::ReportCapture::Failed | worker::ReportCapture::Unavailable => None,
+        }
     }
     /// Most recently selected report folder, separate from the copy location.
     pub fn report_directory(&self) -> PathBuf {
@@ -94,21 +94,20 @@ impl DesktopController {
                 &error,
             )),
         }
-        platform::set_busy(r.export.is_some() || r.active.is_some());
+        platform::set_busy(r.has_active_work());
         drop(r);
         self.refresh();
     }
     pub(super) fn poll_export(&self) {
         let mut r = self.runtime.borrow_mut();
-        if !r.export.as_ref().is_some_and(|job| job.task.is_finished()) {
+        let Some(job) = r.export.take_if(|job| job.task.is_finished()) else {
             return;
-        }
-        let job = r.export.take().unwrap();
+        };
         drop(r);
         match job.task.join() {
             Ok(Ok(())) => {
                 *self.saved_report.borrow_mut() = Some(job.path);
-                self.message(wording::REPORT_SAVED);
+                self.set_notice(Notice::ReportSaved);
             }
             Ok(Err(error)) => self.message(&eml_core::vocabulary::interface_io_error(
                 eml_core::vocabulary::InterfaceIo::SaveReport,
@@ -124,16 +123,13 @@ impl DesktopController {
 }
 
 use std::io::Write;
-/// Save the exact received JSONL, including an incomplete stream when a run failed.
-/// The caller owns approval of the target, including replacement.
+/// Save the exact JSONL from a complete capture.
+/// The caller supplies an approved absolute target, including replacement.
 /// The final name exposes only complete, file-synchronized bytes. This does not
 /// promise that the directory entry survives power loss. A crash can leave an
 /// owned private staging file beside the requested destination.
 fn export_report(path: &Path, jsonl: &[u8]) -> io::Result<()> {
-    let directory = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    let directory = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let mut stage = tempfile::Builder::new()
         .prefix(".emlattachmentremover-report-")
         .suffix(".tmp")
@@ -157,4 +153,13 @@ fn discard(stage: tempfile::NamedTempFile, error: io::Error) -> io::Error {
         Ok(()) => error,
         Err(cleanup) => eml_core::report_cleanup_failure(error, path, cleanup),
     }
+}
+
+#[test]
+fn report_writer_refuses_an_absolute_target_without_a_parent() {
+    let root = Path::new(std::path::MAIN_SEPARATOR_STR);
+    assert_eq!(
+        export_report(root, b"complete report").unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
 }

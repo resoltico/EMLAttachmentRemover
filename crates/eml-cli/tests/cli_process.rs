@@ -126,7 +126,7 @@ fn document(dry: bool) -> Vec<u8> {
             .collect::<Vec<_>>(),
         "windows-utf16le",
     );
-    serde_json::to_vec(&serde_json::json!({"protocol":1,"paths":[{"encoding":encoding,"base64":STANDARD.encode(native)}],"output_directory":null,"dry_run":dry})).unwrap()
+    serde_json::to_vec(&serde_json::json!({"protocol":2,"paths":[{"encoding":encoding,"base64":STANDARD.encode(native)}],"output_directory":null,"dry_run":dry})).unwrap()
 }
 fn events(bytes: &[u8]) -> Vec<serde_json::Value> {
     assert_eq!(bytes.last(), Some(&b'\n'));
@@ -209,7 +209,7 @@ fn actual_binary_positional_create_and_rerun_match_independent_bytes_and_exit() 
         let values = events(&output.stdout);
         assert_eq!(values.len(), 3);
         assert_eq!(values[1]["status"], status);
-        assert_eq!(values[2]["exit_code"], 0);
+        assert_eq!(values[2]["result"], "success");
         assert_eq!(
             fs::read(root.path().join("a.no-attachments.eml")).unwrap(),
             GOLDEN
@@ -357,7 +357,18 @@ fn closed_stdout_before_request_eof_stops_before_business_work() {
         String::from_utf8_lossy(&diagnostics)
     );
     assert_eq!(fs::read(root.path().join("a.eml")).unwrap(), INPUT);
-    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    let mut entries: Vec<_> = fs::read_dir(root.path())
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (entry.file_name(), entry.file_type().unwrap())
+        })
+        .collect();
+    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    assert!(
+        matches!(&entries[..], [(name, kind)] if name == "a.eml" && kind.is_file()),
+        "Expected only the original file after stdout closed before Start. Found {entries:?}"
+    );
     root.close().unwrap();
 }
 #[cfg(unix)]
@@ -366,29 +377,11 @@ fn signal(child: &Child, signal: rustix::process::Signal) {
     rustix::process::kill_process(pid, signal).unwrap();
 }
 #[cfg(unix)]
-fn fifo_writer(path: &Path, child: &mut Child) -> fs::File {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        match rustix::fs::open(
-            path,
-            rustix::fs::OFlags::WRONLY | rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::CLOEXEC,
-            rustix::fs::Mode::empty(),
-        ) {
-            Ok(fd) => return fs::File::from(fd),
-            Err(rustix::io::Errno::NXIO) => {}
-            Err(error) => panic!("Owned FIFO writer failed: {error}"),
-        }
-        assert!(
-            child.try_wait().unwrap().is_none(),
-            "CLI exited before its owned request reader opened"
-        );
-        assert!(Instant::now() < deadline, "Owned FIFO reader did not open");
-        thread::sleep(Duration::from_millis(10));
-    }
-}
-#[cfg(unix)]
 #[test]
 fn first_stop_interrupts_unfinished_request_fifo_after_real_reader_handshake() {
+    use rustix::fs::{Mode, OFlags, open};
+    use rustix::io::ioctl_fionread;
+
     for delivered in [
         rustix::process::Signal::INT,
         rustix::process::Signal::TERM,
@@ -404,6 +397,12 @@ fn first_stop_interrupts_unfinished_request_fifo_after_real_reader_handshake() {
                 .unwrap()
                 .success()
         );
+        let flags = OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let probe = open(&fifo, OFlags::RDONLY | flags, Mode::empty()).unwrap();
+        let mut input = fs::File::from(open(&fifo, OFlags::WRONLY | flags, Mode::empty()).unwrap());
+        let request = document(false);
+        input.write_all(&request).unwrap();
+        assert_eq!(ioctl_fionread(&probe).unwrap(), request.len() as u64);
         let mut child = OwnedChild(
             Command::new(BIN)
                 .current_dir(root.path())
@@ -420,10 +419,22 @@ fn first_stop_interrupts_unfinished_request_fifo_after_real_reader_handshake() {
             child.0.stderr.take().unwrap(),
             Arc::new(AtomicUsize::new(0)),
         );
-        // NONBLOCK write-open succeeds only after the actual CLI reader has
-        // reached its FIFO open, which follows successful handler installation.
-        let mut input = fifo_writer(&fifo, &mut child.0);
-        input.write_all(&document(false)).unwrap();
+        // The probe never reads. Only the child can drain the queued request,
+        // which proves it started reading after installing its signal handler.
+        // Keeping the writer open withholds EOF throughout the signal check.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ioctl_fionread(&probe).unwrap() != 0 {
+            assert!(
+                child.0.try_wait().unwrap().is_none(),
+                "CLI exited before reading"
+            );
+            assert!(
+                Instant::now() < deadline,
+                "CLI did not read the queued request"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        drop(probe);
         assert!(child.0.try_wait().unwrap().is_none());
         assert_eq!(observed.load(Ordering::Relaxed), 0);
         signal(&child.0, delivered);
@@ -446,7 +457,7 @@ fn positional_usage_requires_paths_but_empty_request_is_core_no_inputs() {
         assert!(output.stdout.is_empty());
         assert!(!output.stderr.is_empty());
     }
-    let empty = br#"{"protocol":1,"paths":[],"output_directory":null,"dry_run":false}"#;
+    let empty = br#"{"protocol":2,"paths":[],"output_directory":null,"dry_run":false}"#;
     let output = invoke(
         root.path(),
         &["--request", "-", "--format", "json"],
@@ -839,7 +850,7 @@ fn absolute_requests_emit_paths_compatible_with_native_worker_navigation() {
     let root = root();
     let source = root.path().join("one.eml");
     fs::write(&source, INPUT).unwrap();
-    let request = serde_json::json!({"protocol":1,"paths":[eml_protocol::NativePathValue::new(&source)],"output_directory":null,"dry_run":true});
+    let request = serde_json::json!({"protocol":2,"paths":[eml_protocol::NativePathValue::new(&source)],"output_directory":null,"dry_run":true});
     let encoded = serde_json::to_vec(&request).unwrap();
     let result = invoke(
         root.path(),
@@ -1070,15 +1081,15 @@ fn y7_request_document_names_the_reason_once() {
     let root = root();
     for (wire, reason) in [
         (
-            r#"{"protocol":1,"paths":[],"output_directory":null,"dry_run":true,"colour":"red"}"#,
+            r#"{"protocol":2,"paths":[],"output_directory":null,"dry_run":true,"colour":"red"}"#,
             "unknown field `colour`",
         ),
         (
-            r#"{"protocol":1,"protocol":1,"paths":[],"output_directory":null,"dry_run":true}"#,
+            r#"{"protocol":2,"protocol":2,"paths":[],"output_directory":null,"dry_run":true}"#,
             "duplicate field `protocol`",
         ),
         (
-            r#"{"protocol":1,"paths":[],"output_directory":null,"dry_run":true} trailing"#,
+            r#"{"protocol":2,"paths":[],"output_directory":null,"dry_run":true} trailing"#,
             "trailing characters",
         ),
     ] {
@@ -1132,4 +1143,55 @@ fn z6_failure_labels_and_file_destination_are_truthful() {
         "The save folder is a file, not a folder: {}. Choose a folder.",
         target.display()
     )));
+}
+
+#[test]
+fn protocol_two_mixed_results_keep_successful_copies_and_failure_status() {
+    let root = root();
+    fs::write(root.path().join("a-good.eml"), INPUT).unwrap();
+    fs::write(root.path().join("b-invalid.eml"), b"Not an email").unwrap();
+    let output = invoke(
+        root.path(),
+        &["--format", "json", "--", "a-good.eml", "b-invalid.eml"],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty());
+    assert_eq!(
+        fs::read(root.path().join("a-good.no-attachments.eml")).unwrap(),
+        include_bytes!("../../../tests/contract/mime/golden/01-gmail-attachment.eml")
+    );
+    let records: Vec<serde_json::Value> = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(records.len(), 4);
+    assert_eq!(records[0]["protocol"], 2);
+    assert_eq!(records[1]["publication"]["state"], "published");
+    assert_eq!(records[2]["status"], "failed");
+    assert_eq!(
+        records[3],
+        serde_json::json!({
+            "type": "summary",
+            "counts": {"created": 1, "up_to_date": 0, "planned": 0, "failed": 1, "not_processed": 0},
+            "interrupted": false,
+            "collection_complete": true,
+            "run_error": null,
+            "result": "failure"
+        })
+    );
+}
+
+#[test]
+fn protocol_one_request_exits_before_opening_a_stream() {
+    let root = root();
+    let output = invoke(
+        root.path(),
+        &["--format", "json", "--request", "-"],
+        Some(br#"{"protocol":1,"paths":[],"output_directory":null,"dry_run":true}"#),
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Request must use protocol 2"));
 }

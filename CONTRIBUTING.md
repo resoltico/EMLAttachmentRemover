@@ -127,6 +127,13 @@ Merge CI restores caches on every producer and saves them only on main. Release
 builds read those trusted cache namespaces rather than keys with no producers.
 Linux test and release builds use the same Ubuntu 26.04 baseline, so they can
 reuse build outputs. Cache keys include the developer-tool pins.
+Weekly mutation shards share locked crate archives seeded by the inventory job.
+Each shard builds in its own cargo-mutants scratch tree.
+
+Store retained mutation logs and measurements outside Cargo's build directories.
+If local builds are idle, removing their generated `incremental/` directories
+reclaims space while keeping compiled binaries and verification evidence.
+
 `cargo xtask lint` owns source/configuration checks for both hosted lint and local
 CI; `cargo xtask ci --rust-only` owns the native Clippy/test portion. Native
 Clippy selects `desktop` on macOS and headless elsewhere.
@@ -261,11 +268,21 @@ cargo mutants --in-diff /absolute/path/product.diff --list
 cargo mutants --in-diff /absolute/path/product.diff
 ```
 
-Weekly mutation uses 16 round-robin shards with one worker each. Running multiple
-product test suites on one runner can cause a mutant that tests catch in isolation
-to time out. A baseline failure, missed mutant or timeout fails the shard;
-unviable mutants do not. Every shard uploads `mutants.out` for review. Campaign
-cost and surviving mutants must be assessed from the actual scheduled results.
+Weekly uses 32 round-robin shards and one worker per runner. The November 30
+campaign's 13 completed shards each assessed 178–179 mutants in 90–165 minutes.
+Three runners lost communication. Halving the work per shard reduces the work
+lost with one runner. The two-and-a-half-hour shard limit leaves headroom for
+setup, the passing baseline and slower mutants. Revisit sizing from the next
+complete scheduled run.
+
+The discovery job records the full ordered mutation selection from the same tool
+and product scope. The evidence job checks each shard's revision and attempt,
+passing baseline, terminal outcomes and exact selection. It also checks that
+the recorded cargo-mutants exit agrees with the outcomes. A survivor or timeout
+fails the campaign even when coverage is complete. Unviable mutants are counted.
+Missing or unusable evidence fails coverage separately. GitHub's check
+annotations can confirm runner communication loss when an artifact is absent.
+Every available shard uploads `mutants.out` for investigation.
 Keep oracles independent and add tests for concrete behavior rather than campaign
 or evidence frameworks.
 

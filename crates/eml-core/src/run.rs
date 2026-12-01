@@ -34,12 +34,15 @@ impl RunContext {
     }
 }
 
-fn failure<'a>(error: OperationFailure) -> Box<ItemFailure<'a>> {
-    let address = match error.code() {
+fn unpublished_address(code: ErrorCode) -> AddressState {
+    match code {
         ErrorCode::AddressChanged => AddressState::Changed,
         ErrorCode::AddressUnverified => AddressState::Unknown,
         _ => AddressState::NotChecked,
-    };
+    }
+}
+fn failure<'a>(error: OperationFailure) -> Box<ItemFailure<'a>> {
+    let address = unpublished_address(error.code());
     Box::new(ItemFailure {
         error,
         section: None,

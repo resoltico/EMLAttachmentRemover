@@ -1,5 +1,7 @@
 //! Real filesystem guarantees through the public core and held-object boundaries.
-use eml_core::fs::{BoundDirectory, BoundFileError, CleanupState, PublicationState};
+use eml_core::fs::{
+    BoundDirectory, BoundFileError, CleanupState, PublicationState, StageOperation,
+};
 use eml_core::{Event, EventSink, OutputLocation, RunControl, RunMode, RunRequest, run};
 use std::{fs, io, path::Path};
 const MESSAGE: &[u8] = b"Content-Type: text/plain\r\n\r\nbody\r\n";
@@ -90,30 +92,82 @@ fn only_complete_staged_bytes_reach_a_new_final_name_and_existing_files_win() {
 }
 
 #[test]
+fn staging_and_readback_keep_a_bounded_checkpoint_schedule() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = BoundDirectory::open(root.path()).unwrap();
+    let data: Vec<_> = (0..131_073).map(|offset| (offset % 251) as u8).collect();
+    let final_path = root.path().join("copy.eml");
+    let mut checkpoints = 0;
+    let candidate = directory
+        .stage_bytes(&data, || {
+            checkpoints += 1;
+            if checkpoints > 8 {
+                return Err(io::Error::other("Unexpected per-block staging work"));
+            }
+            Ok(())
+        })
+        .expect(
+            "Admission, three write blocks, three readback blocks and sync fit eight checkpoints",
+        );
+    assert_eq!(checkpoints, 8);
+    assert!(candidate.file_sync().succeeded());
+    assert!(!final_path.exists());
+    let attempt = candidate.publish("copy.eml".as_ref());
+    assert_eq!(attempt.state, PublicationState::Published);
+    assert!(attempt.error.is_none());
+    assert_eq!(fs::read(&final_path).unwrap(), data);
+    assert_eq!(attempt.candidate.cleanup().state, CleanupState::Complete);
+    assert_eq!(fs::read(&final_path).unwrap(), data);
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+}
+
+#[test]
 fn handled_staging_failure_cleans_its_file_and_never_sweeps_prior_residue() {
     let root = tempfile::tempdir().unwrap();
     let directory = BoundDirectory::open(root.path()).unwrap();
     let prior = root.path().join(".emlattachmentremover-prior.tmp");
     fs::write(&prior, b"prior run residue").unwrap();
-    let mut calls = 0;
-    let failed = directory
-        .stage_bytes(&vec![b'x'; 128 * 1024], || {
-            calls += 1;
-            if calls == 3 {
-                Err(io::Error::new(
-                    io::ErrorKind::Interrupted,
-                    "stop during staging",
-                ))
-            } else {
+    let data = vec![b'x'; 131_073];
+    for (stop_at, operation, cleanup) in [
+        (1, StageOperation::Create, CleanupState::NotNeeded),
+        (3, StageOperation::Write, CleanupState::Complete),
+        (6, StageOperation::Write, CleanupState::Complete),
+        (8, StageOperation::Sync, CleanupState::Complete),
+    ] {
+        let mut calls = 0;
+        let failed = directory
+            .stage_bytes(&data, || {
+                calls += 1;
+                if calls == stop_at {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
                 Ok(())
-            }
-        })
-        .err()
-        .expect("Injected checkpoint must reject the stage");
-    assert_eq!(failed.cleanup.state, CleanupState::Complete);
-    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
-    assert_eq!(fs::read(prior).unwrap(), b"prior run residue");
-    assert!(!root.path().join("copy.eml").exists());
+            })
+            .err()
+            .expect("Injected checkpoint must reject the stage");
+        assert_eq!(calls, stop_at);
+        assert_eq!(failed.operation, operation);
+        assert_eq!(failed.error.kind(), io::ErrorKind::Interrupted);
+        assert!(failed.file_sync.is_none());
+        assert_eq!(failed.cleanup.state, cleanup);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+        assert_eq!(fs::read(&prior).unwrap(), b"prior run residue");
+        assert!(!root.path().join("copy.eml").exists());
+    }
+}
+
+#[test]
+fn creation_collision_retains_native_error_and_cleanup_description() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("mirror")).unwrap();
+    let directory = BoundDirectory::open(root.path()).unwrap();
+    let error = directory.create_child("mirror".as_ref()).err().unwrap();
+    assert_eq!(error.error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(error.cleanup.state, CleanupState::NotNeeded);
+    let description = error.to_string();
+    assert!(description.contains(&error.error.to_string()));
+    assert!(description.ends_with("cleanup NotNeeded"));
+    assert!(root.path().join("mirror").is_dir());
 }
 
 #[test]
@@ -134,6 +188,26 @@ fn cleanup_refuses_a_replaced_staging_name_and_preserves_both_files() {
     assert_eq!(fs::read(staging).unwrap(), b"unrelated winner");
     assert_eq!(fs::read(displaced).unwrap(), b"owned staging");
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn held_directory_child_operations_refuse_path_expressions() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("nested")).unwrap();
+    fs::write(root.path().join("nested/mail.eml"), MESSAGE).unwrap();
+    let directory = BoundDirectory::open(root.path()).unwrap();
+    assert!(directory.observe_child("nested".as_ref()).is_ok());
+    for expression in ["", ".", "..", "nested/mail.eml", "mail\0.eml"] {
+        assert_eq!(
+            directory
+                .observe_child(expression.as_ref())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput,
+            "{expression:?}"
+        );
+    }
 }
 
 #[test]
@@ -167,6 +241,9 @@ fn a_retargeted_source_link_is_refused_while_the_held_file_is_unchanged() {
     fs::write(root.path().join("replacement.eml"), MESSAGE).unwrap();
     std::os::unix::fs::symlink("original.eml", &link).unwrap();
     let directory = BoundDirectory::open(root.path()).unwrap();
+    let observed = directory.observe_child("source.eml".as_ref()).unwrap();
+    assert_eq!(observed.kind, eml_core::fs::EntryKind::Symlink);
+    assert!(observed.file.is_none());
     let source = directory.open_file("source.eml".as_ref(), true).unwrap();
     source.check_binding().unwrap();
 

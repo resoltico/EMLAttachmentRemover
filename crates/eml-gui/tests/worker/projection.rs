@@ -10,6 +10,46 @@ use eml_core::{
     vocabulary::{ExistingFacts, Outcome, OutcomeFacts, Publication, ResultKind},
 };
 use slint::{ComponentHandle, Model};
+
+#[test]
+fn dropping_a_worker_requests_stop_in_both_operation_modes() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("sample.eml");
+    for (mode, thread_name) in [
+        (eml_core::RunMode::DryRun, "eml-check"),
+        (eml_core::RunMode::Create, "eml-create"),
+    ] {
+        let request = RunRequest::from_absolute(
+            vec![path.clone()],
+            eml_core::OutputLocation::BesideSource,
+            mode,
+        )
+        .unwrap();
+        let deadline = std::time::Duration::from_secs(2);
+        let (release, proceed) = mpsc::channel();
+        let proceed = std::sync::Mutex::new(proceed);
+        let (send, receive) = mpsc::channel();
+        let runner = Arc::new(
+            move |_: &RunRequest, control: &RunControl, _: &mut RunSink| {
+                proceed.lock().unwrap().recv_timeout(deadline).unwrap();
+                send.send((
+                    control.is_stopped(),
+                    thread::current().name().unwrap().to_owned(),
+                ))
+                .unwrap();
+                Err(InvalidRequest::DryRunModeRequired)
+            },
+        );
+        let worker = WorkerRun::start(runner, request).unwrap();
+        drop(worker);
+        release.send(()).unwrap();
+        assert_eq!(
+            receive.recv_timeout(deadline).unwrap(),
+            (true, thread_name.to_owned())
+        );
+    }
+}
+
 fn observation(outcome: Outcome, root: &std::path::Path, name: &str) -> SettledItem {
     let synced = SyncReceipt {
         method: SyncMethod::Fsync,
@@ -169,7 +209,7 @@ fn view(items: Vec<SettledItem>, kind: Kind) -> Rc<crate::DesktopController> {
         state: WorkerState::Completed,
         failure: None,
         report: report.clone(),
-        jsonl: Arc::from([]),
+        capture: ReportCapture::Unavailable,
     };
     let slot = Some(Slot {
         generation: 1,
@@ -195,50 +235,68 @@ fn view(items: Vec<SettledItem>, kind: Kind) -> Rc<crate::DesktopController> {
 fn u1_s5_every_core_outcome_and_error_label_reaches_the_view() {
     i_slint_backend_testing::init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
-    let mut outcomes = vec![
-        Outcome::Ready,
-        Outcome::NothingToRemove,
+    let mut create = vec![
         Outcome::CopySaved,
         Outcome::CopiedAsIs,
         Outcome::AlreadyExists,
-        Outcome::WillVerify,
-        Outcome::NeedsChecking,
-        Outcome::Unknown,
         Outcome::NotProcessed,
     ];
-    outcomes.extend(ErrorCode::ALL.iter().copied().map(|c| {
-        if c == ErrorCode::Interrupted {
+    create.extend(ErrorCode::ALL.iter().copied().map(|code| {
+        if code == ErrorCode::Interrupted {
             Outcome::NotProcessed
         } else {
-            Outcome::Failed(c)
+            Outcome::Failed(code)
         }
     }));
-    for outcome in outcomes {
-        let item = observation(outcome, root.path(), "mail.eml");
-        assert_eq!(item.outcome(), outcome);
-        let c = view(
-            vec![item],
-            if matches!(
-                outcome,
-                Outcome::Ready | Outcome::NothingToRemove | Outcome::WillVerify
-            ) {
-                Kind::Check
-            } else {
-                Kind::Create
-            },
-        );
-        let row = c.window().get_rows().row_data(0).unwrap();
-        assert_eq!(row.status, outcome.label());
-        c.window().invoke_select_email(row.key);
-        assert!(
-            c.window()
-                .get_detail()
-                .sentence
-                .starts_with(outcome.explanation())
-        );
-        assert!(c.clipboard_text().unwrap().contains(outcome.label()));
-        if matches!(outcome, Outcome::NeedsChecking | Outcome::Unknown) {
-            assert_eq!(c.window().get_view().title, "Results need attention");
+    for (kind, outcomes) in [
+        (
+            Kind::Check,
+            vec![
+                Outcome::Ready,
+                Outcome::NothingToRemove,
+                Outcome::WillVerify,
+            ],
+        ),
+        (Kind::Create, create),
+        (Kind::Create, vec![Outcome::NeedsChecking]),
+        (Kind::Create, vec![Outcome::Unknown]),
+    ] {
+        let items = outcomes
+            .iter()
+            .enumerate()
+            .map(|(index, &outcome)| {
+                let mut item = observation(outcome, root.path(), &format!("mail-{index}.eml"));
+                item.index = index;
+                assert_eq!(item.outcome(), outcome);
+                item
+            })
+            .collect();
+        let c = view(items, kind);
+        assert_eq!(c.window().get_rows().row_count(), outcomes.len());
+        for (index, outcome) in outcomes.into_iter().enumerate() {
+            let row = c.window().get_rows().row_data(index).unwrap();
+            assert_eq!(row.status, outcome.label());
+            let tone = match outcome {
+                Outcome::Ready | Outcome::WillVerify => crate::Tone::Accent,
+                Outcome::NothingToRemove | Outcome::NotProcessed => crate::Tone::Muted,
+                Outcome::CopySaved | Outcome::CopiedAsIs | Outcome::AlreadyExists => {
+                    crate::Tone::Ok
+                }
+                Outcome::NeedsChecking | Outcome::Unknown => crate::Tone::Warn,
+                Outcome::Failed(_) => crate::Tone::Bad,
+            };
+            assert_eq!(row.tone, tone);
+            c.window().invoke_select_email(row.key);
+            assert!(
+                c.window()
+                    .get_detail()
+                    .sentence
+                    .starts_with(outcome.explanation())
+            );
+            assert!(c.clipboard_text().unwrap().contains(outcome.label()));
+            if matches!(outcome, Outcome::NeedsChecking | Outcome::Unknown) {
+                assert_eq!(c.window().get_view().title, "Results need attention");
+            }
         }
     }
 }
@@ -265,8 +323,12 @@ fn u11_rows_follow_core_indices_not_filename_or_arrival_order() {
         .map(|r| r.name.to_string())
         .collect();
     assert_eq!(actual, names);
+    assert_eq!(c.window().get_view().state, crate::BatchState::Ready);
+    assert_eq!(c.window().get_view().selected_index, -1);
+    assert!(c.window().get_rows().iter().all(|row| !row.selected));
     let selected = c.window().get_rows().row_data(1).unwrap().key;
     c.window().invoke_select_email(selected.clone());
+    assert_eq!(c.window().get_view().selected_index, 1);
     let mut r = c.runtime.borrow_mut();
     let report = r.batch.check.as_ref().unwrap().report.as_ref().unwrap();
     report.0.borrow_mut().items.swap(0, 1);
@@ -365,13 +427,18 @@ fn unobserved_replacement_does_not_reuse_the_preview_notice() {
     let root = tempfile::tempdir().unwrap();
     let mut item = observation(Outcome::Ready, root.path(), "mail.eml");
     item.facts.related_resources = true;
-    let row = Row {
+    let mut row = Row {
         key: item.source.clone(),
         item,
         kind: Kind::Check,
-        status: RowStatus::Settled(Outcome::Unknown),
+        status: RowStatus::Settled(Outcome::Ready),
         copy: None,
     };
+    assert!(
+        row.details()
+            .contains(eml_core::vocabulary::PREPARED_RELATED_RESOURCE_NOTICE)
+    );
+    row.status = RowStatus::Settled(Outcome::Unknown);
     let text = row.details();
     assert!(text.contains(Outcome::Unknown.explanation()));
     assert!(!text.contains(eml_core::vocabulary::PREPARED_RELATED_RESOURCE_NOTICE));
@@ -380,7 +447,7 @@ fn unobserved_replacement_does_not_reuse_the_preview_notice() {
 fn row_size_and_missing_wording_stay_independent_of_protocol() {
     let root = tempfile::tempdir().unwrap();
     let item = observation(Outcome::Ready, root.path(), "mail.eml");
-    let row = Row {
+    let mut row = Row {
         key: item.source.clone(),
         item,
         kind: Kind::Check,
@@ -389,42 +456,178 @@ fn row_size_and_missing_wording_stay_independent_of_protocol() {
     };
     assert_eq!(row.label(), "No longer found");
     assert_eq!(row.size_text(), "1.0 kB → 500 B");
+    row.item.removed.clear();
+    assert_eq!(row.size_text(), "1.0 kB");
+    row.item.source_bytes = None;
+    assert_eq!(row.size_text(), "—");
 }
 
 #[test]
-fn x2_real_delivery_failure_uses_core_explanation_and_details() {
+fn report_capture_limit_keeps_later_observations_and_disables_export_for_the_create() {
     i_slint_backend_testing::init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
-    let input = root.path().join("mail.eml");
-    std::fs::write(
-        &input,
-        include_bytes!("../../../../tests/contract/mime/inputs/01-gmail-attachment.eml"),
-    )
-    .unwrap();
+    let inputs = ["first.eml", "second.eml"].map(|name| root.path().join(name));
+    for input in &inputs {
+        std::fs::write(
+            input,
+            include_bytes!("../../../../tests/contract/mime/inputs/01-gmail-attachment.eml"),
+        )
+        .unwrap();
+    }
     let c = crate::DesktopController::new(
-        |r, control, sink| {
-            if r.mode == eml_core::RunMode::Create {
-                sink.json = JsonSink::new(BoundedEventBuffer::new(256));
+        |request, control, sink| {
+            if request.mode == eml_core::RunMode::Create {
+                sink.json = Ok(JsonSink::new(BoundedEventBuffer::new(256)));
             }
-            eml_core::run(r, control, sink)
+            eml_core::run(request, control, sink)
         },
         root.path().to_owned(),
         crate::preferences::Preferences::load(root.path().join("settings")),
     )
     .unwrap();
     c.window().show().unwrap();
-    c.stage(vec![input]).unwrap();
-    for create in [false, true] {
-        if create {
-            c.start_selection();
-        }
+    c.stage(inputs.into()).unwrap();
+    let settle = || {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         while c.is_busy() {
             c.tick();
             assert!(std::time::Instant::now() < deadline);
             thread::yield_now();
         }
+    };
+    settle();
+    assert!(
+        c.can_save_report(),
+        "The previous check has a complete report"
+    );
+    c.start_selection();
+    settle();
+    let runtime = c.runtime.borrow();
+    let completion = runtime
+        .batch
+        .create
+        .as_ref()
+        .unwrap()
+        .completion
+        .as_ref()
+        .unwrap();
+    assert_eq!(completion.state, WorkerState::Completed);
+    assert!(completion.failure.is_none());
+    assert!(matches!(completion.capture, ReportCapture::Failed));
+    completion.report.with_report(|r| {
+        assert_eq!(r.items().len(), 2);
+        for item in r.items() {
+            assert_eq!(item.outcome(), Outcome::CopySaved);
+            assert!(item.reveal_path().is_some());
+        }
+        assert_eq!(r.summary().unwrap().counts().created(), 2);
+        assert!(r.summary().unwrap().delivery_failure().is_none());
+        assert_eq!(r.settled_totals().unwrap().emails, 2);
+    });
+    drop(runtime);
+    assert!(
+        !c.can_save_report(),
+        "A failed create capture cannot fall back to a check"
+    );
+    assert!(c.capture_export().is_none());
+    assert_eq!(
+        c.window().get_view().footer_notice,
+        eml_core::vocabulary::REPORT_CAPTURE_FAILED
+    );
+}
+
+#[test]
+fn closed_primary_receiver_fails_delivery_before_adding_report_bytes() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("mail.eml");
+    std::fs::write(&source, b"Subject: Receipt\r\n\r\nBody\r\n").unwrap();
+    let request = RunRequest::from_absolute(
+        vec![source],
+        eml_core::OutputLocation::BesideSource,
+        eml_core::RunMode::Create,
+    )
+    .unwrap();
+    let (sender, receiver) = mpsc::channel();
+    drop(receiver);
+    let mut sink = RunSink {
+        sender,
+        json: Ok(JsonSink::new(BoundedEventBuffer::new(4096))),
+        start_delivered: false,
+        summary_delivered: false,
+    };
+    let outcome = eml_core::run(&request, &RunControl::default(), &mut sink).unwrap();
+    let failure = outcome.delivery_failure().unwrap();
+    assert_eq!(failure.phase(), eml_core::DeliveryPhase::Start);
+    assert_eq!(failure.error().kind(), io::ErrorKind::BrokenPipe);
+    assert!(sink.json.unwrap().into_inner().into_bytes().is_empty());
+    assert!(!root.path().join("mail.no-attachments.eml").exists());
+}
+
+#[derive(Clone, Copy)]
+enum IncompleteDelivery {
+    OmitStart,
+    OmitSummary,
+    DisconnectAtSummary,
+}
+
+struct IncompleteSink<'a> {
+    sink: &'a mut RunSink,
+    mode: IncompleteDelivery,
+}
+impl EventSink for IncompleteSink<'_> {
+    fn emit(&mut self, event: Event<'_>) -> io::Result<()> {
+        match (self.mode, &event) {
+            (IncompleteDelivery::OmitStart, Event::Start(_))
+            | (IncompleteDelivery::OmitSummary, Event::Summary(_)) => return Ok(()),
+            (IncompleteDelivery::DisconnectAtSummary, Event::Summary(_)) => {
+                let (sender, receiver) = mpsc::channel();
+                drop(receiver);
+                // Keep the worker's original receiver for previously delivered
+                // facts. Use a disconnected primary sender for this delivery.
+                self.sink.sender = sender;
+            }
+            _ => {}
+        }
+        self.sink.emit(event)
     }
+}
+
+fn assert_incomplete_create(mode: IncompleteDelivery) {
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("mail.eml");
+    std::fs::write(
+        &source,
+        include_bytes!("../../../../tests/contract/mime/inputs/01-gmail-attachment.eml"),
+    )
+    .unwrap();
+    let c = crate::DesktopController::new(
+        move |request, control, sink| {
+            if request.mode == eml_core::RunMode::DryRun {
+                eml_core::run(request, control, sink)
+            } else {
+                eml_core::run(request, control, &mut IncompleteSink { sink, mode })
+            }
+        },
+        root.path().to_owned(),
+        crate::preferences::Preferences::load(root.path().join("settings")),
+    )
+    .unwrap();
+    c.window().show().unwrap();
+    c.stage(vec![source]).unwrap();
+    let settle = || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while c.is_busy() {
+            c.tick();
+            assert!(std::time::Instant::now() < deadline);
+            thread::yield_now();
+        }
+    };
+    settle();
+    assert!(c.can_save_report(), "The check has a complete report");
+    c.start_selection();
+    settle();
+
     let runtime = c.runtime.borrow();
     let completion = runtime
         .batch
@@ -435,65 +638,248 @@ fn x2_real_delivery_failure_uses_core_explanation_and_details() {
         .as_ref()
         .unwrap();
     assert_eq!(completion.state, WorkerState::Incomplete);
+    assert!(matches!(completion.capture, ReportCapture::Unavailable));
+    let disconnected = matches!(mode, IncompleteDelivery::DisconnectAtSummary);
     assert_eq!(
-        completion.failure.as_ref().unwrap().code(),
-        ErrorCode::OutputFailed
+        completion.failure.as_ref().map(OperationFailure::code),
+        disconnected.then_some(ErrorCode::OutputFailed)
     );
-    completion.report.with_report(|r| {
-        assert_eq!(r.items()[0].outcome(), Outcome::CopySaved);
-        assert!(r.items()[0].reveal_path().is_some());
+    if let Some(failure) = &completion.failure {
+        assert_eq!(
+            failure.native_error().unwrap().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+    }
+    completion.report.with_report(|report| {
+        let only_start_missing = matches!(mode, IncompleteDelivery::OmitStart);
+        assert_eq!(report.start().is_some(), !only_start_missing);
+        assert_eq!(report.summary().is_some(), only_start_missing);
+        if let Some(summary) = report.summary() {
+            assert_eq!(summary.counts().created(), 1);
+            assert!(summary.delivery_failure().is_none());
+        }
+        let [item] = report.items() else {
+            panic!("Keep the delivered item");
+        };
+        assert_eq!(item.outcome(), Outcome::CopySaved);
+        assert_eq!(
+            item.reveal_path(),
+            Some(root.path().join("mail.no-attachments.eml").as_path())
+        );
     });
-    assert!(completion.jsonl.starts_with(b"{\"type\":\"start\""));
-    assert_eq!(completion.jsonl.iter().filter(|b| **b == b'\n').count(), 1);
-    assert_eq!(
-        std::fs::read(root.path().join("mail.no-attachments.eml")).unwrap(),
-        include_bytes!("../../../../tests/contract/mime/golden/01-gmail-attachment.eml")
-    );
-    assert_eq!(
-        c.window().get_view().banner,
-        eml_core::vocabulary::RunFailure(ErrorCode::OutputFailed).explanation()
-    );
-    assert!(c.window().get_view().diagnostics.contains(
-        "Code: OUTPUT_FAILED\nPhase: delivery\nDetail: Result delivery did not complete."
-    ));
-    assert!(
-        i_slint_backend_testing::ElementHandle::find_by_accessible_label(&c.window(), "Details…")
-            .next()
-            .is_some()
-    );
+    drop(runtime);
+    assert!(!c.can_save_report());
+    assert!(c.capture_export().is_none());
 }
 
 #[test]
-fn x2_caught_and_join_panics_have_no_core_failure() {
+fn runner_returning_without_a_typed_start_cannot_export() {
+    assert_incomplete_create(IncompleteDelivery::OmitStart);
+}
+
+#[test]
+fn runner_returning_without_a_typed_summary_cannot_export() {
+    assert_incomplete_create(IncompleteDelivery::OmitSummary);
+}
+
+#[test]
+fn failed_primary_summary_delivery_preserves_item_and_disables_export() {
+    assert_incomplete_create(IncompleteDelivery::DisconnectAtSummary);
+}
+
+#[test]
+fn row_attachment_evidence_controls_chips_size_and_accessible_count() {
+    i_slint_backend_testing::init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
-    let request = RunRequest::from_absolute(
-        vec![root.path().join("mail.eml")],
-        eml_core::OutputLocation::BesideSource,
-        eml_core::RunMode::DryRun,
-    )
-    .unwrap();
-    for join_panic in [false, true] {
-        let mut worker = if join_panic {
-            let (_, receiver) = mpsc::channel();
-            WorkerRun {
-                control: RunControl::default(),
-                stopped: false,
-                receiver,
-                task: Some(thread::spawn(|| panic!("outside runner boundary"))),
-                report: ReportHandle::default(),
-            }
-        } else {
-            WorkerRun::start(Arc::new(|_, _, _| panic!("runner panic")), request.clone()).unwrap()
-        };
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        let completion = loop {
-            if let Some(c) = worker.poll() {
-                break c;
-            }
-            assert!(std::time::Instant::now() < deadline);
-            thread::yield_now();
-        };
-        assert_eq!(completion.state, WorkerState::Panicked);
-        assert!(completion.failure.is_none());
+    let part = observation(Outcome::Ready, root.path(), "sample.eml")
+        .removed
+        .pop()
+        .unwrap();
+    let mut items = Vec::new();
+    for (index, (outcome, count, source_known, copy_known)) in [
+        (Outcome::NothingToRemove, 0, true, true),
+        (Outcome::Ready, 2, true, true),
+        (Outcome::Ready, 3, true, true),
+        (Outcome::Failed(ErrorCode::ReadFailed), 3, true, true),
+        (Outcome::Ready, 1, false, true),
+        (Outcome::Ready, 1, true, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut item = observation(outcome, root.path(), &format!("mail-{index}.eml"));
+        item.index = index;
+        item.removed = vec![part.clone(); count];
+        item.source_bytes = source_known.then_some(1000);
+        item.copy_bytes = copy_known.then_some(500);
+        items.push(item);
+    }
+    let c = view(items, Kind::Check);
+    for (index, (chips, first, second, more, reduction, count)) in [
+        (false, "None", "", "", false, "0 attachments"),
+        (true, "report.pdf", "report.pdf", "", true, "2 attachments"),
+        (
+            true,
+            "report.pdf",
+            "report.pdf",
+            "+1",
+            true,
+            "3 attachments",
+        ),
+        (false, "—", "", "", true, "attachments unknown"),
+        (true, "report.pdf", "", "", false, "1 attachment"),
+        (true, "report.pdf", "", "", false, "1 attachment"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let row = c.window().get_rows().row_data(index).unwrap();
+        assert_eq!(row.has_chips, chips);
+        assert_eq!(row.chip1, first);
+        assert_eq!(row.chip2, second);
+        assert_eq!(row.more, more);
+        assert_eq!(row.size_reduction_known, reduction);
+        assert_eq!(row.description.split("; ").nth(1), Some(count));
+    }
+    let row = c.window().get_rows().row_data(1).unwrap();
+    c.window().invoke_select_email(row.key);
+    let parts = c.window().get_detail().parts;
+    assert_eq!(parts.row_count(), 2);
+    let part = parts.row_data(0).unwrap();
+    assert_eq!(part.name, "report.pdf");
+    assert_eq!(part.kind, "");
+    assert_eq!(part.size, "500 B");
+}
+
+#[test]
+fn refresh_updates_a_matching_row_without_structural_notifications() {
+    use i_slint_core::model::{ModelChangeListener, ModelChangeListenerContainer};
+    use std::{cell::RefCell, pin::Pin};
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Change {
+        Updated(usize),
+        Added,
+        Removed,
+        Reset,
+    }
+    #[derive(Default)]
+    struct Observed(RefCell<Vec<Change>>);
+    impl ModelChangeListener for Observed {
+        fn row_changed(self: Pin<&Self>, row: usize) {
+            self.0.borrow_mut().push(Change::Updated(row));
+        }
+        fn row_added(self: Pin<&Self>, _: usize, _: usize) {
+            self.0.borrow_mut().push(Change::Added);
+        }
+        fn row_removed(self: Pin<&Self>, _: usize, _: usize) {
+            self.0.borrow_mut().push(Change::Removed);
+        }
+        fn reset(self: Pin<&Self>) {
+            self.0.borrow_mut().push(Change::Reset);
+        }
+    }
+
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let item = observation(Outcome::Ready, root.path(), "sample.eml");
+    let source = item.source.clone();
+    let controller = view(vec![item], Kind::Check);
+    assert_eq!(controller.model.row_count(), 1);
+    let listener = Box::pin(ModelChangeListenerContainer::<Observed>::default());
+    controller
+        .model
+        .model_tracker()
+        .attach_peer(listener.as_ref().model_peer());
+
+    controller.refresh();
+    assert!(listener.as_ref().get().0.borrow().is_empty());
+    controller.runtime.borrow_mut().batch.select(Some(source));
+    controller.tick();
+    assert_eq!(
+        *listener.as_ref().get().0.borrow(),
+        vec![Change::Updated(0)]
+    );
+    assert!(controller.model.row_data(0).unwrap().selected);
+}
+
+#[test]
+fn problem_filter_requires_a_problem_and_an_unlocked_controller() {
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    for (outcome, available) in [
+        (Outcome::Ready, false),
+        (Outcome::Failed(ErrorCode::ReadFailed), true),
+    ] {
+        let controller = view(
+            vec![observation(outcome, root.path(), "sample.eml")],
+            Kind::Check,
+        );
+        assert_eq!(controller.can_filter(), available);
+        controller.runtime.borrow_mut().quit = true;
+        assert!(!controller.can_filter());
+    }
+}
+
+#[test]
+fn keyboard_navigation_starts_at_the_correct_edge_and_moves_from_the_selected_row() {
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let names = ["a.eml", "b.eml", "c.eml"];
+    let items = names
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let mut item = observation(Outcome::Ready, root.path(), name);
+            item.index = index;
+            item
+        })
+        .collect();
+    let controller = view(items, Kind::Check);
+    for (selected, delta, edge, expected) in [
+        (None, 1, 0, "a.eml"),
+        (None, -1, 0, "c.eml"),
+        (None, 2, 0, "b.eml"),
+        (None, -2, 0, "b.eml"),
+        (Some("b.eml"), 1, 0, "c.eml"),
+        (Some("b.eml"), -1, 0, "a.eml"),
+        (Some("a.eml"), -1, 0, "a.eml"),
+        (Some("c.eml"), 1, 0, "c.eml"),
+        (Some("b.eml"), 0, 1, "c.eml"),
+        (Some("b.eml"), 0, -1, "a.eml"),
+    ] {
+        controller
+            .runtime
+            .borrow_mut()
+            .batch
+            .select(selected.map(|name| root.path().join(name)));
+        controller.navigate(delta, edge);
+        assert_eq!(
+            controller.runtime.borrow().batch.selected.as_deref(),
+            Some(root.path().join(expected).as_path()),
+            "selected={selected:?}, delta={delta}, edge={edge}"
+        );
+    }
+}
+
+#[test]
+fn preview_headline_distinguishes_partial_known_count_from_no_observation() {
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let controller = view(
+        vec![observation(Outcome::Ready, root.path(), "sample.eml")],
+        Kind::Check,
+    );
+    let runtime = controller.runtime.borrow();
+    assert_eq!(runtime.batch.state(), crate::state::State::Ready);
+    let totals = eml_core::vocabulary::BatchTotals::from([], 0);
+    for (inventory, title) in [
+        (None, "Emails not checked"),
+        (Some((0, false)), "Emails not checked"),
+        (Some((2, false)), "2 emails"),
+        (Some((2, true)), "2 emails"),
+    ] {
+        let header = crate::wording::header(&runtime.batch, &totals, inventory, None, None, 0);
+        assert_eq!(header.title, title, "{inventory:?}");
     }
 }

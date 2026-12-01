@@ -20,7 +20,9 @@ pub(super) type Runner = dyn Fn(&RunRequest, &RunControl, &mut RunSink) -> Resul
 /// report delivery failure cannot erase an observed publication.
 pub struct RunSink {
     sender: mpsc::Sender<Observation>,
-    json: JsonSink<BoundedEventBuffer>,
+    json: Result<JsonSink<BoundedEventBuffer>, ()>,
+    start_delivered: bool,
+    summary_delivered: bool,
 }
 enum Observation {
     Start(RunStart),
@@ -29,6 +31,8 @@ enum Observation {
 }
 impl EventSink for RunSink {
     fn emit(&mut self, event: Event<'_>) -> io::Result<()> {
+        let start = matches!(event, Event::Start(_));
+        let summary = matches!(event, Event::Summary(_));
         let observation = match &event {
             Event::Start(s) => Observation::Start((**s).clone()),
             Event::Item(i) => Observation::Item(Box::new(SettledItem::from(*i))),
@@ -37,7 +41,14 @@ impl EventSink for RunSink {
         self.sender
             .send(observation)
             .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
-        self.json.emit(event)
+        self.start_delivered |= start;
+        self.summary_delivered |= summary;
+        if let Ok(json) = &mut self.json
+            && json.emit(event).is_err()
+        {
+            self.json = Err(());
+        }
+        Ok(())
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,15 +85,6 @@ impl RunReport {
     pub(super) fn settled_totals(&self) -> Option<eml_core::vocabulary::BatchTotals> {
         Some(self.summary.as_ref()?.settled_totals(&self.items))
     }
-    pub(super) fn can_offer_copy(&self) -> bool {
-        eml_core::vocabulary::can_offer_copy(
-            self.items.iter().map(SettledItem::outcome),
-            self.summary
-                .as_ref()
-                .and_then(RunOutcome::run_error)
-                .map(OperationFailure::code),
-        )
-    }
     pub(super) fn results_cover_inventory(&self) -> bool {
         self.settled
             && self
@@ -101,11 +103,18 @@ impl ReportHandle {
     }
 }
 #[derive(Clone)]
+pub(super) enum ReportCapture {
+    Complete(Arc<[u8]>),
+    Unavailable,
+    Failed,
+}
+
+#[derive(Clone)]
 pub(super) struct WorkerCompletion {
     pub state: WorkerState,
     pub failure: Option<OperationFailure>,
     pub report: ReportHandle,
-    pub jsonl: Arc<[u8]>,
+    pub capture: ReportCapture,
 }
 impl WorkerCompletion {
     pub(super) fn rejected(failure: OperationFailure) -> Self {
@@ -115,7 +124,7 @@ impl WorkerCompletion {
             state: WorkerState::Rejected,
             failure: Some(failure),
             report,
-            jsonl: Arc::from([]),
+            capture: ReportCapture::Unavailable,
         }
     }
 }
@@ -123,7 +132,7 @@ struct Finished {
     outcome: Option<RunOutcome>,
     failure: Option<OperationFailure>,
     state: WorkerState,
-    jsonl: Arc<[u8]>,
+    capture: ReportCapture,
 }
 pub(super) struct WorkerRun {
     control: RunControl,
@@ -145,7 +154,9 @@ impl WorkerRun {
         let task = thread::Builder::new().name(name.into()).spawn(move || {
             let mut sink = RunSink {
                 sender,
-                json: JsonSink::new(BoundedEventBuffer::new(MAX_RUN_BYTES - 1)),
+                json: Ok(JsonSink::new(BoundedEventBuffer::new(MAX_RUN_BYTES - 1))),
+                start_delivered: false,
+                summary_delivered: false,
             };
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 runner(&request, &run_control, &mut sink)
@@ -155,23 +166,31 @@ impl WorkerRun {
                     let failure = outcome
                         .delivery_failure()
                         .map(eml_core::DeliveryFailure::operation_failure);
-                    let state = if failure.is_some() {
-                        WorkerState::Incomplete
-                    } else if outcome.interrupted() {
-                        WorkerState::Stopped
-                    } else {
-                        WorkerState::Completed
-                    };
+                    let state =
+                        if failure.is_some() || !sink.start_delivered || !sink.summary_delivered {
+                            WorkerState::Incomplete
+                        } else if outcome.interrupted() {
+                            WorkerState::Stopped
+                        } else {
+                            WorkerState::Completed
+                        };
                     (Some(outcome), failure, state)
                 }
                 Ok(Err(error)) => (None, Some(error.into_failure()), WorkerState::Rejected),
                 Err(_) => (None, None, WorkerState::Panicked),
             };
+            let capture = match (sink.json, state) {
+                (Err(()), _) => ReportCapture::Failed,
+                (Ok(json), WorkerState::Completed | WorkerState::Stopped) => {
+                    ReportCapture::Complete(json.into_inner().into_bytes().into())
+                }
+                (Ok(_), _) => ReportCapture::Unavailable,
+            };
             Finished {
                 outcome,
                 failure,
                 state,
-                jsonl: sink.json.into_inner().into_bytes().into(),
+                capture,
             }
         })?;
         Ok(Self {
@@ -193,23 +212,19 @@ impl WorkerRun {
     }
     pub(super) fn poll(&mut self) -> Option<WorkerCompletion> {
         self.drain();
-        if !self.task.as_ref().is_some_and(JoinHandle::is_finished) {
-            return None;
-        }
         let finished = self
             .task
-            .take()
-            .unwrap()
+            .take_if(|task| task.is_finished())?
             .join()
-            .unwrap_or_else(|_| Finished {
+            .unwrap_or(Finished {
                 outcome: None,
                 failure: None,
                 state: WorkerState::Panicked,
-                jsonl: Arc::from([]),
+                capture: ReportCapture::Unavailable,
             });
         self.drain();
         let mut report = self.report.0.borrow_mut();
-        if let Some(outcome) = finished.outcome {
+        if let Some(outcome) = finished.outcome.filter(|_| report.summary.is_some()) {
             report.summary = Some(outcome);
         }
         report.settled = true;
@@ -218,7 +233,7 @@ impl WorkerRun {
             state: finished.state,
             failure: finished.failure,
             report: self.report.clone(),
-            jsonl: finished.jsonl,
+            capture: finished.capture,
         })
     }
     fn drain(&self) {

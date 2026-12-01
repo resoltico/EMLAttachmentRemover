@@ -141,23 +141,27 @@ fn compare_bytes(
     }
     let mut buffer = [0; COMPARE_CHUNK_BYTES];
     let mut offset = 0;
+    let mut remaining = expected;
     loop {
         checkpoint(control)?;
         // Exactly one additional byte distinguishes EOF from extra data.
-        let capacity = buffer.len().min(expected.len() - offset + 1);
+        let capacity = buffer.len().min(remaining.len() + 1);
         let amount = match read(&mut buffer[..capacity], offset as u64) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(ExistingComparisonError::Read(error)),
             Ok(amount) => amount,
         };
         checkpoint(control)?;
-        if amount == 0 {
-            return Ok(offset == expected.len());
+        let Some((prefix, rest)) = remaining.split_at_checked(amount) else {
+            return Ok(false);
+        };
+        if prefix.is_empty() {
+            return Ok(remaining.is_empty());
         }
-        if amount > expected.len() - offset || buffer[..amount] != expected[offset..offset + amount]
-        {
+        if buffer[..amount] != *prefix {
             return Ok(false);
         }
+        remaining = rest;
         offset += amount;
     }
 }
@@ -174,11 +178,20 @@ pub fn compare_existing(
     existing: BoundFile,
     control: &RunControl,
 ) -> Result<ComparedExisting, ExistingComparisonFailure> {
+    compare_existing_with(source, existing, control, || source.revalidate())
+}
+
+fn compare_existing_with(
+    source: &PreparedSource,
+    existing: BoundFile,
+    control: &RunControl,
+    mut recheck_source: impl FnMut() -> Result<(), BoundFileError>,
+) -> Result<ComparedExisting, ExistingComparisonFailure> {
     let initial = existing.initial_signature();
     let mut bytes_equal = None;
     let mut stable = false;
     let result = (|| {
-        validate(control, || source.revalidate(), true)?;
+        validate(control, &mut recheck_source, true)?;
         validate(control, || existing.check_binding(), false)?;
         if initial.identity == source.identity() {
             return Err(ExistingComparisonError::SourceAlias);
@@ -192,7 +205,7 @@ pub fn compare_existing(
         // A mismatch also needs a truthful current binding, rather than hiding a change.
         validate(control, || existing.check_binding(), false)?;
         stable = true;
-        validate(control, || source.revalidate(), true)?;
+        validate(control, &mut recheck_source, true)?;
         Ok(())
     })();
     match result {
@@ -281,6 +294,10 @@ mod tests {
         assert!(
             compare_bytes(b"a", 1, &RunControl::default(), |buffer, offset| {
                 calls += 1;
+                assert!(
+                    calls <= 3,
+                    "An interrupted read and EOF must terminate the comparison"
+                );
                 if calls == 1 {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
@@ -296,17 +313,20 @@ mod tests {
         assert_eq!(calls, 3);
         for at_eof in [false, true] {
             let control = RunControl::default();
+            let mut observation = Some(if at_eof {
+                Ok(0)
+            } else {
+                Err(io::ErrorKind::Interrupted.into())
+            });
             let result = compare_bytes(
                 if at_eof { b"" } else { b"a" },
                 u64::from(!at_eof),
                 &control,
                 |_, _| {
                     control.request_stop();
-                    if at_eof {
-                        Ok(0)
-                    } else {
-                        Err(io::ErrorKind::Interrupted.into())
-                    }
+                    observation
+                        .take()
+                        .expect("A stopped comparison cannot read again")
                 },
             );
             assert!(matches!(result, Err(ExistingComparisonError::Interrupted)));
@@ -315,8 +335,11 @@ mod tests {
     #[test]
     fn native_data_read_error_is_not_a_byte_difference_or_binding_error() {
         use std::error::Error;
+        let mut observation = Some(Err(io::Error::from_raw_os_error(5)));
         let result = compare_bytes(b"a", 1, &RunControl::default(), |_, _| {
-            Err(io::Error::from_raw_os_error(5))
+            observation
+                .take()
+                .expect("A native read failure cannot be retried")
         });
         let Err(error) = result else {
             panic!("Read error must survive");
@@ -330,6 +353,76 @@ mod tests {
                 .unwrap()
                 .raw_os_error(),
             Some(5)
+        );
+    }
+
+    #[test]
+    fn observation_retry_distinguishes_interruption_from_native_failure() {
+        let fault = |kind| Err(BoundFileError::ObservationFailed(io::Error::from(kind)));
+        for source in [false, true] {
+            let control = RunControl::default();
+            let mut attempts = [fault(io::ErrorKind::Interrupted), Ok(())].into_iter();
+            validate(&control, || attempts.next().unwrap(), source).unwrap();
+            assert!(attempts.next().is_none());
+            let mut attempts = [fault(io::ErrorKind::PermissionDenied)].into_iter();
+            let error = validate(&control, || attempts.next().unwrap(), source).unwrap_err();
+            let native = match (source, error) {
+                (
+                    true,
+                    ExistingComparisonError::Source(BoundFileError::ObservationFailed(error)),
+                )
+                | (
+                    false,
+                    ExistingComparisonError::Existing(BoundFileError::ObservationFailed(error)),
+                ) => error,
+                (_, other) => panic!("Unexpected binding failure: {other:?}"),
+            };
+            assert_eq!(native.kind(), io::ErrorKind::PermissionDenied);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn final_source_failure_preserves_a_completed_existing_observation() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = crate::fs::BoundDirectory::open(root.path()).unwrap();
+        let source_name = std::ffi::OsStr::new("source.eml");
+        let existing_name = std::ffi::OsStr::new("copy.eml");
+        let source_path = root.path().join(source_name);
+        let bytes = b"Subject: Test\r\n\r\nBody\r\n";
+        std::fs::write(&source_path, bytes).unwrap();
+        std::fs::write(root.path().join(existing_name), bytes).unwrap();
+        let control = RunControl::default();
+        let source_file = directory.open_file(source_name, false).unwrap();
+        let signature = source_file.initial_signature();
+        let source = crate::prepare_source(source_file, signature, &control).unwrap();
+        let existing = directory.open_file(existing_name, false).unwrap();
+        let identity = existing.initial_signature().identity;
+        let mut observations = 0;
+        let Err(failure) = compare_existing_with(&source, existing, &control, || {
+            observations += 1;
+            if observations == 2 {
+                std::fs::write(&source_path, b"observable final source change").unwrap();
+            }
+            source.revalidate()
+        }) else {
+            panic!("The independently changed source must be refused");
+        };
+        assert_eq!(observations, 2);
+        assert!(matches!(
+            failure.error(),
+            ExistingComparisonError::Source(BoundFileError::Changed)
+        ));
+        assert_eq!(failure.identity(), identity);
+        assert_eq!(failure.bytes_equal(), Some(true));
+        assert!(failure.stable());
+        assert_eq!(
+            directory.observe_child(existing_name).unwrap().identity,
+            identity
+        );
+        assert_eq!(
+            std::fs::read(root.path().join(existing_name)).unwrap(),
+            bytes
         );
     }
 }

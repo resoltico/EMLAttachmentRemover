@@ -38,7 +38,7 @@ fn y4_check_admits_unavailable_folder_but_create_stays_prestream() {
         let mut check = Capture::default();
         let result = eml_core::run(&request, &RunControl::default(), &mut check).unwrap();
         assert!(check.start.unwrap().output_unavailable);
-        assert_eq!(result.exit_class().code(), 1);
+        assert_eq!(result.result(), eml_core::RunResult::Failure);
         assert_eq!(result.run_error().unwrap().code(), ErrorCode::BindFailed);
         assert_eq!(check.items.len(), 1);
         assert_eq!(check.items[0].outcome(), Outcome::NothingToRemove);

@@ -27,6 +27,9 @@ use windows as backend;
 #[cfg(windows)]
 pub use windows::path::{PathContext, validate_component};
 
+// Staging writes and verification use the same work bound between checkpoints.
+const STAGING_BLOCK_BYTES: usize = 64 * 1024;
+
 /// Native object identity, independent of its pathname.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Identity {
@@ -283,12 +286,12 @@ impl BoundDirectory {
         let mut operation = StageOperation::Write;
         let mut sync = None;
         let result = (|| {
-            for chunk in bytes.chunks(64 * 1024) {
+            for chunk in bytes.chunks(STAGING_BLOCK_BYTES) {
                 checkpoint()?;
                 file.write_all(chunk)?;
             }
             file.seek(SeekFrom::Start(0))?;
-            let mut buffer = [0; 64 * 1024];
+            let mut buffer = [0; STAGING_BLOCK_BYTES];
             for expected in bytes.chunks(buffer.len()) {
                 checkpoint()?;
                 file.read_exact(&mut buffer[..expected.len()])?;
@@ -624,5 +627,251 @@ fn sync_receipt(result: &io::Result<()>) -> SyncReceipt {
             },
             native_code: error.raw_os_error().map(i64::from),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn held_directory_must_match_its_recorded_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let mut held = BoundDirectory::open(root.path()).unwrap();
+        std::fs::create_dir(root.path().join("other")).unwrap();
+        let other = held.open_child(OsStr::new("other")).unwrap();
+        held.check_binding().unwrap();
+        assert_ne!(held.identity(), other.identity());
+        held.identity = other.identity();
+        assert_eq!(
+            held.check_binding().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_does_not_retry_a_native_creation_failure_other_than_collision() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("detached");
+        std::fs::create_dir(&path).unwrap();
+        let directory = BoundDirectory::open(&path).unwrap();
+        std::fs::remove_dir(&path).unwrap();
+        directory.check_binding().unwrap();
+        let native = backend::create_file(&directory.inner, OsStr::new("probe")).unwrap_err();
+        assert_ne!(native.kind(), io::ErrorKind::AlreadyExists);
+        let failure = directory.stage_bytes(b"complete", || Ok(())).err().unwrap();
+        assert_eq!(failure.operation, StageOperation::Create);
+        assert_eq!(failure.error.kind(), native.kind());
+        assert_eq!(failure.error.raw_os_error(), native.raw_os_error());
+        assert!(failure.file_sync.is_none());
+        assert_eq!(failure.cleanup.state, CleanupState::NotNeeded);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn namespace_sync_receipt_distinguishes_unsupported_and_failed_requests() {
+        let method = if cfg!(unix) {
+            SyncMethod::Fsync
+        } else {
+            SyncMethod::FlushFileBuffers
+        };
+        for (result, state, native_code) in [
+            (Ok(()), SyncState::Succeeded, None),
+            (
+                Err(io::Error::from(io::ErrorKind::Unsupported)),
+                SyncState::Unsupported,
+                None,
+            ),
+            (
+                Err(io::Error::from_raw_os_error(5)),
+                SyncState::Failed,
+                Some(5),
+            ),
+        ] {
+            assert_eq!(
+                sync_receipt(&result),
+                SyncReceipt {
+                    method,
+                    state,
+                    native_code
+                }
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn observed_publication_keeps_native_error_and_final_copy_during_cleanup() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = BoundDirectory::open(root.path()).unwrap();
+        let bytes = b"Complete synthetic candidate";
+        let name = OsStr::new("copy.eml");
+        let final_path = root.path().join(name);
+        let mut staging = None;
+        // Supply the installed identity before staging snapshots the signature.
+        // The real no-replace call must report a native occupied-name error.
+        let ready = directory
+            .stage_bytes(bytes, || {
+                if staging.is_none()
+                    && let Some(entry) = std::fs::read_dir(root.path())?.next().transpose()?
+                    && std::fs::read(entry.path())? == bytes
+                {
+                    std::fs::hard_link(entry.path(), &final_path)?;
+                    staging = Some(entry.path());
+                }
+                Ok(())
+            })
+            .unwrap();
+        let staging = staging.expect("The candidate was linked after writing its bytes");
+        ready.check_binding().unwrap();
+        let identity = ready.identity();
+        assert_eq!(directory.observe_child(name).unwrap().identity, identity);
+        let unrelated = OsStr::new("other.eml");
+        std::fs::write(root.path().join(unrelated), bytes).unwrap();
+        assert!(!ready.check_final_identity(unrelated).unwrap());
+
+        let attempt = ready.publish(name);
+        assert_eq!(
+            attempt.error.as_ref().and_then(io::Error::raw_os_error),
+            Some(rustix::io::Errno::EXIST.raw_os_error())
+        );
+        assert_eq!(attempt.state, PublicationState::Published);
+        assert_eq!(attempt.candidate.identity(), identity);
+        assert!(attempt.candidate.file_sync().succeeded());
+        assert!(attempt.candidate.cleanup().succeeded());
+        assert!(!staging.exists());
+        assert_eq!(directory.observe_child(name).unwrap().identity, identity);
+        assert_eq!(std::fs::read(final_path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn observation_only_interprets_native_absence_as_missing() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = BoundDirectory::open(root.path()).unwrap();
+        assert!(
+            directory
+                .observe_child_if_present(OsStr::new("missing"))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            directory
+                .observe_child_if_present(OsStr::new(""))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn occupied_name_does_not_hide_unresolved_owned_creation() {
+        for (error, cleanup, expected) in [
+            (io::ErrorKind::AlreadyExists, CleanupState::NotNeeded, true),
+            (io::ErrorKind::AlreadyExists, CleanupState::Complete, true),
+            (io::ErrorKind::AlreadyExists, CleanupState::Residual, false),
+            (io::ErrorKind::AlreadyExists, CleanupState::Unknown, false),
+            (
+                io::ErrorKind::PermissionDenied,
+                CleanupState::NotNeeded,
+                false,
+            ),
+        ] {
+            let failure = CreationFailure {
+                error: io::Error::from(error),
+                cleanup: cleanup_state(cleanup),
+            };
+            assert_eq!(failure.is_name_collision(), expected);
+        }
+    }
+
+    #[test]
+    fn stage_binding_refuses_a_different_named_entry_even_when_held_bytes_agree() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = BoundDirectory::open(root.path()).unwrap();
+        let mut candidate = directory.stage_bytes(b"held bytes", || Ok(())).unwrap();
+        candidate.check_binding().unwrap();
+        let replacement = root.path().join("unrelated");
+        std::fs::write(&replacement, b"held bytes").unwrap();
+
+        // Model a mismatching lookup without changing the original object's
+        // timestamps as a rename of its actual staging name could.
+        candidate.name = "unrelated".into();
+        assert_eq!(
+            backend::signature(&candidate.file).unwrap(),
+            candidate.initial
+        );
+        assert_ne!(
+            directory.observe_child(&candidate.name).unwrap().identity,
+            candidate.identity()
+        );
+        assert_eq!(
+            candidate.check_binding().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(candidate.cleanup().state, CleanupState::Unknown);
+        assert_eq!(std::fs::read(replacement).unwrap(), b"held bytes");
+    }
+
+    #[test]
+    fn unsupported_publish_is_distinct_from_collision_and_success() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = BoundDirectory::open(root.path()).unwrap();
+        let ready = directory.stage_bytes(b"held bytes", || Ok(())).unwrap();
+        let mut attempt = PublishAttempt {
+            candidate: PublicationCandidate(ready),
+            state: PublicationState::Unknown,
+            error: None,
+        };
+        assert!(!attempt.is_unsupported());
+        assert!(!attempt.is_name_collision());
+        for (error, unsupported, collision) in [
+            (io::ErrorKind::Unsupported, true, false),
+            (io::ErrorKind::AlreadyExists, false, true),
+            (io::ErrorKind::PermissionDenied, false, false),
+        ] {
+            attempt.error = Some(io::Error::from(error));
+            assert_eq!(attempt.is_unsupported(), unsupported);
+            assert_eq!(attempt.is_name_collision(), collision);
+        }
+        assert!(attempt.candidate.cleanup().succeeded());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn source_handle_is_nonblocking_and_closed_on_exec() {
+        use rustix::{fs::OFlags, io::FdFlags};
+
+        let root = tempfile::tempdir().unwrap();
+        let name = OsStr::new("source.eml");
+        std::fs::write(root.path().join(name), b"ordinary source").unwrap();
+        let directory = BoundDirectory::open(root.path()).unwrap();
+        let source = directory.open_file(name, false).unwrap();
+        assert!(
+            rustix::fs::fcntl_getfl(&source.file)
+                .unwrap()
+                .contains(OFlags::NONBLOCK)
+        );
+        assert!(
+            rustix::io::fcntl_getfd(&source.file)
+                .unwrap()
+                .contains(FdFlags::CLOEXEC)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn requested_directory_can_change_while_the_held_object_remains_valid() {
+        let root = tempfile::tempdir().unwrap();
+        let requested = root.path().join("requested");
+        std::fs::create_dir(&requested).unwrap();
+        let root_directory = BoundDirectory::open(root.path()).unwrap();
+        let directory = root_directory.open_child(OsStr::new("requested")).unwrap();
+        assert_eq!(directory.requested_path(), requested);
+        assert!(directory.check_requested_address().unwrap());
+        std::fs::rename(&requested, root.path().join("moved")).unwrap();
+        std::fs::create_dir(&requested).unwrap();
+        directory.check_binding().unwrap();
+        assert!(!directory.check_requested_address().unwrap());
     }
 }
