@@ -3,7 +3,7 @@ use serde_json::Value;
 use std::{collections::BTreeMap, fs, io::Write, path::Path, process::Command};
 
 const SLINT_GRAPHICS_NOTICE: &str = "legal/slint/graphics-notices.txt";
-const SLINT_SOURCE: &str = "https://github.com/slint-ui/slint/blob/";
+const SLINT_SOURCE_PATH: &str = "slint-ui/slint/blob/";
 
 struct Attribution {
     name: &'static str,
@@ -83,7 +83,7 @@ fn check_attributions(text: &str, commit: &str, mismatches: &mut Vec<String>) {
         let source_links = attribution
             .source_paths
             .iter()
-            .map(|path| format!("{SLINT_SOURCE}{commit}/{path}"));
+            .map(|path| format!("https://github.com/{SLINT_SOURCE_PATH}{commit}/{path}"));
         for required in source_links.chain(
             attribution
                 .external_links
@@ -120,7 +120,7 @@ fn check_slint_notice(
             "slint uses commit {slint_commit}, but i-slint-compiler uses {compiler_commit}."
         ));
     }
-    for link in text.split(SLINT_SOURCE).skip(1) {
+    for link in text.split(SLINT_SOURCE_PATH).skip(1) {
         let commit = link.split('/').next().unwrap_or_default();
         if commit != slint_commit {
             mismatches.push(format!(
@@ -348,6 +348,17 @@ https://github.com/slint-ui/slint/blob/1111111111111111111111111111111111111111/
             .unwrap_err()
             .to_string();
         assert!(refusal.contains(&format!("A Slint source link uses commit {OTHER_COMMIT:?}")));
+    }
+
+    #[test]
+    fn appended_http_link_to_stale_commit_is_refused() {
+        let stale_commit = "e436f546f71481d786cbc2a74316b1be1ef678c1";
+        let notice =
+            format!("{NOTICE}\nhttp://github.com/slint-ui/slint/blob/{stale_commit}/REUSE.toml\n");
+        let refusal = check_slint_notice(&notice, RELEASE, COMMIT, COMMIT, &reviewed_digests())
+            .unwrap_err()
+            .to_string();
+        assert!(refusal.contains(&format!("A Slint source link uses commit {stale_commit:?}")));
     }
 
     #[test]
