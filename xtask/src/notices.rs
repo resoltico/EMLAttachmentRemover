@@ -3,22 +3,104 @@ use serde_json::Value;
 use std::{collections::BTreeMap, fs, io::Write, path::Path, process::Command};
 
 const SLINT_GRAPHICS_NOTICE: &str = "legal/slint/graphics-notices.txt";
+const SLINT_SOURCE: &str = "https://github.com/slint-ui/slint/blob/";
 
-// Git blob IDs of the upstream graphics reviewed for attribution.
-const SLINT_GRAPHICS: [(&str, &str); 3] = [
-    (
-        "widgets/common/MadeWithSlint-logo-light.svg",
-        "a3b0e8429c528b39ad47f6176c23bc02e0cb5a49",
-    ),
-    (
-        "widgets/common/MadeWithSlint-logo-dark.svg",
-        "6801acc556e14061dee904b1a2fee7b0c700baec",
-    ),
-    (
-        "widgets/cupertino/_arrow_forward.svg",
-        "cfd48a7aadc46a013b912cd123276b07de79eb30",
-    ),
+struct Attribution {
+    name: &'static str,
+    // Paths and Git blob IDs of the upstream graphics reviewed together.
+    graphics: &'static [(&'static str, &'static str)],
+    credit_and_license: &'static [&'static str],
+    source_paths: &'static [&'static str],
+    external_links: &'static [&'static str],
+}
+
+const SLINT_ATTRIBUTIONS: [Attribution; 2] = [
+    Attribution {
+        name: "AboutSlint badges",
+        graphics: &[
+            (
+                "widgets/common/MadeWithSlint-logo-light.svg",
+                "a3b0e8429c528b39ad47f6176c23bc02e0cb5a49",
+            ),
+            (
+                "widgets/common/MadeWithSlint-logo-dark.svg",
+                "6801acc556e14061dee904b1a2fee7b0c700baec",
+            ),
+        ],
+        credit_and_license: &["SixtyFPS GmbH", "info@slint.dev", "CC-BY-ND-4.0"],
+        source_paths: &["REUSE.toml", "logo/README.md"],
+        external_links: &["https://creativecommons.org/licenses/by-nd/4.0/legalcode"],
+    },
+    Attribution {
+        name: "Cupertino submenu arrow",
+        graphics: &[(
+            "widgets/cupertino/_arrow_forward.svg",
+            "cfd48a7aadc46a013b912cd123276b07de79eb30",
+        )],
+        credit_and_license: &["Material Icons", "Apache-2.0"],
+        source_paths: &["REUSE.toml"],
+        external_links: &[
+            "https://github.com/material-icons/material-icons/blob/master/LICENSE",
+            "https://www.apache.org/licenses/LICENSE-2.0",
+        ],
+    },
 ];
+
+fn reviewed_graphics() -> impl Iterator<Item = (&'static str, &'static str)> {
+    SLINT_ATTRIBUTIONS
+        .iter()
+        .flat_map(|group| group.graphics.iter().copied())
+}
+
+fn check_attributions(text: &str, commit: &str, mismatches: &mut Vec<String>) {
+    let lines: Vec<_> = text.lines().collect();
+    let mut paragraphs: Vec<_> = lines.split(|line| line.trim().is_empty()).collect();
+    for attribution in &SLINT_ATTRIBUTIONS {
+        let index = paragraphs.iter().position(|paragraph| {
+            paragraph.first().is_some_and(|heading| {
+                attribution
+                    .graphics
+                    .iter()
+                    .all(|(path, _)| heading.contains(path.rsplit('/').next().unwrap_or(path)))
+            })
+        });
+        let Some(index) = index else {
+            mismatches.push(format!(
+                "The notice is missing the attribution entry for {}.",
+                attribution.name
+            ));
+            continue;
+        };
+        let content = paragraphs.remove(index).join("\n");
+        for &required in attribution.credit_and_license {
+            if !content.contains(required) {
+                mismatches.push(format!(
+                    "The attribution for {} is missing {required:?}.",
+                    attribution.name
+                ));
+            }
+        }
+        let source_links = attribution
+            .source_paths
+            .iter()
+            .map(|path| format!("{SLINT_SOURCE}{commit}/{path}"));
+        for required in source_links.chain(
+            attribution
+                .external_links
+                .iter()
+                .map(|link| (*link).to_owned()),
+        ) {
+            if !content.split_whitespace().any(|token| {
+                token.trim_matches(['<', '>', '(', ')', '[', ']', '.', ',']) == required
+            }) {
+                mismatches.push(format!(
+                    "The attribution for {} is missing the required link {required}.",
+                    attribution.name
+                ));
+            }
+        }
+    }
+}
 
 fn check_slint_notice(
     text: &str,
@@ -38,12 +120,7 @@ fn check_slint_notice(
             "slint uses commit {slint_commit}, but i-slint-compiler uses {compiler_commit}."
         ));
     }
-    let mut links = text.split("slint-ui/slint/blob/").skip(1).peekable();
-    if links.peek().is_none() {
-        mismatches
-            .push("The notice is missing a Slint source link with the reviewed commit.".into());
-    }
-    for link in links {
+    for link in text.split(SLINT_SOURCE).skip(1) {
         let commit = link.split('/').next().unwrap_or_default();
         if commit != slint_commit {
             mismatches.push(format!(
@@ -51,7 +128,8 @@ fn check_slint_notice(
             ));
         }
     }
-    for (path, expected) in SLINT_GRAPHICS {
+    check_attributions(text, slint_commit, &mut mismatches);
+    for (path, expected) in reviewed_graphics() {
         match digests.get(path) {
             Some(actual) if actual == expected => {}
             Some(actual) => mismatches.push(format!(
@@ -85,7 +163,7 @@ pub(crate) fn reviewed_slint_notice() -> Result<String> {
     let compiler = slint_package(packages, "i-slint-compiler")?;
     let compiler_commit = compiler.commit()?;
     let mut digests = BTreeMap::new();
-    for (path, _) in SLINT_GRAPHICS {
+    for (path, _) in reviewed_graphics() {
         // Compute SHA-1 blob IDs independently of any surrounding Git repository.
         let digest = capture(
             Command::new("git")
@@ -229,14 +307,25 @@ mod tests {
     const RELEASE: &str = "2.3.4";
     const COMMIT: &str = "1111111111111111111111111111111111111111";
     const OTHER_COMMIT: &str = "2222222222222222222222222222222222222222";
-    const NOTICE: &str = concat!(
-        "Slint 2.3.4 embedded widget graphics\n",
-        "https://github.com/slint-ui/slint/blob/1111111111111111111111111111111111111111/REUSE.toml\n",
-        "https://github.com/slint-ui/slint/blob/1111111111111111111111111111111111111111/logo/README.md\n",
-    );
+    const NOTICE: &str = "\
+Slint 2.3.4 embedded widget graphics
+
+MadeWithSlint-logo-light.svg and MadeWithSlint-logo-dark.svg
+Copyright © SixtyFPS GmbH <info@slint.dev>
+CC-BY-ND-4.0 <https://creativecommons.org/licenses/by-nd/4.0/legalcode>
+https://github.com/slint-ui/slint/blob/1111111111111111111111111111111111111111/REUSE.toml
+https://github.com/slint-ui/slint/blob/1111111111111111111111111111111111111111/logo/README.md
+
+Cupertino widget _arrow_forward.svg
+Material Icons <https://github.com/material-icons/material-icons/blob/master/LICENSE>
+Apache-2.0 <https://www.apache.org/licenses/LICENSE-2.0>
+https://github.com/slint-ui/slint/blob/1111111111111111111111111111111111111111/REUSE.toml
+";
 
     fn reviewed_digests() -> BTreeMap<&'static str, String> {
-        BTreeMap::from(SLINT_GRAPHICS.map(|(path, digest)| (path, digest.to_owned())))
+        reviewed_graphics()
+            .map(|(path, digest)| (path, digest.to_owned()))
+            .collect()
     }
 
     #[test]
@@ -262,12 +351,40 @@ mod tests {
     }
 
     #[test]
-    fn notice_without_a_source_link_is_refused() {
-        let notice = NOTICE.lines().next().unwrap();
+    fn notice_with_only_one_graphic_group_is_refused() {
+        let notice = NOTICE.split_once("\n\nCupertino widget").unwrap().0;
         let refusal = check_slint_notice(notice, RELEASE, COMMIT, COMMIT, &reviewed_digests())
             .unwrap_err()
             .to_string();
-        assert!(refusal.contains("The notice is missing a Slint source link"));
+        assert!(refusal.contains("missing the attribution entry for Cupertino submenu arrow"));
+    }
+
+    #[test]
+    fn link_for_one_group_cannot_satisfy_the_other_group() {
+        let reuse_link = "https://github.com/slint-ui/slint/blob/1111111111111111111111111111111111111111/REUSE.toml";
+        let notice = NOTICE.replacen(&format!("{reuse_link}\n"), "", 1);
+        let refusal = check_slint_notice(&notice, RELEASE, COMMIT, COMMIT, &reviewed_digests())
+            .unwrap_err()
+            .to_string();
+        assert!(refusal.contains(&format!(
+            "AboutSlint badges is missing the required link {reuse_link}"
+        )));
+    }
+
+    #[test]
+    fn missing_credit_or_license_reference_is_refused() {
+        for required in [
+            "SixtyFPS GmbH",
+            "https://creativecommons.org/licenses/by-nd/4.0/legalcode",
+            "https://github.com/material-icons/material-icons/blob/master/LICENSE",
+            "https://www.apache.org/licenses/LICENSE-2.0",
+        ] {
+            let notice = NOTICE.replacen(required, "omitted", 1);
+            let refusal = check_slint_notice(&notice, RELEASE, COMMIT, COMMIT, &reviewed_digests())
+                .unwrap_err()
+                .to_string();
+            assert!(refusal.contains(required), "{refusal}");
+        }
     }
 
     #[test]

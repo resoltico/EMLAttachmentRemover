@@ -353,10 +353,7 @@ fn controls_reject_expression_colours_and_comment_only_references() {
 fn workspace_patches_no_dependencies() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let text = fs::read_to_string(root.join("Cargo.toml")).unwrap();
-    assert!(
-        patch_table(&text).is_none(),
-        "Unsupported Cargo patch table"
-    );
+    assert!(!has_patch(&text), "Unsupported top-level Cargo patch key");
     for entry in fs::read_dir(root.join("crates")).unwrap() {
         assert!(
             !entry
@@ -368,20 +365,28 @@ fn workspace_patches_no_dependencies() {
     }
 }
 
-fn patch_table(manifest: &str) -> Option<&str> {
-    manifest.lines().map(str::trim).find(|line| {
-        line.strip_prefix('[').is_some_and(|table| {
-            table
-                .trim_start_matches([' ', '\t', '"', '\''])
-                .starts_with("patch")
-        })
-    })
+fn has_patch(manifest: &str) -> bool {
+    toml::from_str::<toml::Table>(manifest)
+        .expect("valid workspace manifest")
+        .contains_key("patch")
 }
 
 #[test]
 fn workspace_patch_table_is_rejected() {
     let manifest = "[patch.crates-io]\nspin_on = { path = \"x\" }";
-    assert_eq!(patch_table(manifest), Some("[patch.crates-io]"));
+    assert!(has_patch(manifest));
+}
+
+#[test]
+fn workspace_dotted_patch_key_is_rejected() {
+    let manifest = "patch.crates-io.sampledep.path = \"local\"\n[workspace]";
+    assert!(has_patch(manifest));
+}
+
+#[test]
+fn workspace_patch_heading_in_inert_text_is_allowed() {
+    let manifest = "[workspace]\n# [patch.crates-io]\n[workspace.metadata]\nnotes = '''\n[patch.crates-io]\n'''";
+    assert!(!has_patch(manifest));
 }
 
 #[test]

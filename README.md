@@ -161,8 +161,10 @@ verifying and skipping identical copies already saved. Adding more while copying
 is refused. After Done or Stopped, adding files starts a new batch immediately;
 **Start Over** clears the list. There is no batch history or waiting queue.
 
-**Save Report…** in File saves the exact latest settled JSONL stream: the create
-stream when available, otherwise the check stream, including incomplete reports.
+**Save Report…** in File saves the exact JSONL bytes of the latest settled run,
+using the create run when available and the check run otherwise. Saving requires
+a complete capture. A complete stream can record an interrupted run or
+incomplete collection, so a stopped run can be saved when its capture is complete.
 The native panel owns Replace approval; failed writes preserve prior targets.
 The brief success notice offers **Show**. Reports stay in memory until the batch
 changes or the app exits; an outstanding save keeps its captured bytes until it

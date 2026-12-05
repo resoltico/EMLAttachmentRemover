@@ -19,6 +19,7 @@ serde_json = "1.0.154"
 tempfile = "3.27.0"
 clap = { version = "4.6.10", features = ["derive"] }
 ctrlc = { version = "3.5.3", features = ["termination"] }
+toml = "1.2.3"
 
 [workspace.lints.rust]
 warnings = "deny"
