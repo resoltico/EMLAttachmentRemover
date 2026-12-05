@@ -87,32 +87,46 @@ fn deserialize_folder<'de, D: Deserializer<'de>>(
         })
         .transpose()
 }
+/// Whether the desktop needs to show a settings recovery notice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsStatus {
+    /// Settings loaded, were successfully written, or are absent on a fresh install.
+    Current,
+    /// The saved settings could not be read or decoded.
+    Unreadable,
+    /// The latest session choices could not be written to disk.
+    Unsaved,
+}
+
 /// Recent folder choices and their atomic backing file.
 pub struct Preferences {
     path: PathBuf,
     settings: Settings,
-    unreadable: bool,
+    status: SettingsStatus,
 }
 impl Preferences {
     /// Load defaults when settings are missing, unreadable, or invalid.
-    /// Report unreadable or invalid settings through [Self::unreadable].
+    /// Report unreadable or invalid settings through [Self::status].
     pub fn load(path: PathBuf) -> Self {
-        let (settings, unreadable) = match fs::read(&path) {
+        let (settings, status) = match fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
-                Ok(settings) => (settings, false),
-                Err(_) => (Settings::default(), true),
+                Ok(settings) => (settings, SettingsStatus::Current),
+                Err(_) => (Settings::default(), SettingsStatus::Unreadable),
             },
-            Err(error) => (Settings::default(), error.kind() != io::ErrorKind::NotFound),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                (Settings::default(), SettingsStatus::Current)
+            }
+            Err(_) => (Settings::default(), SettingsStatus::Unreadable),
         };
         Self {
             path,
             settings,
-            unreadable,
+            status,
         }
     }
-    /// Whether defaults replaced unreadable settings in this session.
-    pub fn unreadable(&self) -> bool {
-        self.unreadable
+    /// Report the state of settings on disk.
+    pub fn status(&self) -> SettingsStatus {
+        self.status
     }
     /// Platform configuration file; new installs start beside the originals.
     pub fn default_path() -> io::Result<PathBuf> {
@@ -142,7 +156,6 @@ impl Preferences {
             self.settings.recent_destinations.truncate(3);
         }
         self.settings.last_destination = destination;
-        self.unreadable = false;
         self.save()
     }
     /// Recent destination folders in most-recent-first order.
@@ -162,10 +175,19 @@ impl Preferences {
             ));
         }
         self.settings.last_report_folder = Some(folder);
-        self.unreadable = false;
         self.save()
     }
-    fn save(&self) -> io::Result<()> {
+    fn save(&mut self) -> io::Result<()> {
+        let result = self.write_settings();
+        self.status = if result.is_ok() {
+            SettingsStatus::Current
+        } else {
+            SettingsStatus::Unsaved
+        };
+        result
+    }
+
+    fn write_settings(&self) -> io::Result<()> {
         let bytes = serde_json::to_vec_pretty(&self.settings).map_err(io::Error::other)?;
         let parent = self.path.parent().ok_or_else(|| {
             io::Error::new(
@@ -190,9 +212,12 @@ mod tests {
     fn missing_settings_and_unreadable_settings_have_distinct_status() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
-        assert!(!Preferences::load(path.clone()).unreadable());
+        assert_eq!(
+            Preferences::load(path.clone()).status(),
+            SettingsStatus::Current
+        );
         std::fs::create_dir(&path).unwrap();
-        assert!(Preferences::load(path).unreadable());
+        assert_eq!(Preferences::load(path).status(), SettingsStatus::Unreadable);
     }
 
     fn assert_native_folder_round_trip(first: PathBuf, second: PathBuf, report: PathBuf) {
@@ -343,6 +368,7 @@ mod tests {
         preferences.path = blocked.join("settings.json");
         let latest = root.path().join("latest");
         assert!(preferences.set_destination(Some(latest.clone())).is_err());
+        assert_eq!(preferences.status(), SettingsStatus::Unsaved);
         assert_eq!(preferences.destination(), Some(latest.as_path()));
         assert_eq!(
             preferences.recent_destinations(),
@@ -353,6 +379,7 @@ mod tests {
         preferences
             .set_report_folder(root.path().to_owned())
             .unwrap();
+        assert_eq!(preferences.status(), SettingsStatus::Current);
         assert_eq!(
             Preferences::load(file).destination(),
             Some(latest.as_path())

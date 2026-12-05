@@ -4,6 +4,7 @@ use i_slint_compiler::{
     diagnostics::BuildDiagnostics,
     parser::{self, SyntaxKind, SyntaxNode},
 };
+use std::{collections::HashSet, path::Component};
 use syn::visit::Visit;
 
 fn readable(value: &str) -> bool {
@@ -351,26 +352,11 @@ fn controls_reject_expression_colours_and_comment_only_references() {
 
 #[test]
 fn cargo_patches_are_absent() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut files = vec![root.join("Cargo.toml"), root.join("fuzz/Cargo.toml")];
-    find_cargo_configs(&root, &mut files);
-    files.sort();
-    for path in files {
-        let metadata = match fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => panic!("Cannot inspect {}: {error}", path.display()),
-        };
-        if metadata.is_file() {
-            let text = fs::read_to_string(&path)
-                .unwrap_or_else(|error| panic!("Cannot read {}: {error}", path.display()));
-            assert!(
-                !has_patch(&text),
-                "Unsupported top-level Cargo patch key in {}",
-                path.display()
-            );
-        }
-    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap();
+    check_cargo_patch_sources(root).unwrap_or_else(|error| panic!("{error}"));
     for entry in fs::read_dir(root.join("crates")).unwrap() {
         assert!(
             !entry
@@ -382,44 +368,162 @@ fn cargo_patches_are_absent() {
     }
 }
 
-fn find_cargo_configs(directory: &Path, files: &mut Vec<PathBuf>) {
-    for entry in fs::read_dir(directory).unwrap() {
-        let entry = entry.unwrap();
-        let kind = entry.file_type().unwrap();
-        let name = entry.file_name();
-        if kind.is_dir() && name != ".git" && name != "target" {
-            find_cargo_configs(&entry.path(), files);
-        } else if kind.is_file()
-            && directory.ends_with(".cargo")
-            && (name == "config.toml" || name == "config")
+fn check_cargo_patch_sources(root: &Path) -> Result<(), String> {
+    for name in ["Cargo.toml", "fuzz/Cargo.toml"] {
+        let path = root.join(name);
+        if let Some(table) = read_cargo_table(root, &path)?
+            && has_patch(&table)
         {
-            files.push(entry.path());
+            return Err(patch_error(&path));
         }
     }
+
+    let mut files = Vec::new();
+    find_cargo_configs(root, &mut files)?;
+    files.sort();
+    let mut pending: Vec<_> = files.into_iter().map(|path| (path, true)).collect();
+    let mut visited = HashSet::new();
+    while let Some((path, optional)) = pending.pop() {
+        if !path.starts_with(root) || visited.contains(&path) {
+            continue;
+        }
+        let Some(mut table) = read_cargo_table(root, &path)? else {
+            if optional {
+                continue;
+            }
+            return Err(format!(
+                "Missing required Cargo config include {}",
+                path.display()
+            ));
+        };
+        if has_patch(&table) {
+            return Err(patch_error(&path));
+        }
+        if let Some(include) = table.remove("include") {
+            let includes: Vec<ConfigInclude> = include.try_into().map_err(|error| {
+                format!(
+                    "Invalid Cargo config include in {}: {error}",
+                    path.display()
+                )
+            })?;
+            pending.extend(includes.into_iter().map(|include| {
+                let (name, optional) = match include {
+                    ConfigInclude::Path(name) => (name, false),
+                    ConfigInclude::Table { path, optional } => (path, optional),
+                };
+                (resolve_include(&path, &name), optional)
+            }));
+        }
+        visited.insert(path);
+    }
+    Ok(())
 }
 
-fn has_patch(text: &str) -> bool {
-    toml::from_str::<toml::Table>(text)
-        .expect("valid Cargo TOML")
-        .contains_key("patch")
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum ConfigInclude {
+    Path(PathBuf),
+    Table {
+        path: PathBuf,
+        #[serde(default)]
+        optional: bool,
+    },
+}
+
+fn resolve_include(config: &Path, include: &Path) -> PathBuf {
+    // Cargo resolves relative includes against the including file and normalizes `..`.
+    let mut resolved = PathBuf::new();
+    for component in config.parent().unwrap().join(include).components() {
+        if component == Component::ParentDir {
+            resolved.pop();
+        } else {
+            resolved.push(component);
+        }
+    }
+    resolved
+}
+
+fn read_cargo_table(root: &Path, path: &Path) -> Result<Option<toml::Table>, String> {
+    let relative = path.strip_prefix(root).unwrap();
+    let mut entry = root.to_path_buf();
+    for component in relative.components() {
+        entry.push(component);
+        match fs::symlink_metadata(&entry) {
+            Ok(metadata) if metadata.is_symlink() => return Err(symlink_error(&entry)),
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(format!("Cannot inspect {}: {error}", entry.display())),
+        }
+    }
+    let text = fs::read_to_string(path)
+        .map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
+    toml::from_str(&text)
+        .map(Some)
+        .map_err(|error| format!("Invalid Cargo TOML in {}: {error}", path.display()))
+}
+
+fn find_cargo_configs(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+    let folder = directory.join(".cargo");
+    match fs::symlink_metadata(&folder) {
+        Ok(metadata) if metadata.is_symlink() => return Err(symlink_error(&folder)),
+        Ok(metadata) if metadata.is_dir() => {
+            files.extend([folder.join("config.toml"), folder.join("config")]);
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("Cannot inspect {}: {error}", folder.display())),
+    }
+    for entry in fs::read_dir(directory).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        if entry.file_type().unwrap().is_dir() && name != ".git" && name != "target" {
+            find_cargo_configs(&entry.path(), files)?;
+        }
+    }
+    Ok(())
+}
+
+fn has_patch(table: &toml::Table) -> bool {
+    table.contains_key("patch")
+}
+
+fn patch_error(path: &Path) -> String {
+    format!(
+        "Unsupported top-level Cargo patch key in {}",
+        path.display()
+    )
+}
+
+fn symlink_error(path: &Path) -> String {
+    format!(
+        "Unsupported symlink in Cargo configuration path {}",
+        path.display()
+    )
 }
 
 #[test]
 fn workspace_patch_table_is_rejected() {
     let manifest = "[patch.crates-io]\nspin_on = { path = \"x\" }";
-    assert!(has_patch(manifest));
+    assert!(has_patch(&manifest.parse().unwrap()));
 }
 
 #[test]
 fn workspace_dotted_patch_key_is_rejected() {
     let manifest = "patch.crates-io.sampledep.path = \"local\"\n[workspace]";
-    assert!(has_patch(manifest));
+    assert!(has_patch(&manifest.parse().unwrap()));
 }
 
 #[test]
 fn workspace_patch_heading_in_inert_text_is_allowed() {
     let manifest = "[workspace]\n# [patch.crates-io]\n[workspace.metadata]\nnotes = '''\n[patch.crates-io]\n'''";
-    assert!(!has_patch(manifest));
+    assert!(!has_patch(&manifest.parse().unwrap()));
 }
 
 #[test]
@@ -430,10 +534,70 @@ fn nested_cargo_config_patch_is_discovered() {
         "sub/.cargo/config.toml",
         b"[patch.crates-io]\nspin_on = { path = \"x\" }",
     );
-    let mut files = Vec::new();
-    find_cargo_configs(root.path(), &mut files);
-    assert_eq!(files, [config]);
-    assert!(has_patch(&fs::read_to_string(&files[0]).unwrap()));
+    assert_eq!(
+        check_cargo_patch_sources(root.path()),
+        Err(patch_error(&config))
+    );
+}
+
+#[test]
+fn cargo_config_checks_nested_includes_and_accepts_missing_optional_files() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        ".cargo/config.toml",
+        br#"
+        include = ["not-a-directory/../parts/config.toml", {path = "absent.toml", optional = true}]
+    "#,
+    );
+    write(
+        root.path(),
+        ".cargo/parts/config.toml",
+        br#"
+        [[include]]
+        path = "../../shared.toml"
+    "#,
+    );
+    let include = write(root.path(), "shared.toml", b"[build]\njobs = 2");
+    assert_eq!(check_cargo_patch_sources(root.path()), Ok(()));
+    fs::write(&include, b"[patch.crates-io]\nspin_on = { path = \"x\" }").unwrap();
+    assert_eq!(
+        check_cargo_patch_sources(root.path()),
+        Err(patch_error(&include))
+    );
+}
+
+#[test]
+fn cargo_configuration_symlinks_are_rejected_without_following_them() {
+    use std::os::unix::fs::symlink;
+
+    let root = tempfile::tempdir().unwrap();
+    let config = write(
+        root.path(),
+        ".cargo/config.toml",
+        b"include = ['parts/shared.toml']",
+    );
+    let linked = root.path().join(".cargo/parts");
+    symlink("missing-directory", &linked).unwrap();
+    assert_eq!(
+        check_cargo_patch_sources(root.path()),
+        Err(symlink_error(&linked))
+    );
+    fs::remove_file(linked).unwrap();
+    fs::remove_file(&config).unwrap();
+    symlink("../other.toml", &config).unwrap();
+    assert_eq!(
+        check_cargo_patch_sources(root.path()),
+        Err(symlink_error(&config))
+    );
+    fs::remove_file(config).unwrap();
+    let folder = root.path().join(".cargo");
+    fs::remove_dir(&folder).unwrap();
+    symlink("missing-directory", &folder).unwrap();
+    assert_eq!(
+        check_cargo_patch_sources(root.path()),
+        Err(symlink_error(&folder))
+    );
 }
 
 #[test]

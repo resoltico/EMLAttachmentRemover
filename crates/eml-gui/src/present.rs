@@ -1,5 +1,6 @@
 //! Stable native row identity and projection of accepted worker observations.
 use crate::{
+    preferences::SettingsStatus,
     state::{Batch, Kind, State},
     wording::{self as words},
 };
@@ -577,7 +578,18 @@ impl crate::DesktopController {
                 .borrow()
                 .as_ref()
                 .filter(|(_, at)| now_ms().saturating_sub(*at) < 6000)
-                .map_or(String::new(), |(notice, _)| notice.text().to_owned())
+                .map_or_else(
+                    || {
+                        if state != State::Empty
+                            && r.preferences.status() == SettingsStatus::Unsaved
+                        {
+                            wording::SETTINGS_UNSAVED.to_owned()
+                        } else {
+                            String::new()
+                        }
+                    },
+                    |(notice, _)| notice.text().to_owned(),
+                )
                 .into(),
             primary: if state == State::Stopped {
                 eml_core::vocabulary::CONTINUE_COPY.into()
@@ -606,7 +618,7 @@ impl crate::DesktopController {
                     })
                 {
                     eml_core::vocabulary::REPORT_CAPTURE_FAILED.into()
-                } else if r.preferences.unreadable() {
+                } else if r.preferences.status() == SettingsStatus::Unreadable {
                     wording::SETTINGS_UNREADABLE.into()
                 } else {
                     String::new()

@@ -193,7 +193,9 @@ Options:
   -V, --version  Print the version and exit
 ";
 
-pub(super) const SETTINGS_UNREADABLE: &str = "Saved settings couldn't be read, so copies are saved next to the originals. Choosing a save option replaces them.";
+pub(super) const SETTINGS_UNREADABLE: &str =
+    "Saved settings couldn't be read. Choose a save option to replace them.";
+pub(super) const SETTINGS_UNSAVED: &str = "Settings couldn't be saved. Your choices apply for this session. Choose a save option to try again.";
 pub(super) fn footer(state: State) -> String {
     match state {
         State::Stopped => "Continue checks existing copies and saves the remaining copies.".into(),

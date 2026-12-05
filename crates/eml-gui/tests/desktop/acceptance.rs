@@ -1962,7 +1962,7 @@ fn unreadable_settings_filter_and_action_scope_are_visible() {
     pump(&c, || !c.is_busy());
     assert_eq!(
         c.window().get_view().footer_notice,
-        "Saved settings couldn't be read, so copies are saved next to the originals. Choosing a save option replaces them."
+        "Saved settings couldn't be read. Choose a save option to replace them."
     );
     assert_eq!(c.window().get_view().primary, "Remove Attachments (2)");
     c.window().invoke_toggle_problems();
@@ -1977,6 +1977,44 @@ fn unreadable_settings_filter_and_action_scope_are_visible() {
     pump(&c, || !c.is_busy());
     assert!(c.window().get_view().footer_notice.is_empty());
 }
+#[test]
+fn failed_settings_save_keeps_session_choice_and_warns_until_retry_succeeds() {
+    init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let prefs_path = root.path().join("preferences.json");
+    fs::create_dir(&prefs_path).unwrap();
+    let original = write(&prefs_path, "marker", b"leave this directory intact");
+    let output = root.path().join("copies");
+    fs::create_dir(&output).unwrap();
+    let input = write(root.path(), "one.eml", ATTACHMENT);
+    let c = controller(root.path(), eml_core::run);
+    c.stage(vec![input]).unwrap();
+    pump(&c, || !c.is_busy());
+
+    c.set_destination(Some(output.clone()));
+    pump(&c, || !c.is_busy());
+    assert_eq!(c.window().get_view().destination, "copies");
+    assert!(c.window().get_view().notice.contains("OS error"));
+    assert_eq!(fs::read(&original).unwrap(), b"leave this directory intact");
+
+    let report = root.path().join("report.jsonl");
+    c.start_export(report.clone());
+    pump(&c, || report.is_file() && !c.is_busy());
+    mock_elapsed_time(Duration::from_secs(7));
+    c.tick();
+    let warning = "Settings couldn't be saved. Your choices apply for this session. Choose a save option to try again.";
+    assert_eq!(c.window().get_view().notice, warning);
+    assert_eq!(fs::read(original).unwrap(), b"leave this directory intact");
+
+    fs::rename(&prefs_path, root.path().join("previous-settings")).unwrap();
+    c.set_destination(Some(output.clone()));
+    pump(&c, || !c.is_busy());
+    assert!(c.window().get_view().notice.is_empty());
+    let saved = Preferences::load(prefs_path);
+    assert_eq!(saved.destination(), Some(output.as_path()));
+    assert_eq!(saved.last_report_folder(), Some(root.path()));
+}
+
 #[test]
 fn create_rejection_preserves_folder_recovery_without_dropping_inputs() {
     init_no_event_loop();
