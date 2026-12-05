@@ -352,7 +352,7 @@ fn secondary_about_and_license_details_support_copy_and_select_all() {
 }
 
 #[test]
-fn plain_shared_words() {
+fn shared_outcome_explanations_avoid_implementation_terms() {
     use eml_core::vocabulary::{Consequence::*, *};
     let mut texts: Vec<_> = [
         Published,
@@ -597,7 +597,7 @@ fn all_existing_has_no_repeated_part() {
     assert!(c.window().get_view().summary.is_empty());
 }
 #[test]
-fn one_list_s1_add_starts_exactly_one_read_only_request() {
+fn adding_an_email_starts_exactly_one_read_only_request() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let file = write(root.path(), "source.eml", ATTACHMENT);

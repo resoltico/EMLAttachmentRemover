@@ -869,7 +869,7 @@ fn absolute_requests_emit_paths_compatible_with_native_worker_navigation() {
 }
 
 #[test]
-fn cli_item_layout() {
+fn cli_omits_empty_attachment_counts_and_indents_item_details() {
     let root = root();
     fs::write(root.path().join("empty.eml"), b"").unwrap();
     fs::write(
@@ -883,16 +883,20 @@ fn cli_item_layout() {
         None,
     );
     let text = String::from_utf8(output.stdout).unwrap();
-    for line in text.lines() {
-        if line.starts_with("Not an email") || line.starts_with("No attachments") {
-            assert!(
-                !line.contains("→") && !line.contains("0 attachments"),
-                "{line}"
-            );
-        }
-        if line.starts_with(' ') {
-            assert!(line.starts_with(&" ".repeat(25)), "{line}");
-        }
+    for label in ["Not an email", "No attachments"] {
+        let line = text
+            .lines()
+            .find(|line| line.starts_with(label))
+            .unwrap_or_else(|| panic!("Missing {label:?} item in {text:?}"));
+        assert!(
+            !line.contains("→") && !line.contains("0 attachments"),
+            "{line}"
+        );
+    }
+    let mut details = text.lines().filter(|line| line.starts_with(' ')).peekable();
+    assert!(details.peek().is_some(), "Missing item details in {text:?}");
+    for line in details {
+        assert!(line.starts_with(&" ".repeat(25)), "{line}");
     }
 }
 

@@ -38,7 +38,12 @@ fn check_slint_notice(
             "slint uses commit {slint_commit}, but i-slint-compiler uses {compiler_commit}."
         ));
     }
-    for link in text.split("slint-ui/slint/blob/").skip(1) {
+    let mut links = text.split("slint-ui/slint/blob/").skip(1).peekable();
+    if links.peek().is_none() {
+        mismatches
+            .push("The notice is missing a Slint source link with the reviewed commit.".into());
+    }
+    for link in links {
         let commit = link.split('/').next().unwrap_or_default();
         if commit != slint_commit {
             mismatches.push(format!(
@@ -81,9 +86,10 @@ pub(crate) fn reviewed_slint_notice() -> Result<String> {
     let compiler_commit = compiler.commit()?;
     let mut digests = BTreeMap::new();
     for (path, _) in SLINT_GRAPHICS {
+        // Compute SHA-1 blob IDs independently of any surrounding Git repository.
         let digest = capture(
             Command::new("git")
-                .args(["hash-object", "--no-filters"])
+                .args(["--git-dir=", "hash-object", "--no-filters", "--"])
                 .arg(compiler.directory.join(path)),
         )?;
         digests.insert(path, digest);
@@ -253,6 +259,15 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(refusal.contains(&format!("A Slint source link uses commit {OTHER_COMMIT:?}")));
+    }
+
+    #[test]
+    fn notice_without_a_source_link_is_refused() {
+        let notice = NOTICE.lines().next().unwrap();
+        let refusal = check_slint_notice(notice, RELEASE, COMMIT, COMMIT, &reviewed_digests())
+            .unwrap_err()
+            .to_string();
+        assert!(refusal.contains("The notice is missing a Slint source link"));
     }
 
     #[test]
