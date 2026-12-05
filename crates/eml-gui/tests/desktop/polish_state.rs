@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn t1_settlement_without_busy_work_is_rendered_on_next_tick() {
+fn settlement_without_busy_work_is_rendered_on_next_tick() {
     use std::time::{Duration, Instant};
     i_slint_backend_testing::init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
@@ -43,7 +43,7 @@ fn t1_settlement_without_busy_work_is_rendered_on_next_tick() {
 }
 
 #[test]
-fn t1_batch_transitions_advance_revision() {
+fn batch_transitions_advance_revision() {
     let mut b = Batch::default();
     let mut before = b.revision();
     b.add(vec!["/mail.eml".into()]);
@@ -57,7 +57,7 @@ fn t1_batch_transitions_advance_revision() {
 }
 
 #[test]
-fn t4_states_map_to_exported_enums_without_integer_contracts() {
+fn states_map_to_exported_enums_without_integer_contracts() {
     for (state, expected) in [
         (State::Empty, BatchState::Empty),
         (State::Checking, BatchState::Checking),

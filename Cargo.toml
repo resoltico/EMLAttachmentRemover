@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/eml-message", "crates/eml-core", "crates/eml-protocol", "crates/eml-cli", "crates/eml-gui", "crates/spin-on", "xtask"]
+members = ["crates/eml-message", "crates/eml-core", "crates/eml-protocol", "crates/eml-cli", "crates/eml-gui", "xtask"]
 exclude = ["fuzz"]
 resolver = "3"
 
@@ -51,7 +51,3 @@ strip = true
 [profile.mutants]
 inherits = "test"
 debug = false
-
-[patch.crates-io]
-# Slint executor without archived pin-utils.
-spin_on = { path = "crates/spin-on" }

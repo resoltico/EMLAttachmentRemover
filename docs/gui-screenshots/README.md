@@ -13,7 +13,7 @@ From the workspace root on macOS or Linux:
 
 ```sh
 GUI_CAPTURE_DIR="$PWD/target/ui-captures" cargo test --locked -p eml-gui --test desktop \
-  acceptance::s20_capture_one_list_states -- --ignored --exact --nocapture
+  acceptance::capture_one_list_states -- --ignored --exact --nocapture
 ```
 
 This selects the capture producer alone. Cargo can compile missing or changed
@@ -22,7 +22,7 @@ invocation is available, run it directly:
 
 ```sh
 GUI_CAPTURE_DIR=/absolute/output/folder /absolute/path/to/desktop-test-executable \
-  --ignored --exact acceptance::s20_capture_one_list_states --nocapture
+  --ignored --exact acceptance::capture_one_list_states --nocapture
 ```
 
 Keep the source revision, target, compiler and renderer information with the

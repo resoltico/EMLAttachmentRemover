@@ -35,7 +35,7 @@ fn facts() -> OutcomeFacts {
     }
 }
 #[test]
-fn u2_outcomes_preserve_qualified_rules_and_typed_failures() {
+fn outcomes_preserve_qualified_rules_and_typed_failures() {
     let mut f = facts();
     assert_eq!(Outcome::from(&f, 1), Outcome::CopySaved);
     assert_eq!(Outcome::from(&f, 0), Outcome::CopiedAsIs);
@@ -95,7 +95,7 @@ fn u2_outcomes_preserve_qualified_rules_and_typed_failures() {
     assert_eq!(Outcome::from(&f, 1), Outcome::Unknown);
 }
 #[test]
-fn u2_totals_sizes_and_unnamed_parts() {
+fn totals_sizes_and_unnamed_parts() {
     for (n, expected) in [
         (999, "999 B"),
         (1000, "1.0 kB"),
@@ -500,7 +500,7 @@ fn headline_stopped_omits_zero_counts() {
 }
 
 #[test]
-fn v4_plain_failure_has_no_redundant_no_publication() {
+fn plain_failure_has_no_redundant_no_publication() {
     let mut f = facts();
     f.result = ResultKind::Failed;
     f.publication = Publication::NotPublished;
@@ -514,7 +514,7 @@ fn v4_plain_failure_has_no_redundant_no_publication() {
 }
 
 #[test]
-fn w6_existing_headline_does_not_repeat_its_count() {
+fn existing_headline_does_not_repeat_its_count() {
     let totals = BatchTotals::from([(Some(Outcome::AlreadyExists), 0, None); 2], 0);
     let h = totals.headline(HeadlineMode::Done {
         incomplete_create: false,
@@ -524,7 +524,7 @@ fn w6_existing_headline_does_not_repeat_its_count() {
 }
 
 #[test]
-fn y5_headlines_count_failures_and_keep_existing_success() {
+fn headlines_count_failures_and_keep_existing_success() {
     for existing in [false, true] {
         let good = if existing {
             Outcome::AlreadyExists

@@ -8,15 +8,14 @@ The output includes the selected compiler's complete Rust standard-library
 copyright HTML from its sysroot. `legal/about.toml` selects accepted licenses;
 `deny.toml` checks workspace dependency policy, including development inputs.
 
-Slint 1.19.0 is selected under its upstream `GPL-3.0-only` option, compatible
+The [Slint graphics notice](slint/graphics-notices.txt) records the reviewed Slint
+release and upstream commit. The Slint manifest at that commit identifies its
+license options. The generator includes the selected `GPL-3.0-only` text, compatible
 with the original AGPL-3.0-only project modules under
 [section 13 of GPLv3](https://www.gnu.org/licenses/gpl-3.0.html#section13) and
 [AGPLv3](https://www.gnu.org/licenses/agpl-3.0.html#section13).
-The [pinned Slint manifest](https://github.com/slint-ui/slint/blob/e436f546f71481d786cbc2a74316b1be1ef678c1/api/rs/slint/Cargo.toml)
-identifies its alternatives; the generator includes its selected GPL text.
-The AboutSlint widget embeds badge SVGs under separate
-CC-BY-ND-4.0 terms in Slint 1.19.0's
-[pinned upstream metadata](https://github.com/slint-ui/slint/blob/e436f546f71481d786cbc2a74316b1be1ef678c1/REUSE.toml).
+The upstream `REUSE.toml` at that commit gives the separate CC-BY-ND-4.0 terms
+for the badge SVGs in AboutSlint.
 App notices also include `slint/graphics-notices.txt` and the complete
 `slint/CC-BY-ND-4.0.txt`: these identify the badges and the Apache-2.0 Material
 Icons submenu arrow embedded by the Cupertino widgets. Preserve the branding,

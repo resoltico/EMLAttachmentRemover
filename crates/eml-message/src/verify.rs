@@ -587,7 +587,7 @@ mod tests {
         }
     }
     #[test]
-    fn z2_compare_rejects_retained_epilogues_and_changed_suffixes() {
+    fn compare_rejects_retained_epilogues_and_changed_suffixes() {
         let control = RunControl::default();
         let message = source(&control);
         let proof = authorize_deletions(&message, &[], &control).unwrap();
