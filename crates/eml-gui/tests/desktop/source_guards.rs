@@ -4,7 +4,7 @@ use i_slint_compiler::{
     diagnostics::BuildDiagnostics,
     parser::{self, SyntaxKind, SyntaxNode},
 };
-use std::{collections::HashSet, path::Component};
+use std::{collections::HashSet, os::unix::fs::MetadataExt, path::Component};
 use syn::visit::Visit;
 
 fn readable(value: &str) -> bool {
@@ -384,7 +384,10 @@ fn check_cargo_patch_sources(root: &Path) -> Result<(), String> {
     let mut pending: Vec<_> = files.into_iter().map(|path| (path, true)).collect();
     let mut visited = HashSet::new();
     while let Some((path, optional)) = pending.pop() {
-        if !path.starts_with(root) || visited.contains(&path) {
+        let Some(path) = worktree_config_path(root, &path)? else {
+            continue;
+        };
+        if visited.contains(&path) {
             continue;
         }
         let Some(mut table) = read_cargo_table(root, &path)? else {
@@ -441,6 +444,41 @@ fn resolve_include(config: &Path, include: &Path) -> PathBuf {
         }
     }
     resolved
+}
+
+fn worktree_config_path(root: &Path, path: &Path) -> Result<Option<PathBuf>, String> {
+    if path.starts_with(root) {
+        return Ok(Some(path.to_owned()));
+    }
+
+    // The common prefix already names a worktree ancestor. Inspect only the
+    // divergent components, and stop at links rather than looking through them.
+    let (common, suffix) = root
+        .ancestors()
+        .find_map(|ancestor| {
+            path.strip_prefix(ancestor)
+                .ok()
+                .map(|suffix| (ancestor, suffix))
+        })
+        .unwrap();
+    let root_metadata = fs::symlink_metadata(root)
+        .map_err(|error| format!("Cannot inspect {}: {error}", root.display()))?;
+    let mut prefix = common.to_path_buf();
+    let mut components = suffix.components();
+    while let Some(component) = components.next() {
+        prefix.push(component);
+        match fs::symlink_metadata(&prefix) {
+            Ok(metadata) if metadata.is_dir() => {
+                if (metadata.dev(), metadata.ino()) == (root_metadata.dev(), root_metadata.ino()) {
+                    return Ok(Some(root.join(components.as_path())));
+                }
+            }
+            Ok(_) => return Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("Cannot inspect {}: {error}", prefix.display())),
+        }
+    }
+    Ok(None)
 }
 
 fn read_cargo_table(root: &Path, path: &Path) -> Result<Option<toml::Table>, String> {
@@ -565,6 +603,32 @@ fn cargo_config_checks_nested_includes_and_accepts_missing_optional_files() {
         check_cargo_patch_sources(root.path()),
         Err(patch_error(&include))
     );
+}
+
+#[test]
+fn cargo_include_containment_uses_directory_identity() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("Repo");
+    let other_spelling = parent.path().join("repo");
+    let patch = b"[patch.crates-io]\nspin_on = { path = \"x\" }";
+    write(
+        &root,
+        ".cargo/config.toml",
+        b"include = ['../../repo/patch.toml']",
+    );
+    let included = write(&root, "patch.toml", b"[build]\njobs = 2");
+
+    if other_spelling.exists() {
+        assert_eq!(check_cargo_patch_sources(&root), Ok(()));
+        fs::write(&included, patch).unwrap();
+        assert_eq!(
+            check_cargo_patch_sources(&root),
+            Err(patch_error(&included))
+        );
+    } else {
+        write(&other_spelling, "patch.toml", patch);
+        assert_eq!(check_cargo_patch_sources(&root), Ok(()));
+    }
 }
 
 #[test]
