@@ -1173,9 +1173,9 @@ pub fn results_cover_inventory(
 
 /// Canonical save-folder recovery wording for both front ends.
 pub fn output_folder_unavailable(path: &std::path::Path) -> String {
+    let path = crate::display::DisplayPath::new(path);
     format!(
-        "The save folder isn't available: {}. Reconnect it or choose another folder.",
-        crate::display::DisplayPath::new(path)
+        "The save folder isn't available: {path}. Check that it exists and is connected, or choose another folder."
     )
 }
 /// Known native write causes; unknown causes retain generic core guidance.

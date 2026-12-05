@@ -1915,7 +1915,7 @@ fn request_banner_uses_the_plain_folder_explanation() {
     c.stage(vec![input]).unwrap();
     pump(&c, || !c.is_busy());
     assert!(c.window().get_view().banner.contains(&format!(
-        "The save folder isn't available: {}. Reconnect it or choose another folder.",
+        "The save folder isn't available: {}. Check that it exists and is connected, or choose another folder.",
         missing.display()
     )));
 }
@@ -1949,7 +1949,11 @@ fn unavailable_destination_keeps_checked_rows_and_disables_create() {
 fn unreadable_settings_filter_and_action_scope_are_visible() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
-    fs::write(root.path().join("preferences.json"), b"{broken").unwrap();
+    fs::write(
+        root.path().join("preferences.json"),
+        br#"{"recent_destinations":[],"last_destination":{"encoding":"unix-bytes","base64":"L3RtcA=="}}"#,
+    )
+    .unwrap();
     write(root.path(), "one.eml", ATTACHMENT);
     write(root.path(), "two.eml", ATTACHMENT);
     write(root.path(), "bad.eml", b"");
@@ -1958,7 +1962,7 @@ fn unreadable_settings_filter_and_action_scope_are_visible() {
     pump(&c, || !c.is_busy());
     assert_eq!(
         c.window().get_view().footer_notice,
-        "Saved settings couldn't be read; using Next to originals."
+        "Saved settings couldn't be read, so copies are saved next to the originals. Choosing a save option replaces them."
     );
     assert_eq!(c.window().get_view().primary, "Remove Attachments (2)");
     c.window().invoke_toggle_problems();

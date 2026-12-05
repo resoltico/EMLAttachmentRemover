@@ -350,10 +350,27 @@ fn controls_reject_expression_colours_and_comment_only_references() {
 }
 
 #[test]
-fn workspace_patches_no_dependencies() {
+fn cargo_patches_are_absent() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let text = fs::read_to_string(root.join("Cargo.toml")).unwrap();
-    assert!(!has_patch(&text), "Unsupported top-level Cargo patch key");
+    let mut files = vec![root.join("Cargo.toml"), root.join("fuzz/Cargo.toml")];
+    find_cargo_configs(&root, &mut files);
+    files.sort();
+    for path in files {
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => panic!("Cannot inspect {}: {error}", path.display()),
+        };
+        if metadata.is_file() {
+            let text = fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("Cannot read {}: {error}", path.display()));
+            assert!(
+                !has_patch(&text),
+                "Unsupported top-level Cargo patch key in {}",
+                path.display()
+            );
+        }
+    }
     for entry in fs::read_dir(root.join("crates")).unwrap() {
         assert!(
             !entry
@@ -365,9 +382,25 @@ fn workspace_patches_no_dependencies() {
     }
 }
 
-fn has_patch(manifest: &str) -> bool {
-    toml::from_str::<toml::Table>(manifest)
-        .expect("valid workspace manifest")
+fn find_cargo_configs(directory: &Path, files: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(directory).unwrap() {
+        let entry = entry.unwrap();
+        let kind = entry.file_type().unwrap();
+        let name = entry.file_name();
+        if kind.is_dir() && name != ".git" && name != "target" {
+            find_cargo_configs(&entry.path(), files);
+        } else if kind.is_file()
+            && directory.ends_with(".cargo")
+            && (name == "config.toml" || name == "config")
+        {
+            files.push(entry.path());
+        }
+    }
+}
+
+fn has_patch(text: &str) -> bool {
+    toml::from_str::<toml::Table>(text)
+        .expect("valid Cargo TOML")
         .contains_key("patch")
 }
 
@@ -387,6 +420,20 @@ fn workspace_dotted_patch_key_is_rejected() {
 fn workspace_patch_heading_in_inert_text_is_allowed() {
     let manifest = "[workspace]\n# [patch.crates-io]\n[workspace.metadata]\nnotes = '''\n[patch.crates-io]\n'''";
     assert!(!has_patch(manifest));
+}
+
+#[test]
+fn nested_cargo_config_patch_is_discovered() {
+    let root = tempfile::tempdir().unwrap();
+    let config = write(
+        root.path(),
+        "sub/.cargo/config.toml",
+        b"[patch.crates-io]\nspin_on = { path = \"x\" }",
+    );
+    let mut files = Vec::new();
+    find_cargo_configs(root.path(), &mut files);
+    assert_eq!(files, [config]);
+    assert!(has_patch(&fs::read_to_string(&files[0]).unwrap()));
 }
 
 #[test]

@@ -2,8 +2,9 @@
 
 The workspace manifest owns the only maintained release version;
 `eml_core::product` owns names and shared source-identity formatting.
-The CLI and GUI `--version` retain a supplied full source revision; About uses
-its first 12 characters. There is no separate manually maintained build counter.
+The CLI and GUI accept `--help` for usage and `--version` for version information.
+Their version output retains a supplied full source revision. About uses its first
+12 characters. There is no separate manually maintained build counter.
 The compiler comes from rust-toolchain.toml and developer tools from xtask/tools.toml. Distribution requires native platform
 linkers; macOS uses Command Line Tools rather than a full Xcode installation.
 

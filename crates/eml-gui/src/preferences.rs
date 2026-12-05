@@ -94,7 +94,8 @@ pub struct Preferences {
     unreadable: bool,
 }
 impl Preferences {
-    /// Load defaults when settings cannot be read or decoded, silently.
+    /// Load defaults when settings are missing, unreadable, or invalid.
+    /// Report unreadable or invalid settings through [Self::unreadable].
     pub fn load(path: PathBuf) -> Self {
         let (settings, unreadable) = match fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
