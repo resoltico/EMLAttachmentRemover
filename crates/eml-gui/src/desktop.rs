@@ -1,5 +1,11 @@
 //! Native desktop startup and event-loop ownership shared with adapter probes.
-use crate::{DesktopController, ingress, platform, preferences::Preferences};
+use crate::{
+    DesktopController,
+    ingress::{self, LaunchRequest},
+    platform,
+    preferences::Preferences,
+    wording,
+};
 use slint::ComponentHandle;
 use std::io::Write;
 /// Run the native desktop, keeping Slint on its calling thread and core work on workers.
@@ -14,15 +20,23 @@ pub fn run_desktop(
     + Sync
     + 'static,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
-    if arguments.len() == 1 && (arguments[0] == "--version" || arguments[0] == "-V") {
-        writeln!(
-            std::io::stdout().lock(),
-            "emlattachmentremover-gui {}",
-            eml_core::product::VERSION_WITH_REVISION.as_str()
-        )?;
-        return Ok(());
-    }
+    let arguments = match ingress::launch_request(std::env::args_os().skip(1).collect()) {
+        LaunchRequest::Version => {
+            writeln!(
+                std::io::stdout().lock(),
+                "emlattachmentremover-gui {}",
+                eml_core::product::VERSION_WITH_REVISION.as_str()
+            )?;
+            return Ok(());
+        }
+        LaunchRequest::Help => {
+            std::io::stdout()
+                .lock()
+                .write_all(wording::LAUNCH_HELP.as_bytes())?;
+            return Ok(());
+        }
+        LaunchRequest::Documents(arguments) => arguments,
+    };
     let home = dirs::home_dir().ok_or(crate::HOME_UNAVAILABLE)?;
     let preferences = Preferences::load(Preferences::default_path()?);
     let controller = DesktopController::new(runner, home, preferences)?;
