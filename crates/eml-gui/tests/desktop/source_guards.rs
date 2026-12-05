@@ -246,11 +246,11 @@ fn ui_sources() -> Vec<(PathBuf, SyntaxNode)> {
         .collect()
 }
 #[test]
-fn u1_rust_words_have_one_owner() {
+fn rust_words_have_one_owner() {
     inspect_rust(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
 }
 #[test]
-fn u1_slint_has_no_readable_literals() {
+fn slint_has_no_readable_literals() {
     for (path, node) in ui_sources() {
         assert!(
             slint_words(&node).is_empty(),
@@ -260,7 +260,7 @@ fn u1_slint_has_no_readable_literals() {
     }
 }
 #[test]
-fn u4_visual_literals_are_rejected() {
+fn visual_literals_are_rejected() {
     for (path, node) in ui_sources() {
         assert!(
             !node
@@ -281,7 +281,7 @@ fn u4_visual_literals_are_rejected() {
     }
 }
 #[test]
-fn u4_unused_tokens_are_rejected() {
+fn unused_tokens_are_rejected() {
     let sources: Vec<_> = ui_sources().into_iter().map(|(_, node)| node).collect();
     let theme = slint(
         &fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/theme.slint")).unwrap(),
@@ -289,7 +289,7 @@ fn u4_unused_tokens_are_rejected() {
     assert_eq!(unused_tokens(&theme, &sources), Vec::<String>::new());
 }
 #[test]
-fn u1_controls_reject_comment_raw_multiline_and_macro_bypasses() {
+fn controls_reject_comment_raw_multiline_and_macro_bypasses() {
     for source in [
         r#"const S: &str = "Copy created"; // reason = bypass"#,
         "const S: &str = \"copy\ncreated\";",
@@ -318,7 +318,7 @@ fn u1_controls_reject_comment_raw_multiline_and_macro_bypasses() {
     assert!(slint_words(&slint(r#"import { TextEdit } from "std-widgets.slint"; export component X inherits Text { text: "⚠"; }"#)).is_empty());
 }
 #[test]
-fn u4_controls_reject_expression_colours_and_comment_only_references() {
+fn controls_reject_expression_colours_and_comment_only_references() {
     for binding in [
         "width: 175px;",
         "font-size: 12px;",
@@ -350,20 +350,10 @@ fn u4_controls_reject_expression_colours_and_comment_only_references() {
 }
 
 #[test]
-fn v1_no_toolkit_fork() {
+fn workspace_patches_no_dependencies() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let text = fs::read_to_string(root.join("Cargo.toml")).unwrap();
-    let patches = text.split("[patch.crates-io]").nth(1).unwrap_or("");
-    for line in patches
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-    {
-        assert!(
-            line.starts_with("spin_on ="),
-            "Unsupported toolkit patch: {line}"
-        );
-    }
+    assert!(!has_patch(&text), "Unsupported top-level Cargo patch key");
     for entry in fs::read_dir(root.join("crates")).unwrap() {
         assert!(
             !entry
@@ -375,8 +365,32 @@ fn v1_no_toolkit_fork() {
     }
 }
 
+fn has_patch(manifest: &str) -> bool {
+    toml::from_str::<toml::Table>(manifest)
+        .expect("valid workspace manifest")
+        .contains_key("patch")
+}
+
 #[test]
-fn w1_front_ends_do_not_depend_on_each_other() {
+fn workspace_patch_table_is_rejected() {
+    let manifest = "[patch.crates-io]\nspin_on = { path = \"x\" }";
+    assert!(has_patch(manifest));
+}
+
+#[test]
+fn workspace_dotted_patch_key_is_rejected() {
+    let manifest = "patch.crates-io.sampledep.path = \"local\"\n[workspace]";
+    assert!(has_patch(manifest));
+}
+
+#[test]
+fn workspace_patch_heading_in_inert_text_is_allowed() {
+    let manifest = "[workspace]\n# [patch.crates-io]\n[workspace.metadata]\nnotes = '''\n[patch.crates-io]\n'''";
+    assert!(!has_patch(manifest));
+}
+
+#[test]
+fn front_ends_do_not_depend_on_each_other() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let output = std::process::Command::new("cargo")
         .args(["metadata", "--no-deps", "--format-version", "1"])
@@ -426,7 +440,7 @@ fn rust_sources(root: &Path) -> Vec<PathBuf> {
     paths
 }
 #[test]
-fn w3_rows_do_not_decode_protocol_records() {
+fn rows_do_not_decode_protocol_records() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for path in rust_sources(&root.join("src")) {
         if path.ends_with("preferences.rs") {
@@ -449,7 +463,7 @@ fn w3_rows_do_not_decode_protocol_records() {
 }
 
 #[test]
-fn x1_protocol_has_no_core_outcome_converter_or_wire_lookup() {
+fn protocol_has_no_core_outcome_converter_or_wire_lookup() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     assert!(
         !root.join("crates/eml-protocol/src/observation.rs").exists(),
@@ -510,7 +524,7 @@ impl<'ast> Visit<'ast> for ProtocolImports {
     }
 }
 #[test]
-fn x4_gui_protocol_imports_are_only_report_output() {
+fn gui_protocol_imports_are_only_report_output() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for path in rust_sources(&root.join("src")) {
         let mut imports = ProtocolImports::default();
@@ -535,7 +549,7 @@ fn x4_gui_protocol_imports_are_only_report_output() {
 }
 
 #[test]
-fn x4_qualified_report_constructor_is_an_allowed_item() {
+fn qualified_report_constructor_is_an_allowed_item() {
     let mut imports = ProtocolImports::default();
     imports.visit_file(&syn::parse_quote! {
         fn report() { let _ = eml_protocol::BoundedEventBuffer::new(1); }

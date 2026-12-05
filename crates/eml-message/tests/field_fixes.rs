@@ -21,7 +21,7 @@ fn stripping_stale_fields_preserves_the_retained_header_framing() {
     assert_eq!(prepared.stripped_fields(), ["content-length", "lines"]);
 }
 #[test]
-fn y2_root_and_nested_epilogues_leave_only_message_parts() {
+fn root_and_nested_epilogues_leave_only_message_parts() {
     let source = b"Content-Type: multipart/mixed; boundary=O\r\n\r\npreamble\r\n--O\r\nContent-Type: multipart/mixed; boundary=I\r\n\r\n--I\r\n\r\nbody\r\n--I--\r\nhidden-inner\r\n--O--\r\nhidden-outer";
     let expected = b"Content-Type: multipart/mixed; boundary=O\r\n\r\npreamble\r\n--O\r\nContent-Type: multipart/mixed; boundary=I\r\n\r\n--I\r\n\r\nbody\r\n--I--\r\n--O--\r\n";
     let message = prepare_message(source, &RunControl::default()).unwrap();
@@ -42,7 +42,7 @@ fn y2_root_and_nested_epilogues_leave_only_message_parts() {
     assert!(again.removed().is_empty());
 }
 #[test]
-fn y2_field_epilogue_metadata_counts_exact_source_bytes() {
+fn field_epilogue_metadata_counts_exact_source_bytes() {
     let input = include_bytes!("../../../tests/contract/mime/inputs/16-content-after-end.eml");
     let expected = include_bytes!("../../../tests/contract/mime/golden/16-content-after-end.eml");
     let message = prepare_message(input, &RunControl::default()).unwrap();
@@ -64,7 +64,7 @@ fn y2_field_epilogue_metadata_counts_exact_source_bytes() {
 }
 
 #[test]
-fn z1_mixed_line_endings_keep_the_enclosing_framing() {
+fn mixed_line_endings_keep_the_enclosing_framing() {
     let input =
         include_bytes!("../../../tests/contract/mime/inputs/19-mixed-line-ending-epilogue.eml");
     let expected =

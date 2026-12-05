@@ -60,6 +60,7 @@ The GUI library and testing backend support macOS and Linux. Windows supports
 core and the CLI only. The native GUI uses Slint's Winit backend on macOS only.
 Slint compilation selects language edition 1.19 explicitly; the exact toolkit
 version is declared in [the GUI manifest](crates/eml-gui/Cargo.toml).
+Follow the [Slint upgrade steps](docs/release.md#upgrade-slint) when changing it.
 The published toolkit requires its `compat-1-18` Cargo feature marker to compile;
 that empty marker does not select the language edition.
 On Windows, exclude `eml-gui` from workspace commands and use `--target` with your native MSVC triple so host procedural macros

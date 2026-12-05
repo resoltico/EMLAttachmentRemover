@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/eml-message", "crates/eml-core", "crates/eml-protocol", "crates/eml-cli", "crates/eml-gui", "crates/spin-on", "xtask"]
+members = ["crates/eml-message", "crates/eml-core", "crates/eml-protocol", "crates/eml-cli", "crates/eml-gui", "xtask"]
 exclude = ["fuzz"]
 resolver = "3"
 
@@ -19,6 +19,7 @@ serde_json = "1.0.154"
 tempfile = "3.27.0"
 clap = { version = "4.6.10", features = ["derive"] }
 ctrlc = { version = "3.5.3", features = ["termination"] }
+toml = "1.2.3"
 
 [workspace.lints.rust]
 warnings = "deny"
@@ -51,7 +52,3 @@ strip = true
 [profile.mutants]
 inherits = "test"
 debug = false
-
-[patch.crates-io]
-# Slint executor without archived pin-utils.
-spin_on = { path = "crates/spin-on" }

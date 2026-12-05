@@ -363,7 +363,7 @@ mod tests {
     }
 
     #[test]
-    fn y6_write_explanations_follow_typed_native_causes() {
+    fn write_explanations_follow_typed_native_causes() {
         #[cfg(unix)]
         let cases = [
             (

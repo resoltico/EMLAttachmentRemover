@@ -1,13 +1,18 @@
 # Applies to normal, build, dev, fuzz and repository-tool dependency graphs.
 [advisories]
 unmaintained = "all"
+yanked = "deny"
 ignore = [
-  { id = "RUSTSEC-2026-0543", reason = "RustSec reports chrono as unmaintained. Published Slint 1.19.1 requires it. Remove this exception when chrono leaves the dependency graph." },
+  { id = "RUSTSEC-2026-0441", reason = "RustSec reports pin-utils as unmaintained. Slint's spin_on executor requires it. Remove this exception when pin-utils leaves the dependency graph." },
+  { id = "RUSTSEC-2026-0543", reason = "RustSec reports chrono as unmaintained. Slint, report file names and archive timestamps use it. Remove this exception when chrono leaves the dependency graph." },
 ]
 
 # Repository/tool approval is distinct from the shipped target notice closure.
 # BSL-1.0 is already accepted for shipped binaries in legal/about.toml.
 [licenses]
+# Several graphs share this policy, so some allowed licenses and exceptions are absent from individual graphs.
+unused-allowed-license = "allow"
+unused-license-exception = "allow"
 allow = ["AGPL-3.0-only", "GPL-3.0-only", "MPL-2.0", "MIT", "Apache-2.0", "BSD-3-Clause", "Unicode-3.0", "ISC", "Zlib", "Apache-2.0 WITH LLVM-exception", "BSL-1.0"]
 exceptions = [
   { crate = "arrayref@0.3.9", allow = ["BSD-2-Clause"] },

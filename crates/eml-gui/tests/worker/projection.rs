@@ -232,7 +232,7 @@ fn view(items: Vec<SettledItem>, kind: Kind) -> Rc<crate::DesktopController> {
     c
 }
 #[test]
-fn u1_s5_every_core_outcome_and_error_label_reaches_the_view() {
+fn every_core_outcome_and_error_label_reaches_the_view() {
     i_slint_backend_testing::init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let mut create = vec![
@@ -301,7 +301,7 @@ fn u1_s5_every_core_outcome_and_error_label_reaches_the_view() {
     }
 }
 #[test]
-fn u11_rows_follow_core_indices_not_filename_or_arrival_order() {
+fn rows_follow_core_indices_not_filename_or_arrival_order() {
     i_slint_backend_testing::init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let names = ["mail10.eml", "mail2.eml", "mail1.eml"];
@@ -346,7 +346,7 @@ fn u11_rows_follow_core_indices_not_filename_or_arrival_order() {
     );
 }
 #[test]
-fn s5_s10_receipts_govern_reveal_and_cleanup_details_keep_native_facts() {
+fn receipts_govern_reveal_and_cleanup_details_keep_native_facts() {
     i_slint_backend_testing::init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     for (outcome, expected) in [

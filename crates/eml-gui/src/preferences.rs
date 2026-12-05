@@ -210,7 +210,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn x3_native_destination_recents_and_report_folder_survive_reload() {
+    fn native_destination_recents_and_report_folder_survive_reload() {
         use std::{ffi::OsString, os::unix::ffi::OsStringExt};
         let root = tempfile::tempdir().unwrap();
         assert!(

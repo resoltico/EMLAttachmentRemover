@@ -702,7 +702,7 @@ fn root_admission_agrees_across_create_check_and_request_without_touching_existi
 }
 
 #[test]
-fn u3_plain_outcomes_and_diagnostics_preserve_process_exit_contract() {
+fn plain_outcomes_and_diagnostics_preserve_process_exit_contract() {
     let root = root();
     fs::write(root.path().join("one.eml"), INPUT).unwrap();
     fs::write(
@@ -869,7 +869,7 @@ fn absolute_requests_emit_paths_compatible_with_native_worker_navigation() {
 }
 
 #[test]
-fn v9_cli_item_layout() {
+fn cli_omits_empty_attachment_counts_and_indents_item_details() {
     let root = root();
     fs::write(root.path().join("empty.eml"), b"").unwrap();
     fs::write(
@@ -883,21 +883,25 @@ fn v9_cli_item_layout() {
         None,
     );
     let text = String::from_utf8(output.stdout).unwrap();
-    for line in text.lines() {
-        if line.starts_with("Not an email") || line.starts_with("No attachments") {
-            assert!(
-                !line.contains("→") && !line.contains("0 attachments"),
-                "{line}"
-            );
-        }
-        if line.starts_with(' ') {
-            assert!(line.starts_with(&" ".repeat(25)), "{line}");
-        }
+    for label in ["Not an email", "No attachments"] {
+        let line = text
+            .lines()
+            .find(|line| line.starts_with(label))
+            .unwrap_or_else(|| panic!("Missing {label:?} item in {text:?}"));
+        assert!(
+            !line.contains("→") && !line.contains("0 attachments"),
+            "{line}"
+        );
+    }
+    let mut details = text.lines().filter(|line| line.starts_with(' ')).peekable();
+    assert!(details.peek().is_some(), "Missing item details in {text:?}");
+    for line in details {
+        assert!(line.starts_with(&" ".repeat(25)), "{line}");
     }
 }
 
 #[test]
-fn v3_cli_final_line_uses_shared_verdict_and_parts() {
+fn cli_final_line_uses_shared_verdict_and_parts() {
     use eml_core::vocabulary::{BatchTotals, HeadlineMode, Outcome};
     let root = root();
     fs::write(root.path().join("one.eml"), INPUT).unwrap();
@@ -959,7 +963,7 @@ fn v3_cli_final_line_uses_shared_verdict_and_parts() {
 }
 
 #[test]
-fn y1_help_and_usage_are_exact_prose() {
+fn help_and_usage_are_exact_prose() {
     let root = root();
     let help = invoke(root.path(), &["--help"], None);
     assert_eq!(help.stdout, include_bytes!("support/field-help.txt"));
@@ -968,7 +972,7 @@ fn y1_help_and_usage_are_exact_prose() {
     assert_eq!(usage.stderr, include_bytes!("support/field-usage.txt"));
 }
 #[test]
-fn y2_mailbox_and_after_end_payloads_cannot_survive_in_copies() {
+fn mailbox_and_after_end_payloads_cannot_survive_in_copies() {
     let root = root();
     for (name, wire) in [
         (
@@ -998,7 +1002,7 @@ fn y2_mailbox_and_after_end_payloads_cannot_survive_in_copies() {
     );
 }
 #[test]
-fn y2_epilogue_payload_is_removed_and_reported() {
+fn epilogue_payload_is_removed_and_reported() {
     let root = root();
     fs::write(
         root.path().join("epilogue.eml"),
@@ -1027,7 +1031,7 @@ fn y2_epilogue_payload_is_removed_and_reported() {
     );
 }
 #[test]
-fn y3_unavailable_save_folder_has_one_plain_core_explanation() {
+fn unavailable_save_folder_has_one_plain_core_explanation() {
     let root = root();
     fs::write(root.path().join("a.eml"), INPUT).unwrap();
     let missing = root.path().join("missing");
@@ -1043,7 +1047,7 @@ fn y3_unavailable_save_folder_has_one_plain_core_explanation() {
     assert!(!root.path().join("a.no-attachments.eml").exists());
 }
 #[test]
-fn y6_damaged_mail_has_different_guidance_from_non_mail() {
+fn damaged_mail_has_different_guidance_from_non_mail() {
     let root = root();
     fs::write(
         root.path().join("damaged.eml"),
@@ -1077,7 +1081,7 @@ fn y6_damaged_mail_has_different_guidance_from_non_mail() {
 }
 
 #[test]
-fn y7_request_document_names_the_reason_once() {
+fn request_document_names_the_reason_once() {
     let root = root();
     for (wire, reason) in [
         (
@@ -1105,7 +1109,7 @@ fn y7_request_document_names_the_reason_once() {
 }
 
 #[test]
-fn z6_failure_labels_and_file_destination_are_truthful() {
+fn cli_failure_labels_and_file_destination_are_truthful() {
     let root = root();
     fs::write(root.path().join("empty.eml"), b"").unwrap();
     fs::write(

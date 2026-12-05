@@ -7,9 +7,22 @@ its first 12 characters. There is no separate manually maintained build counter.
 The compiler comes from rust-toolchain.toml and developer tools from xtask/tools.toml. Distribution requires native platform
 linkers; macOS uses Command Line Tools rather than a full Xcode installation.
 
-When upgrading pinned Slint, re-verify native Edit → Copy and Select All routing in
+## Upgrade Slint
+
+Move all `slint*` and `i-slint-*` requirements together to the same exact version.
+The GUI and its tests use Slint internals (`i_slint_core` and
+`slint::private_unstable_api`) that were verified against that version.
+Re-verify native Edit → Copy and Select All routing in
 [`text_commands.rs`](../crates/eml-gui/src/text_commands.rs), including its private
 `i_slint_core` focus and popup access.
+
+Review the embedded-graphics attribution and upstream `REUSE.toml` at the new
+release's commit. Update the [Slint graphics notice](../legal/slint/graphics-notices.txt)
+and update the reviewed blob IDs in [the notice check](../xtask/src/notices.rs)
+for any changed graphics. App notice generation and `cargo xtask lint` check
+the release, commit, graphic bytes and required attribution.
+Keep a separate paragraph for the badges and the arrow, each led by its graphic
+filenames and containing its own attribution, license links and upstream source links.
 
 ## Build and inspect locally
 

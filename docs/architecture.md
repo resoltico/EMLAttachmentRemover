@@ -237,9 +237,7 @@ native panels and appearance are manual checks, outside the merge gate.
 Headless checks drive production views with real core fixtures through Slint's
 testing backend. Scripted runners hold typed event callbacks for lifecycle timing;
 rare receipt projections use typed core facts rather than wire replay. The software renderer is the default; Skia remains an
-explicit measurement feature. Builds pin upstream crates. The small
-[spin_on source patch](../crates/spin-on/README.md) uses standard Rust pinning and
-a no-op waker without depending on archived `pin-utils`.
+explicit measurement feature. Builds pin upstream crates.
 
 Processing details shows the whole-run core diagnostic's Code, Phase and Detail,
 plus its native cause. Item-only failures stay in selected-item details; without a

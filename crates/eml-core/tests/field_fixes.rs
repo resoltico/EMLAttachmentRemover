@@ -20,7 +20,7 @@ impl EventSink for Capture {
     }
 }
 #[test]
-fn y4_check_admits_unavailable_folder_but_create_stays_prestream() {
+fn check_admits_unavailable_folder_but_create_stays_prestream() {
     let root = tempfile::tempdir().unwrap();
     let folder = fs::canonicalize(root.path()).unwrap();
     let input = folder.join("mail.eml");
@@ -60,7 +60,7 @@ fn y4_check_admits_unavailable_folder_but_create_stays_prestream() {
     }
 }
 #[test]
-fn y4_unavailable_predictions_still_enforce_the_report_path_budget() {
+fn unavailable_predictions_still_enforce_the_report_path_budget() {
     let root = tempfile::tempdir().unwrap();
     let folder = fs::canonicalize(root.path()).unwrap();
     for i in 0..300 {
@@ -86,7 +86,7 @@ fn y4_unavailable_predictions_still_enforce_the_report_path_budget() {
     assert!(sink.items.is_empty());
 }
 #[test]
-fn y2_whitespace_after_end_is_silent_without_claiming_byte_identical_copy() {
+fn whitespace_after_end_is_silent_without_claiming_byte_identical_copy() {
     let root = tempfile::tempdir().unwrap();
     let folder = fs::canonicalize(root.path()).unwrap();
     let input = folder.join("mail.eml");

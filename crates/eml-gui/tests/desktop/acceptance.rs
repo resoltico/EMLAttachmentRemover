@@ -184,7 +184,7 @@ fn select_first(c: &DesktopController) {
 }
 
 #[test]
-fn s13_native_resize_constraints_admit_the_declared_minimum_and_large_windows() {
+fn native_resize_constraints_admit_the_declared_minimum_and_large_windows() {
     use i_slint_core::{item_tree::ItemTreeRc, layout::Orientation, window::WindowInner};
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
@@ -218,7 +218,7 @@ fn s13_native_resize_constraints_admit_the_declared_minimum_and_large_windows() 
 }
 
 #[test]
-fn s18_admission_notice_is_visible_in_the_empty_window_and_expires() {
+fn admission_notice_is_visible_in_the_empty_window_and_expires() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let c = controller(root.path(), eml_core::run);
@@ -352,7 +352,7 @@ fn secondary_about_and_license_details_support_copy_and_select_all() {
 }
 
 #[test]
-fn v4_plain_shared_words() {
+fn shared_outcome_explanations_avoid_implementation_terms() {
     use eml_core::vocabulary::{Consequence::*, *};
     let mut texts: Vec<_> = [
         Published,
@@ -404,7 +404,7 @@ fn v4_plain_shared_words() {
 }
 
 #[test]
-fn v5_detail_actions_share_title_line() {
+fn detail_actions_share_title_line() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let c = done(
@@ -474,7 +474,7 @@ fn v5_detail_actions_share_title_line() {
 }
 
 #[test]
-fn v6_status_header_aligns_with_text() {
+fn status_header_aligns_with_text() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let c = done(root.path(), &["one.eml"]);
@@ -524,7 +524,7 @@ pub(super) fn gate(root: &Path) -> (Rc<DesktopController>, Release) {
     (c, release)
 }
 #[test]
-fn w3_real_core_rows_and_headlines_for_check_done_and_rerun() {
+fn real_core_rows_and_headlines_for_check_done_and_rerun() {
     use eml_core::{SettledItem, vocabulary::HeadlineMode};
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
@@ -585,7 +585,7 @@ fn w3_real_core_rows_and_headlines_for_check_done_and_rerun() {
     }
 }
 #[test]
-fn w6_all_existing_has_no_repeated_part() {
+fn all_existing_has_no_repeated_part() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let c = done(root.path(), &["one.eml", "two.eml"]);
@@ -597,7 +597,7 @@ fn w6_all_existing_has_no_repeated_part() {
     assert!(c.window().get_view().summary.is_empty());
 }
 #[test]
-fn one_list_s1_add_starts_exactly_one_read_only_request() {
+fn adding_an_email_starts_exactly_one_read_only_request() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let file = write(root.path(), "source.eml", ATTACHMENT);
@@ -616,7 +616,7 @@ fn one_list_s1_add_starts_exactly_one_read_only_request() {
     assert!(!root.path().join("source.no-attachments.eml").exists());
 }
 #[test]
-fn s2_changes_cancel_a_check_and_coalesce_pending_work_without_blocking_create() {
+fn changes_cancel_a_check_and_coalesce_pending_work_without_blocking_create() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let first = write(root.path(), "first.eml", ATTACHMENT);
@@ -651,7 +651,7 @@ fn s2_changes_cancel_a_check_and_coalesce_pending_work_without_blocking_create()
     assert_eq!(c.window().get_view().title, "3 copies saved");
 }
 #[test]
-fn w5_obsolete_check_late_results_are_ignored() {
+fn obsolete_check_late_results_are_ignored() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let old = write(root.path(), "old.eml", ATTACHMENT);
@@ -686,7 +686,7 @@ fn w5_obsolete_check_late_results_are_ignored() {
     );
 }
 #[test]
-fn s3_remove_during_check_keeps_the_native_request() {
+fn remove_during_check_keeps_the_native_request() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let input = write(root.path(), "mail.eml", ATTACHMENT);
@@ -713,7 +713,7 @@ fn s3_remove_during_check_keeps_the_native_request() {
     assert_eq!(fs::read(input).unwrap(), ATTACHMENT);
 }
 #[test]
-fn s4_s15_inputs_are_refused_during_create_and_replace_a_completed_batch() {
+fn inputs_are_refused_during_create_and_replace_a_completed_batch() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let (c, release) = gate(root.path());
@@ -734,7 +734,7 @@ fn s4_s15_inputs_are_refused_during_create_and_replace_a_completed_batch() {
     );
 }
 #[test]
-fn w5_stop_is_cooperative_idempotent_and_continue_uses_core_totals() {
+fn stop_is_cooperative_idempotent_and_continue_uses_core_totals() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let (c, release) = gate(root.path());
@@ -770,7 +770,7 @@ fn w5_stop_is_cooperative_idempotent_and_continue_uses_core_totals() {
     assert_eq!(fs::read(root.path().join("one.eml")).unwrap(), ATTACHMENT);
 }
 #[test]
-fn s9_stop_and_quit_waits_for_settle_and_quit_now_honors_five_seconds() {
+fn stop_and_quit_waits_for_settle_and_quit_now_honors_five_seconds() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let (c, release) = gate(root.path());
@@ -806,7 +806,7 @@ fn s9_stop_and_quit_waits_for_settle_and_quit_now_honors_five_seconds() {
     assert!(!c.is_busy());
 }
 #[test]
-fn s9_check_only_quit_never_awaits_the_read_only_thread() {
+fn check_only_quit_never_awaits_the_read_only_thread() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let input = write(root.path(), "mail.eml", ATTACHMENT);
@@ -826,7 +826,7 @@ fn s9_check_only_quit_never_awaits_the_read_only_thread() {
     release.release();
 }
 #[test]
-fn w5_panic_retains_report_prefix_and_a_responsive_controller() {
+fn panic_retains_report_prefix_and_a_responsive_controller() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let input = write(root.path(), "mail.eml", ATTACHMENT);
@@ -874,7 +874,7 @@ fn w5_panic_retains_report_prefix_and_a_responsive_controller() {
     assert!(c.inputs_enabled());
 }
 #[test]
-fn w7_details_come_only_from_typed_whole_run_failure() {
+fn details_come_only_from_typed_whole_run_failure() {
     use eml_core::vocabulary::fields;
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
@@ -921,7 +921,7 @@ fn w7_details_come_only_from_typed_whole_run_failure() {
 }
 
 #[test]
-fn s5_s10_s14_real_missing_invalid_and_qualified_rows_keep_native_selection() {
+fn real_missing_invalid_and_qualified_rows_keep_native_selection() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     write(root.path(), "one.eml", ATTACHMENT);
@@ -967,7 +967,7 @@ fn s5_s10_s14_real_missing_invalid_and_qualified_rows_keep_native_selection() {
     assert!(!c.window().get_view().can_start);
 }
 #[test]
-fn s6_s7_t8_filter_uses_core_outcomes_and_announces_count() {
+fn filter_uses_core_outcomes_and_announces_count() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     write(root.path(), "bad1.eml", b"");
@@ -994,7 +994,7 @@ fn s6_s7_t8_filter_uses_core_outcomes_and_announces_count() {
     assert_eq!(c.window().get_view().title, "34 copies saved");
 }
 #[test]
-fn s7_filter_stays_until_successes_replace_problems() {
+fn filter_stays_until_successes_replace_problems() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     write(root.path(), "bad.eml", b"");
@@ -1028,7 +1028,7 @@ fn s7_filter_stays_until_successes_replace_problems() {
 }
 
 #[test]
-fn s11_removed_concepts_are_absent_in_ready_removing_done_and_quit() {
+fn removed_concepts_are_absent_in_ready_removing_done_and_quit() {
     let forbidden = [
         "request",
         "draft",
@@ -1068,7 +1068,7 @@ fn s11_removed_concepts_are_absent_in_ready_removing_done_and_quit() {
     check(&c.window());
 }
 #[test]
-fn s12_invalid_preferences_default_and_next_save_replaces_them() {
+fn invalid_preferences_default_and_next_save_replaces_them() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("preferences.json");
@@ -1083,7 +1083,7 @@ fn s12_invalid_preferences_default_and_next_save_replaces_them() {
     assert_eq!(c.window().get_view().destination, "copies");
 }
 #[test]
-fn s1_selection_admission_preserves_unique_native_operands_and_bounds() {
+fn selection_admission_preserves_unique_native_operands_and_bounds() {
     use eml_core::{MAX_INPUT_PATHS, RequestPathError};
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
@@ -1127,7 +1127,7 @@ fn s1_selection_admission_preserves_unique_native_operands_and_bounds() {
     assert_eq!(calls[1].paths[0], root.path().join("one.eml"));
 }
 #[test]
-fn s17_keyboard_navigation_and_actions_use_current_state() {
+fn keyboard_navigation_and_actions_use_current_state() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let c = done(root.path(), &["one.eml", "two.eml", "three.eml"]);
@@ -1180,7 +1180,7 @@ fn output_roots_include_each_verified_copy_parent_once() {
     }
 }
 #[test]
-fn t7_s17_failed_only_disables_button_shortcut_and_controller() {
+fn failed_only_disables_button_shortcut_and_controller() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     write(root.path(), "bad.eml", b"");
@@ -1211,7 +1211,7 @@ fn t7_s17_failed_only_disables_button_shortcut_and_controller() {
     assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 3);
 }
 #[test]
-fn s18_no_inputs_and_output_overlap_are_core_failures() {
+fn no_inputs_and_output_overlap_are_core_failures() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let c = controller(root.path(), eml_core::run);
@@ -1229,7 +1229,7 @@ fn s18_no_inputs_and_output_overlap_are_core_failures() {
     assert!(!c.window().get_view().can_start);
 }
 #[test]
-fn u8_v5_real_zero_one_and_five_parts_keep_a_stable_viewport() {
+fn real_zero_one_and_five_parts_keep_a_stable_viewport() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     write(root.path(), "zero.eml", PLAIN);
@@ -1278,7 +1278,7 @@ fn many_parts(count: usize) -> Vec<u8> {
     text.into_bytes()
 }
 #[test]
-fn s13_long_detail_and_notice_keep_actions_and_two_full_rows() {
+fn long_detail_and_notice_keep_actions_and_two_full_rows() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     write(root.path(), "one.eml", &many_parts(40));
@@ -1325,7 +1325,7 @@ fn s13_long_detail_and_notice_keep_actions_and_two_full_rows() {
     inside(&label(&ui, "Copy Details"), 760., 520.);
 }
 #[test]
-fn t5_detail_header_columns_and_footer_share_the_left_edge() {
+fn detail_header_columns_and_footer_share_the_left_edge() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let c = ready(root.path(), &["one.eml", "two.eml", "three.eml"]);
@@ -1348,7 +1348,7 @@ fn t5_detail_header_columns_and_footer_share_the_left_edge() {
     assert!((label(&ui, "Email").absolute_position().y - y).abs() <= 1.);
 }
 #[test]
-fn t6_u9_v4_inline_parts_and_notices_keep_their_meaning_and_order() {
+fn inline_parts_and_notices_keep_their_meaning_and_order() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     write(root.path(), "inline.eml", INLINE);
@@ -1417,7 +1417,7 @@ fn t6_u9_v4_inline_parts_and_notices_keep_their_meaning_and_order() {
 
 #[test]
 #[ignore = "Manual production-view captures; set GUI_CAPTURE_DIR"]
-fn s20_capture_one_list_states() {
+fn capture_one_list_states() {
     let directory = PathBuf::from(
         std::env::var("GUI_CAPTURE_DIR").expect("Set GUI_CAPTURE_DIR for capture output"),
     );
@@ -1468,7 +1468,7 @@ fn s20_capture_one_list_states() {
 }
 
 #[test]
-fn u5_chips_size_and_status_share_row_centre() {
+fn chips_size_and_status_share_row_centre() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let c = ready(root.path(), &["one.eml"]);
@@ -1504,7 +1504,7 @@ fn u5_chips_size_and_status_share_row_centre() {
 }
 
 #[test]
-fn u12_destination_popup_tracks_control_at_all_widths() {
+fn destination_popup_tracks_control_at_all_widths() {
     use i_slint_core::window::{PopupWindowLocation, WindowInner};
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
@@ -1534,7 +1534,7 @@ fn u12_destination_popup_tracks_control_at_all_widths() {
 }
 
 #[test]
-fn s5_missing_and_unprocessed_are_not_conflated() {
+fn missing_and_unprocessed_are_not_conflated() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let c = ready(root.path(), &["one.eml", "two.eml", "three.eml"]);
@@ -1559,7 +1559,7 @@ fn s5_missing_and_unprocessed_are_not_conflated() {
     assert!(c.window().get_view().summary.contains("2 no longer found"));
 }
 #[test]
-fn s8_stopped_totals_include_work_without_preview_rows_and_continue() {
+fn stopped_totals_include_work_without_preview_rows_and_continue() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     write(root.path(), "one.eml", ATTACHMENT);
@@ -1596,7 +1596,7 @@ fn s8_stopped_totals_include_work_without_preview_rows_and_continue() {
     assert_eq!(c.window().get_view().title, "3 copies saved");
 }
 #[test]
-fn u10_check_failures_persist_while_create_is_held() {
+fn check_failures_persist_while_create_is_held() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let (c, release) = gate(root.path());
@@ -1628,7 +1628,7 @@ fn u10_check_failures_persist_while_create_is_held() {
     );
 }
 #[test]
-fn t2_continue_keeps_saved_rows_until_current_core_results_arrive() {
+fn continue_keeps_saved_rows_until_current_core_results_arrive() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     for name in ["one.eml", "two.eml"] {
@@ -1697,7 +1697,7 @@ fn t2_continue_keeps_saved_rows_until_current_core_results_arrive() {
     );
 }
 #[test]
-fn t3_deep_folder_keeps_its_end_and_accessible_full_label() {
+fn deep_folder_keeps_its_end_and_accessible_full_label() {
     use i_slint_core::{
         item_tree::ItemRc,
         items::{ComplexText, SimpleText},
@@ -1799,7 +1799,7 @@ fn t3_deep_folder_keeps_its_end_and_accessible_full_label() {
 }
 #[test]
 #[cfg(unix)]
-fn t9_native_units_controls_and_distinct_paths_never_use_lossy_display_for_actions() {
+fn native_units_controls_and_distinct_paths_never_use_lossy_display_for_actions() {
     use std::{ffi::OsString, os::unix::ffi::OsStringExt};
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
@@ -1845,7 +1845,7 @@ fn t9_native_units_controls_and_distinct_paths_never_use_lossy_display_for_actio
 }
 
 #[test]
-fn u6_t8_headers_and_first_row_stay_fixed_across_run_and_filter_states() {
+fn headers_and_first_row_stay_fixed_across_run_and_filter_states() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let (c, release) = gate(root.path());
@@ -1874,7 +1874,7 @@ fn u6_t8_headers_and_first_row_stay_fixed_across_run_and_filter_states() {
     );
 }
 #[test]
-fn s6_selection_filter_and_escape_keep_or_clear_the_native_identity() {
+fn selection_filter_and_escape_keep_or_clear_the_native_identity() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let c = ready(root.path(), &["one.eml", "two.eml"]);
@@ -1904,7 +1904,7 @@ fn s6_selection_filter_and_escape_keep_or_clear_the_native_identity() {
 }
 
 #[test]
-fn y3_request_banner_uses_the_plain_folder_explanation() {
+fn request_banner_uses_the_plain_folder_explanation() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let input = write(root.path(), "mail.eml", ATTACHMENT);
@@ -1920,7 +1920,7 @@ fn y3_request_banner_uses_the_plain_folder_explanation() {
     )));
 }
 #[test]
-fn y4_unavailable_destination_keeps_checked_rows_and_disables_create() {
+fn unavailable_destination_keeps_checked_rows_and_disables_create() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let input = write(root.path(), "mail.eml", ATTACHMENT);
@@ -1946,7 +1946,7 @@ fn y4_unavailable_destination_keeps_checked_rows_and_disables_create() {
 }
 
 #[test]
-fn y8_unreadable_settings_filter_and_action_scope_are_visible() {
+fn unreadable_settings_filter_and_action_scope_are_visible() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     fs::write(root.path().join("preferences.json"), b"{broken").unwrap();
@@ -1974,7 +1974,7 @@ fn y8_unreadable_settings_filter_and_action_scope_are_visible() {
     assert!(c.window().get_view().footer_notice.is_empty());
 }
 #[test]
-fn y4_create_rejection_preserves_folder_recovery_without_dropping_inputs() {
+fn create_rejection_preserves_folder_recovery_without_dropping_inputs() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let output = root.path().join("copies");
@@ -1998,7 +1998,7 @@ fn y4_create_rejection_preserves_folder_recovery_without_dropping_inputs() {
 }
 
 #[test]
-fn y3_collection_refusals_use_core_verdict_and_guidance() {
+fn collection_refusals_use_core_verdict_and_guidance() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("mail");
@@ -2038,7 +2038,7 @@ fn y3_collection_refusals_use_core_verdict_and_guidance() {
     assert!(!c.window().get_view().primary.contains("4096"));
 }
 #[test]
-fn y5_gui_saved_and_existing_failures_share_the_core_headline() {
+fn gui_saved_and_existing_failures_share_the_core_headline() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     for n in 0..17 {
@@ -2064,7 +2064,7 @@ fn y5_gui_saved_and_existing_failures_share_the_core_headline() {
 }
 
 #[test]
-fn z6_failure_labels_and_file_destination_are_truthful() {
+fn desktop_failure_labels_and_file_destination_are_truthful() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let empty = write(root.path(), "empty.eml", b"");

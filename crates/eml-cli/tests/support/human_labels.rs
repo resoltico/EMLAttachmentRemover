@@ -1,7 +1,7 @@
 //! Exhaustive shared-label rendering at the CLI presentation boundary.
 use super::*;
 #[test]
-fn u1_cli_renders_every_core_outcome_label() {
+fn cli_renders_every_core_outcome_label() {
     let mut outcomes = vec![
         Outcome::Ready,
         Outcome::NothingToRemove,

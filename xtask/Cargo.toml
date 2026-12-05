@@ -10,8 +10,8 @@ publish.workspace = true
 eml-core = { path = "../crates/eml-core" }
 clap.workspace = true
 serde_json.workspace = true
-chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
-toml = "1.2.3"
+chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+toml.workspace = true
 tempfile.workspace = true
 tar = { version = "0.4.46", default-features = false }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }

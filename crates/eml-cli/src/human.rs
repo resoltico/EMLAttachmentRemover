@@ -409,7 +409,7 @@ mod tests {
         root.close().unwrap();
     }
     #[test]
-    fn v3_stopped_human_run_uses_settled_core_headline() {
+    fn stopped_human_run_uses_settled_core_headline() {
         struct StopAfterTwo<'a> {
             human: HumanSink<Vec<u8>>,
             control: &'a RunControl,

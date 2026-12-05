@@ -21,7 +21,7 @@ fn contract_item(name: &str) -> records::ItemRecord {
     }
 }
 #[test]
-fn w4_report_is_the_protocol_two_contract_from_real_core() {
+fn report_is_the_protocol_two_contract_from_real_core() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     write(root.path(), "one.eml", ATTACHMENT);
@@ -172,7 +172,7 @@ fn w4_report_is_the_protocol_two_contract_from_real_core() {
     }
 }
 #[test]
-fn w4_retained_report_bound_rejects_an_entire_oversized_write() {
+fn retained_report_bound_rejects_an_entire_oversized_write() {
     use std::io::Write;
     let mut buffer = eml_protocol::BoundedEventBuffer::new(eml_protocol::MAX_RUN_BYTES - 1);
     buffer.write_all(b"earlier complete event\n").unwrap();
@@ -181,7 +181,7 @@ fn w4_retained_report_bound_rejects_an_entire_oversized_write() {
     assert_eq!(buffer.bytes(), b"earlier complete event\n");
 }
 #[test]
-fn s16_export_pins_exact_bytes_and_rejects_stale_panels() {
+fn export_pins_exact_bytes_and_rejects_stale_panels() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let c = done(root.path(), &["one.eml"]);

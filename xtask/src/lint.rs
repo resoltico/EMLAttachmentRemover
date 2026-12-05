@@ -10,6 +10,7 @@ pub(crate) fn run() -> Result<()> {
     ] {
         tool(name, key)?;
     }
+    crate::notices::reviewed_slint_notice()?;
     // Native backends are platform selections, not an all-features union.
     // Headless covers macOS/Linux; Windows audits core and CLI only.
     for (features, targets) in [
@@ -35,11 +36,8 @@ pub(crate) fn run() -> Result<()> {
             &["aarch64-apple-darwin", "x86_64-apple-darwin"][..],
         ),
     ] {
-        if targets.is_empty() {
-            dependency_graph(features, None)?;
-        }
         for target in targets {
-            dependency_graph(features, Some(target))?;
+            dependency_graph(features, target)?;
         }
     }
     for target in ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"] {
@@ -94,17 +92,15 @@ pub(crate) fn run() -> Result<()> {
     command(Command::new("bash").arg("scripts/check-budget.sh"))
 }
 
-fn dependency_graph(features: &str, target: Option<&str>) -> Result<()> {
-    let mut deny = Command::new("cargo");
-    deny.args([
+fn dependency_graph(features: &str, target: &str) -> Result<()> {
+    command(Command::new("cargo").args([
         "deny",
         "--locked",
         "--no-default-features",
         "--features",
         features,
-    ]);
-    if let Some(target) = target {
-        deny.args(["--target", target]);
-    }
-    command(deny.arg("check"))
+        "--target",
+        target,
+        "check",
+    ]))
 }
