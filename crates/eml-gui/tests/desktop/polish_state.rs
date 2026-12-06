@@ -46,7 +46,7 @@ fn settlement_without_busy_work_is_rendered_on_next_tick() {
 fn batch_transitions_advance_revision() {
     let mut b = Batch::default();
     let mut before = b.revision();
-    b.add(vec!["/mail.eml".into()]);
+    b.replace_inputs(vec!["/mail.eml".into()]);
     assert!(b.revision() > before);
     before = b.revision();
     b.start();
