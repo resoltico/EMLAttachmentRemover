@@ -46,7 +46,9 @@ a regular file. Repeated identical operands count once. Directories with that
 suffix are still walked, and missing or nonregular selections are still
 refused. If every selected path is skipped, the stream ends with `NO_INPUTS`.
 
-Check and Create report filesystem refusals in phase `admission`. A run-level
+Check reports filesystem capability and creation-access refusals in phase
+`admission`. Create reports probe refusals in `admission`. A per-item refusal
+while acquiring a destination or staging a copy can use `stage`. A run-level
 Create publication probe failure includes
 `run_error.cleanup` in the same shape as an item cleanup receipt. Other
 run-level errors use `cleanup: null` when no cleanup was observed. If the save

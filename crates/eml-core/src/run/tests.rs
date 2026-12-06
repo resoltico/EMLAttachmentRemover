@@ -548,10 +548,17 @@ fn check_requires_directory_write_access_for_the_first_probe_or_a_new_copy() {
         [(false, Ok(PlanAction::VerifyExisting)), (true, denied)]
     {
         let mut checks = PublicationChecks {
-            new_copy_access: |directory| {
+            entry_creation_access: |directory, entry| {
                 if directory.requested_path().ends_with("restricted") {
+                    assert_eq!(entry, EntryToCreate::File);
                     Ok(PublicationCapability::Denied)
                 } else {
+                    let expected = if directory.requested_path().ends_with("out") {
+                        EntryToCreate::File
+                    } else {
+                        EntryToCreate::Directory
+                    };
+                    assert_eq!(entry, expected);
                     Ok(PublicationCapability::Supported)
                 }
             },

@@ -1,7 +1,7 @@
 //! Serial native execution through the typed event/outcome boundary.
 use crate::fs::{
     BoundDirectory, BoundFile, BoundFileError, CleanupReceipt, CleanupState, EntryKind,
-    EntryObservation, FileSignature, Identity,
+    EntryObservation, EntryToCreate, FileSignature, Identity,
 };
 use crate::{
     AddressState, CollectedObservation, CollectionState, Counts, DeliveryFailure, DeliveryPhase,
@@ -226,7 +226,14 @@ fn execute_prepared<'a>(
     if plan.sources().request.mode == RunMode::DryRun {
         let action = match &inspection {
             Inspection::Missing(frame) => {
-                if let Err(error) = publication_checks.check_new_copy_access(&frame.directory) {
+                let entry = if frame.complete {
+                    EntryToCreate::File
+                } else {
+                    EntryToCreate::Directory
+                };
+                if let Err(error) =
+                    publication_checks.check_entry_creation_access(&frame.directory, entry)
+                {
                     let mut item = failure(error);
                     item.metadata = Some(data);
                     return ItemResult::Failed(item);

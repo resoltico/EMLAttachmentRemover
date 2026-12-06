@@ -1,6 +1,7 @@
 //! Descriptor-relative Unix operations.
 use super::{
-    BoundFileError, EntryKind, EntryObservation, FileSignature, Identity, PublicationCapability,
+    BoundFileError, EntryKind, EntryObservation, EntryToCreate, FileSignature, Identity,
+    PublicationCapability,
 };
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, RenameFlags};
 use std::{
@@ -147,7 +148,55 @@ pub(super) fn publication_mount_access(directory: &Directory) -> io::Result<Publ
     })
 }
 
-pub(super) fn new_copy_access(directory: &Directory) -> io::Result<PublicationCapability> {
+#[cfg(target_os = "macos")]
+#[expect(
+    unsafe_code,
+    reason = "Rustix access flags do not expose Darwin's extended rights"
+)]
+pub(super) fn entry_creation_access(
+    directory: &Directory,
+    entry: EntryToCreate,
+) -> io::Result<PublicationCapability> {
+    use std::os::fd::AsRawFd;
+
+    // Darwin sys/unistd.h extended modes; ordinary W_OK asks for both add rights.
+    const ADD_FILE: libc::c_int = 1 << 10;
+    const SEARCH: libc::c_int = 1 << 11;
+    const ADD_SUBDIRECTORY: libc::c_int = 1 << 13;
+    let rights = SEARCH
+        | match entry {
+            EntryToCreate::File => ADD_FILE,
+            EntryToCreate::Directory => ADD_SUBDIRECTORY,
+        };
+    // SAFETY: the held directory descriptor and NUL-terminated path are valid.
+    let result = unsafe {
+        libc::faccessat(
+            directory.0.as_raw_fd(),
+            c".".as_ptr(),
+            rights,
+            libc::AT_EACCESS,
+        )
+    };
+    if result == 0 {
+        return Ok(PublicationCapability::Supported);
+    }
+    let error = io::Error::last_os_error();
+    if matches!(
+        error.raw_os_error(),
+        Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP)
+    ) || error.kind() == io::ErrorKind::Unsupported
+    {
+        // A broad W_OK denial cannot establish denial of one add right.
+        return Ok(PublicationCapability::Indeterminate);
+    }
+    PublicationCapability::from_access(Err(error))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn entry_creation_access(
+    directory: &Directory,
+    _: EntryToCreate,
+) -> io::Result<PublicationCapability> {
     PublicationCapability::from_access(
         fs::accessat(
             &directory.0,

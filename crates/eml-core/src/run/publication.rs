@@ -5,8 +5,8 @@ pub(super) struct PublicationChecks {
     pub(super) filesystem: fn(&BoundDirectory) -> u64,
     pub(super) probe: fn(&BoundDirectory, &RunControl) -> Result<(), OperationFailure>,
     pub(super) capability: fn(&BoundDirectory) -> std::io::Result<crate::fs::PublicationCapability>,
-    pub(super) new_copy_access:
-        fn(&BoundDirectory) -> std::io::Result<crate::fs::PublicationCapability>,
+    pub(super) entry_creation_access:
+        fn(&BoundDirectory, EntryToCreate) -> std::io::Result<crate::fs::PublicationCapability>,
 }
 
 impl Default for PublicationChecks {
@@ -15,7 +15,7 @@ impl Default for PublicationChecks {
             filesystem: |directory| directory.identity().filesystem(),
             probe: probe_destination,
             capability: BoundDirectory::publication_capability,
-            new_copy_access: BoundDirectory::new_copy_access,
+            entry_creation_access: BoundDirectory::entry_creation_access,
         }
     }
 }
@@ -39,7 +39,7 @@ impl PublicationChecks {
             RunMode::Create => (self.probe)(directory, control),
             RunMode::DryRun => {
                 // Predict the first write probe, including the configured root.
-                self.check_new_copy_access(directory)?;
+                self.check_entry_creation_access(directory, EntryToCreate::File)?;
                 check_capability((self.capability)(directory))
             }
         };
@@ -57,11 +57,12 @@ impl PublicationChecks {
         result
     }
 
-    pub(super) fn check_new_copy_access(
+    pub(super) fn check_entry_creation_access(
         &self,
         directory: &BoundDirectory,
+        entry: EntryToCreate,
     ) -> Result<(), OperationFailure> {
-        check_capability((self.new_copy_access)(directory))
+        check_capability((self.entry_creation_access)(directory, entry))
     }
 }
 
@@ -73,6 +74,8 @@ fn check_capability(
 
     let (code, cause) = match observation {
         Ok(Supported) => return Ok(()),
+        #[cfg(target_os = "macos")]
+        Ok(Indeterminate) => return Ok(()),
         Ok(Unsupported) => (
             ErrorCode::DestinationUnsupported,
             ErrorKind::Unsupported.into(),

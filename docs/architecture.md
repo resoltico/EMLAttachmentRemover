@@ -84,11 +84,11 @@ Sources are opened read-only. A bounded read checks identity, size and modificat
 time before and after. Preparation produces expected bytes without rewriting
 retained payloads. Independent source-span authorization and verification must
 accept the plan. Create probes the configured save folder and each destination
-filesystem before preparation. Check predicts those probes. For an item on an
-already admitted filesystem, Check requires write access to its directory only
-when inspection finds the copy is missing. If the shared save folder is lost,
-the run stops with a run error and preserves settled work. Create repeats the
-read-only preparation and destination checks before publication.
+filesystem before preparation. Check predicts those probes. When inspection
+finds a copy is missing, Check looks for the right to create a file or the
+next missing mirror in the deepest existing parent. If the shared save folder
+is lost, the run stops with a run error and preserves settled work. Create
+repeats the read-only preparation and destination checks before publication.
 
 Filesystem code lives in `eml-core/src/fs`, with common held-directory/file types,
 identities, signatures and receipts. Unix operations use rustix descriptor-relative

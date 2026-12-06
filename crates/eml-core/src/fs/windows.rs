@@ -217,7 +217,10 @@ pub(super) fn publication_mount_access(_: &Directory) -> io::Result<PublicationC
     Ok(PublicationCapability::Supported)
 }
 
-pub(super) fn new_copy_access(_: &Directory) -> io::Result<PublicationCapability> {
+pub(super) fn entry_creation_access(
+    _: &Directory,
+    _: super::EntryToCreate,
+) -> io::Result<PublicationCapability> {
     // The creation probe and stage are responsible for evaluating Windows ACLs.
     PublicationCapability::from_access(Ok(()))
 }

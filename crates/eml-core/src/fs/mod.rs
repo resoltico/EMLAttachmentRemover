@@ -63,6 +63,14 @@ pub(crate) enum PublicationCapability {
     Unsupported,
     ReadOnly,
     Denied,
+    #[cfg(target_os = "macos")]
+    Indeterminate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EntryToCreate {
+    File,
+    Directory,
 }
 
 impl PublicationCapability {
@@ -393,9 +401,12 @@ impl BoundDirectory {
         backend::publication_mount_access(&self.inner)
     }
 
-    /// Check access to create an entry in this directory.
-    pub(crate) fn new_copy_access(&self) -> io::Result<PublicationCapability> {
-        backend::new_copy_access(&self.inner)
+    /// Check access to create the requested kind of entry in this directory.
+    pub(crate) fn entry_creation_access(
+        &self,
+        entry: EntryToCreate,
+    ) -> io::Result<PublicationCapability> {
+        backend::entry_creation_access(&self.inner, entry)
     }
 
     /// Exercise the ordinary no-replace primitive with a private file and address.
