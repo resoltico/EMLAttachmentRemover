@@ -1273,3 +1273,144 @@ fn mirrored_folders_apply_the_child_process_umask() {
         );
     }
 }
+
+#[test]
+fn declared_filename_errors_are_distinct_from_literal_replacement_text() {
+    let root = root();
+    for (name, filename, human, wire) in [
+        (
+            "bad",
+            "filename*=UTF-8''a%FFb.txt",
+            "a<0xFF>b.txt",
+            "a�b.txt",
+        ),
+        ("literal", "filename=\"a�b.txt\"", "a�b.txt", "a�b.txt"),
+        (
+            "bom",
+            "filename*=UTF-8''%EF%BB%BFa.txt",
+            "<U+FEFF>a.txt",
+            "\u{feff}a.txt",
+        ),
+        (
+            "mixed",
+            "filename*=Shift_JIS''%82%a0%ffb.txt",
+            "あ<0xFF>b.txt",
+            "あ�b.txt",
+        ),
+        (
+            "wide",
+            "filename*=UTF-16LE''%61%00%00%D8%62%00",
+            "a<0x00><0xD8>b",
+            "a�b",
+        ),
+    ] {
+        let name = format!("{name}.eml");
+        let source = format!(
+            "Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\n\r\nBody\r\n--B\r\nContent-Disposition: attachment; {filename}\r\n\r\nfile\r\n--B--\r\n"
+        );
+        fs::write(root.path().join(&name), source).unwrap();
+        let result = invoke(root.path(), &["--dry-run", "--", &name], None);
+        assert!(result.status.success());
+        let human_output = String::from_utf8(result.stdout).unwrap();
+        assert!(human_output.contains(human), "{human_output}");
+        let result = invoke(
+            root.path(),
+            &["--dry-run", "--format", "json", "--", &name],
+            None,
+        );
+        let rows = events(&result.stdout);
+        assert_eq!(rows[1]["removed"][0]["filename"], wire);
+    }
+}
+
+#[test]
+fn header_refusals_name_forwarded_scopes_without_relabeling_ordinary_parts() {
+    let root = root();
+    const BAD: &str = "Subject: synthetic\r\nBroken header line\r\n\r\nBody\r\n";
+    let mixed = |boundary: &str, part: &str| {
+        format!(
+            "Content-Type: multipart/mixed; boundary={boundary}\r\n\r\n--{boundary}\r\n\r\nBody\r\n--{boundary}\r\n{part}--{boundary}--\r\n"
+        )
+    };
+    let forward = |part: &str| format!("Content-Type: message/rfc822\r\n\r\n{part}");
+    for (input, section, forwarded) in [
+        (BAD.to_owned(), None, false),
+        (mixed("outer", BAD), Some("2"), false),
+        (mixed("outer", &forward(BAD)), Some("2"), true),
+        (
+            mixed("outer", &forward(&mixed("inner", BAD))),
+            Some("2.2"),
+            true,
+        ),
+    ] {
+        fs::write(root.path().join("broken.eml"), input).unwrap();
+        let result = invoke(root.path(), &["--dry-run", "--", "broken.eml"], None);
+        assert_eq!(result.status.code(), Some(1));
+        let output = String::from_utf8(result.stdout).unwrap();
+        assert!(output.contains("Line 2"), "{output}");
+        assert_eq!(
+            output.contains("forwarded message’s headers in part 2"),
+            forwarded,
+            "{output}"
+        );
+        let result = invoke(
+            root.path(),
+            &["--dry-run", "--format", "json", "--", "broken.eml"],
+            None,
+        );
+        let rows = events(&result.stdout);
+        assert_eq!(rows[1]["error"]["code"], "MALFORMED");
+        assert_eq!(rows[1]["error"]["section"].as_str(), section);
+    }
+    let mailbox = forward(
+        "From sender@example.test Sat Dec  5 10:00:00 2026\r\nSubject: First\r\n\r\nBody\r\n\r\nFrom sender@example.test Sat Dec  5 11:00:00 2026\r\nSubject: Second\r\n\r\nBody\r\n",
+    );
+    fs::write(root.path().join("forwarded-mailbox.eml"), mailbox).unwrap();
+    let result = invoke(
+        root.path(),
+        &["--dry-run", "--", "forwarded-mailbox.eml"],
+        None,
+    );
+    assert_eq!(result.status.code(), Some(1));
+    let output = String::from_utf8(result.stdout).unwrap();
+    assert!(
+        output.contains("forwarded message in part 1 contains several mailbox messages"),
+        "{output}"
+    );
+}
+
+#[test]
+fn directory_at_copy_name_is_described_as_an_existing_entry() {
+    let root = root();
+    fs::write(root.path().join("mail.eml"), INPUT).unwrap();
+    fs::create_dir(root.path().join("mail.no-attachments.eml")).unwrap();
+    let result = invoke(root.path(), &["--", "mail.eml"], None);
+    assert_eq!(result.status.code(), Some(1));
+    let output = String::from_utf8(result.stdout).unwrap();
+    assert!(output.contains("mail.no-attachments.eml"), "{output}");
+    assert!(
+        output.contains("An existing entry already uses the copy’s name"),
+        "{output}"
+    );
+    assert!(!output.contains("different file"), "{output}");
+}
+
+#[test]
+fn depth_refusal_states_the_limit_once_and_keeps_the_remedy_before_exit() {
+    let root = root();
+    let deep =
+        (0..=eml_core::MAX_WALK_DEPTH).fold(root.path().join("deep"), |path, _| path.join("a"));
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("mail.eml"), INPUT).unwrap();
+    let result = invoke(root.path(), &["--dry-run", "--", "deep"], None);
+    assert_eq!(result.status.code(), Some(1));
+    let output = String::from_utf8(result.stdout).unwrap();
+    assert_eq!(
+        output
+            .matches("Folders are nested more than 64 levels deep")
+            .count(),
+        1
+    );
+    assert!(output.contains("Process a shallower folder."), "{output}");
+    assert_eq!(output.lines().last(), Some("Exit 1"));
+}

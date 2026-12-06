@@ -781,7 +781,7 @@ fn failure(code: crate::ErrorCode) -> (&'static str, &'static str) {
         ),
         DestinationExists => (
             "Name already taken",
-            "A different file already uses the copy’s name. Move or rename that file, or use another save folder.",
+            "An existing entry already uses the copy’s name. Move or rename that entry, or use another save folder.",
         ),
         DestinationCollision => (
             "Duplicate copy name",
@@ -877,10 +877,24 @@ pub(super) fn operation_explanation(
             }
         }
         Context::WorkingFolder(path) => working_folder_unavailable(path),
-        Context::Message(Refusal::NotEmail | Refusal::MailboxFile, Some(section)) => {
+        Context::Message(Refusal::HeaderSyntax { line }, Some(section)) => {
+            format!(
+                "Line {line} of the forwarded message’s headers in part {section} isn’t a valid header, so this email can’t be copied safely."
+            )
+        }
+        Context::Message(Refusal::NotEmail | Refusal::Malformed, Some(section)) => {
             format!(
                 "The forwarded message in part {section} is damaged or incomplete, so this email can’t be copied safely."
             )
+        }
+        Context::Message(Refusal::MailboxFile, Some(section)) => {
+            format!(
+                "The forwarded message in part {section} contains several mailbox messages, so this email can’t be copied safely."
+            )
+        }
+        Context::Message(_, Some(section)) => {
+            let remedy = Outcome::Failed(failure.code()).explanation();
+            format!("The refusal concerns the forwarded message in part {section}. {remedy}")
         }
         Context::Message(Refusal::HeaderSyntax { line }, _) => {
             format!(
@@ -901,7 +915,10 @@ pub(super) fn operation_explanation(
         Context::Message(Refusal::LimitExceeded, _) => Outcome::Failed(ErrorCode::LimitExceeded)
             .explanation()
             .into(),
-        Context::DepthLimit => format!("{}. Process a shallower folder.", limit_headline(context)),
+        Context::DepthLimit => {
+            let limit = crate::MAX_WALK_DEPTH;
+            format!("Folders are nested more than {limit} levels deep. Process a shallower folder.")
+        }
         Context::SelectionLimit => {
             format!("{}. Process the folder in parts.", limit_headline(context))
         }
@@ -952,10 +969,7 @@ pub(super) fn limit_headline(context: &crate::failure::FailureContext) -> String
             "More than {} emails",
             format_count(crate::MAX_COLLECTED_ITEMS)
         ),
-        crate::failure::FailureContext::DepthLimit => format!(
-            "Folders are nested more than {} levels deep",
-            format_count(crate::MAX_WALK_DEPTH)
-        ),
+        crate::failure::FailureContext::DepthLimit => "Selection too deep".into(),
         _ => "Selection too large".into(),
     }
 }
@@ -986,7 +1000,7 @@ pub fn part_name(part: &crate::RemovedPart) -> crate::display::DisplayText<'_> {
             let kind = part_kind(part.reason, &part.content_type);
             crate::display::DisplayText::new(if kind.is_empty() { "Attachment" } else { kind })
         },
-        |filename| crate::display::DisplayText::from_bytes(filename.as_bytes()),
+        crate::display::DisplayText::filename,
     )
 }
 /// Aggregate of human outcomes; no report or UI dependency.
@@ -1623,3 +1637,6 @@ pub(super) fn report_cleanup_explanation(
     });
     format!("{primary} The private report staging file could not be removed: {path}.{cleanup}")
 }
+
+/// Item omitted because the core refused the run.
+pub const NOT_PROCESSED_REFUSAL: &str = "The run was refused before this email was processed.";

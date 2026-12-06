@@ -81,6 +81,7 @@ pub(crate) fn error(kind: Refusal, detail: &'static str) -> PreparationError {
     PreparationError::Refused {
         kind,
         section: None,
+        forwarded: None,
         detail,
     }
 }

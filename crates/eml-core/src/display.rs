@@ -38,7 +38,10 @@ impl fmt::Display for DisplayPath<'_> {
 }
 /// Human text with control, line-separator and bidi-formatting characters made
 /// explicit. Printable international text is preserved. Never an operational value.
-pub struct DisplayText<'a>(&'a [u8]);
+pub struct DisplayText<'a> {
+    bytes: &'a [u8],
+    malformed: &'a [std::ops::Range<usize>],
+}
 impl<'a> DisplayText<'a> {
     /// Borrow untrusted Unicode text for human presentation.
     pub fn new(text: &'a str) -> Self {
@@ -47,12 +50,30 @@ impl<'a> DisplayText<'a> {
 
     /// Borrow UTF-8 that may contain undecodable byte sequences.
     pub fn from_bytes(bytes: &'a [u8]) -> Self {
-        Self(bytes)
+        Self {
+            bytes,
+            malformed: &[],
+        }
+    }
+    /// Borrow a filename together with the spans rejected by its decoder.
+    pub fn filename(filename: &'a crate::Filename) -> Self {
+        Self {
+            bytes: filename.as_bytes(),
+            malformed: filename.malformed_ranges(),
+        }
     }
 }
 impl fmt::Display for DisplayText<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_bytes(self.0, formatter)
+        let mut start = 0;
+        for range in self.malformed {
+            write_bytes(&self.bytes[start..range.start], formatter)?;
+            for byte in &self.bytes[range.clone()] {
+                write!(formatter, "<0x{byte:02X}>")?;
+            }
+            start = range.end;
+        }
+        write_bytes(&self.bytes[start..], formatter)
     }
 }
 

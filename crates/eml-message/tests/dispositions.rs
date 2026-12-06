@@ -10,6 +10,7 @@ fn refused(bytes: &[u8], kind: Refusal, section: Option<&str>) {
             kind: actual,
             section: actual_section,
             detail,
+            ..
         } => {
             assert_eq!(actual, kind);
             assert_eq!(actual_section.as_deref(), section);

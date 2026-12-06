@@ -2111,10 +2111,7 @@ fn collection_refusals_use_core_verdict_and_guidance() {
     let c = controller(root.path(), eml_core::run);
     c.stage(vec![root.path().to_owned()]).unwrap();
     pump(&c, || !c.is_busy());
-    assert_eq!(
-        c.window().get_view().title,
-        "Folders are nested more than 64 levels deep"
-    );
+    assert_eq!(c.window().get_view().title, "Selection too deep");
     assert_eq!(
         c.window().get_view().banner,
         "Folders are nested more than 64 levels deep. Process a shallower folder."
@@ -2236,10 +2233,59 @@ fn refusal_before_create_preparation_preserves_check_facts_without_unknown_resul
     let row = c.window().get_rows().row_data(0).unwrap();
     assert_eq!(row.status, "Not processed");
     assert_eq!(row.chip1, "report.pdf");
+    c.window().invoke_select_email(row.key);
+    assert!(
+        c.window()
+            .get_detail()
+            .sentence
+            .contains("refused before this email was processed")
+    );
+
     assert!(
         c.window()
             .get_view()
             .banner
             .contains("inside a selected folder")
     );
+}
+
+#[test]
+fn saved_check_or_stopped_report_does_not_cover_finished_create() {
+    init_no_event_loop();
+    for stopped in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let c = if stopped {
+            let (c, release) = gate(root.path());
+            c.stop();
+            release.release();
+            pump(&c, || !c.is_busy());
+            assert_eq!(c.window().get_view().state, BatchState::Stopped);
+            c
+        } else {
+            ready(root.path(), &["one.eml"])
+        };
+        let report = root.path().join("previous.jsonl");
+        c.start_export(report.clone());
+        pump(&c, || !c.is_busy());
+        let prior = fs::read_to_string(report).unwrap();
+        assert_eq!(prior.contains("\"dry_run\":true"), !stopped);
+        if stopped {
+            assert!(prior.contains("\"interrupted\":true"));
+        }
+
+        c.start_selection();
+        pump(&c, || !c.is_busy());
+        assert_eq!(c.window().get_view().state, BatchState::Done);
+        assert!(root.path().join("one.no-attachments.eml").exists());
+
+        c.open_documents(vec![write(root.path(), "incoming.eml", PLAIN)]);
+        assert!(c.window().get_view().confirm_ingress);
+        assert_eq!(c.window().get_view().state, BatchState::Done);
+        assert!(
+            c.window()
+                .get_rows()
+                .iter()
+                .any(|row| row.name == "one.eml")
+        );
+    }
 }

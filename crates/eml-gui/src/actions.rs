@@ -71,7 +71,7 @@ impl DesktopController {
         !self.quit_pending()
             && self.pending_save.borrow().is_none()
             && self.runtime.borrow().export.is_none()
-            && self.settled_bytes().is_some()
+            && self.settled_report().is_some()
     }
 }
 

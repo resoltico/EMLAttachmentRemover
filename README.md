@@ -169,6 +169,9 @@ using the create run when available and the check run otherwise. Saving requires
 a complete capture. A complete stream can record an interrupted run or
 incomplete collection, so a stopped run can be saved when its capture is complete.
 The native panel owns Replace approval; failed writes preserve prior targets.
+A save covers the specific check, stopped, or completed report it captured.
+After Create or Continue produces a new report, opening another batch asks
+before discarding that report if it has not been saved.
 The brief success notice offers **Show**. Reports stay in memory until the batch
 changes or the app exits; an outstanding save keeps its captured bytes until it
 settles. Save a report before starting another batch if you need it later.

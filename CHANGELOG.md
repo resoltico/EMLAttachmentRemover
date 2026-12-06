@@ -5,19 +5,19 @@
 - JSON automation and desktop reports now use [protocol 2](docs/protocol.md). Update requests and read the summary's `result` instead of `exit_code`. CLI exit statuses are unchanged.
 - Text parts that carry a file name are now removed as attachments; an email whose only text is such a file is refused as having no body.
 - Protocol 2 preserves decoded attachment filename controls, counts skipped entries and reports publication probe cleanup. [Protocol](docs/protocol.md)
-- Human output and the app show control, invisible and bidi characters as `<U+XXXX>`; `<` still doubles. Escapes are no longer ambiguous.
+- Human output shows control and invisible characters as `<U+XXXX>` and undecodable filename bytes as `<0xHH>`. A literal `<` doubles.
 - FAT32, exFAT and other drives without no-overwrite renames are refused before any email is prepared, with a clear explanation.
-- Concurrent runs report an identical winning copy as already existing. A different file at that name is still a conflict.
+- Concurrent runs verify identical winning copies and report other occupants at the copy name as conflicts.
 - Unix copies inherit the source’s read and write bits. Mirrored folders follow the process umask.
 - A save folder given through a symbolic link, such as /tmp or a cloud-storage folder, is used; links inside it are still refused.
 - Check and Create both report exit 2 when the requested save folder cannot be bound.
-- A BOM, a single From envelope, or both are accepted and preserved at outer and forwarded message roots.
+- A BOM, a single From envelope, or both are preserved at outer and forwarded roots. Refusals inside forwarded messages identify the enclosing part.
 - Collection handles up to 32,768 emails in one run and visits names in numeric order.
 - Skipped hidden files, links, existing copies and non-.eml files are counted in the output.
 - Stopped and finished summaries include all result categories. Removed-byte totals match the listed attachments.
 - Messages no longer refer to app actions in the CLI, name the conflicting copy, and explain depth and size limits in matching units.
 - Requests with no paths or an empty path are refused with exit 2; schema errors name the field. A closed output pipe is explained on stderr.
-- The app shows every known email, identifies unknown attachments, labels its rows for accessibility and asks before discarding an unsaved report.
+- The app shows every known email, identifies unknown attachments, labels its rows for accessibility and asks before discarding the current unsaved report.
 - Release notice builds fail on license clarifications for crates outside the product.
 - Save Report requires a complete capture of the selected run. Desktop processing and results continue if report capture fails.
 - The app explains how to replace unreadable settings and warns when save options take effect for the current session because settings could not be saved.

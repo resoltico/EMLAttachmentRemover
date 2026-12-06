@@ -107,6 +107,7 @@ fn preparation_failure_keeps_the_native_mime_section() {
             PreparationError::Refused {
                 kind: crate::Refusal::Protected,
                 section: section.map(str::to_owned),
+                forwarded: None,
                 detail: "Protected test entity",
             },
         ));

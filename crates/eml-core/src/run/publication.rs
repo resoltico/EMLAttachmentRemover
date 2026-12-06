@@ -792,7 +792,7 @@ mod tests {
 
     #[test]
     fn a_winner_planted_after_preflight_uses_the_existing_copy_comparison() {
-        for identical in [true, false] {
+        for (identical, directory) in [(true, false), (false, false), (false, true)] {
             let root = tempfile::tempdir().unwrap();
             let path = root.path().join("source.eml");
             let input = b"Subject: Test\r\n\r\nBody\r\n";
@@ -829,7 +829,11 @@ mod tests {
                 b"other"
             };
             let output = root.path().join("source.no-attachments.eml");
-            std::fs::write(&output, contents).unwrap();
+            if directory {
+                std::fs::create_dir(&output).unwrap();
+            } else {
+                std::fs::write(&output, contents).unwrap();
+            }
             let result = reconcile_winner(
                 &plan,
                 0,
@@ -843,9 +847,14 @@ mod tests {
                 assert!(matches!(result, ItemResult::UpToDate(..)));
             } else {
                 assert!(matches!(result, ItemResult::Failed(item)
-                    if item.error().code() == ErrorCode::DestinationExists));
+                    if item.error().code() == ErrorCode::DestinationExists
+                    && item.error().explanation().contains("An existing entry")));
             }
-            assert_eq!(std::fs::read(output).unwrap(), contents);
+            if directory {
+                assert!(output.is_dir());
+            } else {
+                assert_eq!(std::fs::read(output).unwrap(), contents);
+            }
         }
     }
 

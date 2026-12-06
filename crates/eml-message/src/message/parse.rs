@@ -53,11 +53,12 @@ impl Parser<'_, '_> {
                 if !node.root || !prefix.starts_with(b"From ") {
                     return None;
                 }
-                Some(
-                    index.checked_sub(1).and_then(|parent| {
-                        self.message.nodes[self.frames[parent].id].section.clone()
-                    }),
-                )
+                Some(index.checked_sub(1).map(|parent| {
+                    self.message.nodes[self.frames[parent].id]
+                        .section
+                        .clone()
+                        .unwrap_or_else(|| "1".into())
+                }))
             })
     }
 
@@ -275,6 +276,7 @@ impl Parser<'_, '_> {
             return Err(PreparationError::Refused {
                 kind: Refusal::Protected,
                 section: node.section.clone(),
+                forwarded: None,
                 detail: "Protected MIME reached in retained body context",
             });
         }
@@ -282,6 +284,7 @@ impl Parser<'_, '_> {
             return Err(PreparationError::Refused {
                 kind: Refusal::UnsupportedMime,
                 section: node.section.clone(),
+                forwarded: None,
                 detail: "multipart/report requires parts that the body-only policy would remove.",
             });
         }
@@ -493,36 +496,64 @@ pub(crate) fn parse<'a>(
         header_bytes: 0,
         parameters: 0,
     };
-    let root = parser.shallow(1, None, true, "text/plain")?;
-    parser.push(root, 1, false)?;
-    while let Some(line) = parser.cursor.peek(control)? {
-        control.checkpoint()?;
-        let start = line.content.start;
-        if input[line.content.clone()].starts_with(b"From ") {
-            let previous = previous_terminator(input, start, 0);
-            let blank = previous != start && previous_terminator(input, previous, 0) != previous;
-            if blank
-                && let Some(section) = parser.mailbox_root()
-                && let Some(next) = parser.cursor.peek_following(control)?
-                && field_colon(&input[next.content], control)?.is_some()
-            {
-                return Err(located(
-                    crate::error(
-                        Refusal::MailboxFile,
-                        "Input contains several mailbox messages",
-                    ),
-                    section,
-                ));
+    let parsed = (|| {
+        let root = parser.shallow(1, None, true, "text/plain")?;
+        parser.push(root, 1, false)?;
+        while let Some(line) = parser.cursor.peek(control)? {
+            control.checkpoint()?;
+            let start = line.content.start;
+            if input[line.content.clone()].starts_with(b"From ") {
+                let previous = previous_terminator(input, start, 0);
+                let blank =
+                    previous != start && previous_terminator(input, previous, 0) != previous;
+                if blank
+                    && let Some(section) = parser.mailbox_root()
+                    && let Some(next) = parser.cursor.peek_following(control)?
+                    && field_colon(&input[next.content], control)?.is_some()
+                {
+                    let mut error = located(
+                        crate::error(
+                            Refusal::MailboxFile,
+                            "Input contains several mailbox messages",
+                        ),
+                        section.clone(),
+                    );
+                    if let PreparationError::Refused { forwarded, .. } = &mut error {
+                        *forwarded = section;
+                    }
+                    return Err(error);
+                }
+            }
+            let delimiter = parser.matched(line.content.clone())?;
+            parser.cursor.consume();
+            if let Some((owner, closing)) = delimiter {
+                parser.delimiter(owner, closing, line)?;
             }
         }
-        let delimiter = parser.matched(line.content.clone())?;
-        parser.cursor.consume();
-        if let Some((owner, closing)) = delimiter {
-            parser.delimiter(owner, closing, line)?;
+        while !parser.frames.is_empty() {
+            parser.finish(input.len(), false)?;
         }
-    }
-    while !parser.frames.is_empty() {
-        parser.finish(input.len(), false)?;
+        Ok(())
+    })();
+    if let Err(mut failure) = parsed {
+        if let PreparationError::Refused {
+            kind, forwarded, ..
+        } = &mut failure
+            && *kind != Refusal::MailboxFile
+            && let Some(frame) = parser
+                .frames
+                .iter()
+                .rev()
+                .find(|frame| matches!(frame.body, Body::Message))
+        {
+            *forwarded = Some(
+                parser.message.nodes[frame.id]
+                    .section
+                    .clone()
+                    .unwrap_or_else(|| "1".into()),
+            );
+        }
+        return Err(failure);
     }
     Ok(parser.message)
 }

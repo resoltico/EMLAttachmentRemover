@@ -71,8 +71,8 @@ invalid Unix bytes as `<0xFF>` and unpaired UTF-16 units as `<U+D800>`; literal
 `<` is doubled. This supplies readable native-unit distinctions rather than
 shell quoting. The JSON path display field remains lossy; its native encoding is
 lossless. A removal’s `filename` is the decoded name and may contain any Unicode
-scalar value, including controls. Undecodable bytes use Unicode replacement in
-JSON and retain their byte values in human output.
+scalar value, including controls. Undecodable bytes, including bytes rejected by a declared filename charset,
+use Unicode replacement in JSON and retain their byte values in human output.
 
 A missing summary, partial final line or malformed record leaves an incomplete
 stream. Retain accepted earlier records and publication observations. A failure

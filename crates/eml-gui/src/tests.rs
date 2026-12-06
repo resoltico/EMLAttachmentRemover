@@ -183,6 +183,7 @@ fn owned_save_panel_rejects_stale_epoch_and_locked_controller_independently() {
         .unwrap();
         let source = ReportExport {
             epoch: c.panel_epoch(),
+            generation: 0,
             jsonl: Arc::from(b"synthetic report\n".as_slice()),
             token: Rc::new(()),
         };
@@ -219,6 +220,7 @@ fn busy_projection_distinguishes_active_check_writer_and_pending_work() {
     assert!(!c.runtime.borrow().has_active_work());
     c.runtime.borrow_mut().batch.pending = None;
     c.runtime.borrow_mut().export = Some(ExportJob {
+        generation: 0,
         path: root.path().join("report.jsonl"),
         task: std::thread::spawn(|| Ok(())),
     });
@@ -284,6 +286,7 @@ fn quit_waits_for_owned_report_writer_and_invalidates_late_panels() {
         Ok(())
     });
     c.runtime.borrow_mut().export = Some(ExportJob {
+        generation: 0,
         path: root.path().join("report"),
         task,
     });
@@ -599,6 +602,7 @@ fn quit_now_still_waits_for_the_owned_report_writer() {
         Ok(())
     });
     c.runtime.borrow_mut().export = Some(ExportJob {
+        generation: 0,
         path: root.path().join("report.jsonl"),
         task,
     });
@@ -630,7 +634,10 @@ fn displaying_the_saved_report_text_does_not_enable_reveal() {
         preferences::Preferences::load(root.path().join("settings")),
     )
     .unwrap();
-    *c.saved_report.borrow_mut() = Some(root.path().join("saved.jsonl"));
+    *c.saved_report.borrow_mut() = Some(SavedReport {
+        path: root.path().join("saved.jsonl"),
+        generation: 0,
+    });
     c.message(eml_core::vocabulary::REPORT_SAVED);
     assert!(!c.can_show_report());
     c.set_notice(Notice::ReportSaved);

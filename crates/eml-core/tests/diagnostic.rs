@@ -64,6 +64,7 @@ fn preparation_classification_is_exhaustive_and_preserves_domain_diagnostics() {
             kind,
             section: Some("2.1".into()),
             detail: "Independent source refusal",
+            forwarded: Some("2".into()),
         };
         let before = error.clone();
         assert_eq!(ErrorCode::from_preparation(&error), expected);

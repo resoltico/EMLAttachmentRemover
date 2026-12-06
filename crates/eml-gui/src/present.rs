@@ -16,6 +16,7 @@ pub(crate) enum RowStatus {
     Copying,
     Missing,
     StartFailed,
+    AdmissionRefused,
 }
 impl RowStatus {
     fn label(self) -> &'static str {
@@ -25,6 +26,7 @@ impl RowStatus {
             Self::Copying => words::COPYING,
             Self::Missing => words::MISSING,
             Self::StartFailed => words::START_FAILED,
+            Self::AdmissionRefused => Outcome::NotProcessed.label(),
         }
     }
     fn explanation(self) -> &'static str {
@@ -34,13 +36,14 @@ impl RowStatus {
             Self::Copying => words::COPYING_DETAIL,
             Self::Missing => words::MISSING_DETAIL,
             Self::StartFailed => words::LAUNCH_FAILED,
+            Self::AdmissionRefused => eml_core::vocabulary::NOT_PROCESSED_REFUSAL,
         }
     }
     pub(crate) fn severity(self) -> Severity {
         match self {
             Self::Settled(o) => o.severity(),
             Self::Waiting | Self::Copying => Severity::Pending,
-            Self::Missing => Severity::Neutral,
+            Self::Missing | Self::AdmissionRefused => Severity::Neutral,
             Self::StartFailed => Severity::Failure,
         }
     }
@@ -194,7 +197,10 @@ pub(super) fn rows(batch: &Batch) -> Vec<Row> {
                         .is_some_and(|summary| summary.run_error().is_some())
                 })
             });
-            if batch.state() == State::Stopped || refused {
+            if refused {
+                return RowStatus::AdmissionRefused;
+            }
+            if batch.state() == State::Stopped {
                 return RowStatus::Settled(Outcome::NotProcessed);
             }
             if slot.launch_error {
@@ -247,15 +253,18 @@ pub(super) fn rows(batch: &Batch) -> Vec<Row> {
                         .summary()
                         .is_some_and(|summary| summary.run_error().is_some())
                     {
-                        RowStatus::Settled(Outcome::NotProcessed)
+                        RowStatus::AdmissionRefused
                     } else {
                         RowStatus::Waiting
                     };
                     if let Some(row) = rows.get_mut(&key) {
                         if kind == Kind::Create
                             && row.kind == Kind::Check
-                            && (status == RowStatus::Settled(Outcome::NotProcessed)
-                                || !row.item.outcome().severity().is_problem())
+                            && (matches!(
+                                status,
+                                RowStatus::AdmissionRefused
+                                    | RowStatus::Settled(Outcome::NotProcessed)
+                            ) || !row.item.outcome().severity().is_problem())
                         {
                             row.status = status;
                         }
@@ -418,6 +427,7 @@ impl crate::DesktopController {
                 (
                     match row.status {
                         RowStatus::Settled(o) => Some(o),
+                        RowStatus::AdmissionRefused => Some(Outcome::NotProcessed),
                         _ => None,
                     },
                     row.item.removed.len(),

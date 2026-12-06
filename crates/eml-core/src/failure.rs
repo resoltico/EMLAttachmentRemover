@@ -94,7 +94,7 @@ impl OperationFailure {
         self.context = FailureContext::Message(refusal, None);
         self
     }
-    pub(super) fn with_message_section(mut self, section: Option<String>) -> Self {
+    pub(super) fn in_forwarded_message(mut self, section: Option<String>) -> Self {
         if let FailureContext::Message(_, message_section) = &mut self.context {
             *message_section = section;
         }

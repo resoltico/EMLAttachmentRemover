@@ -48,7 +48,12 @@ struct Active {
     stop_at: Option<u64>,
     estimate: state::ProgressEstimate,
 }
+struct SavedReport {
+    path: PathBuf,
+    generation: u64,
+}
 struct ExportJob {
+    generation: u64,
     path: PathBuf,
     task: JoinHandle<io::Result<()>>,
 }
@@ -87,6 +92,7 @@ impl Runtime {
 #[derive(Clone)]
 pub struct ReportExport {
     epoch: u64,
+    generation: u64,
     jsonl: Arc<[u8]>,
     token: Rc<()>,
 }
@@ -117,7 +123,7 @@ pub struct DesktopController {
     pending_ingress: RefCell<Option<Vec<PathBuf>>>,
     drops: RefCell<ingress::DropBatch>,
     notice: RefCell<Option<(Notice, u64)>>,
-    saved_report: RefCell<Option<PathBuf>>,
+    saved_report: RefCell<Option<SavedReport>>,
     open_jobs: RefCell<Vec<OpenJob>>,
     open_feedback_generation: Cell<u64>,
     panel_epoch: Cell<u64>,
@@ -551,12 +557,7 @@ impl DesktopController {
             self.runtime.borrow().batch.state(),
             State::Done | State::Stopped
         );
-        if settled
-            && self.inputs_enabled()
-            && !paths.is_empty()
-            && self.saved_report.borrow().is_none()
-            && self.settled_bytes().is_some()
-        {
+        if settled && self.inputs_enabled() && !paths.is_empty() && self.has_unsaved_report() {
             RunRequest::from_absolute(
                 paths.clone(),
                 OutputLocation::BesideSource,

@@ -115,6 +115,7 @@ fn preparation_failure(error: SourcePreparationError) -> Box<ItemFailure<'static
             let PreparationError::Refused {
                 detail,
                 section,
+                forwarded,
                 kind,
             } = error
             else {
@@ -123,7 +124,7 @@ fn preparation_failure(error: SourcePreparationError) -> Box<ItemFailure<'static
             let mut item = failure(
                 OperationFailure::new(code, ErrorPhase::Prepare, detail)
                     .for_message(kind)
-                    .with_message_section(section.clone()),
+                    .in_forwarded_message(forwarded),
             );
             item.section = section;
             return item;

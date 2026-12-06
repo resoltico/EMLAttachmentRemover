@@ -354,6 +354,7 @@ fn stale_field_removal_refuses_to_merge_retained_line_endings() {
             kind: Refusal::Malformed,
             section: None,
             detail: "Removing stale fields would merge retained MIME line endings",
+            forwarded: None,
         })
     ));
 }

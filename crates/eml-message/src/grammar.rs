@@ -533,7 +533,7 @@ fn encoded_word(tail: &[u8]) -> Option<(usize, String)> {
         _ => return None,
     };
     let charset = encoding_rs::Encoding::for_label(&tail[2..charset_end])?;
-    let (text, _, errors) = charset.decode(&bytes);
+    let (text, errors) = charset.decode_without_bom_handling(&bytes);
     if errors {
         None
     } else {
@@ -571,6 +571,40 @@ fn decode_words(mut remaining: &[u8]) -> Vec<u8> {
     }
     output
 }
+fn decode_filename(bytes: &[u8], encoding: &'static encoding_rs::Encoding) -> crate::Filename {
+    use encoding_rs::DecoderResult;
+    let mut decoder = encoding.new_decoder_without_bom_handling();
+    let mut decoded = String::new();
+    let mut filename = crate::Filename::from(Vec::new());
+    let mut offset = 0;
+    loop {
+        decoded.reserve(
+            decoder
+                .max_utf8_buffer_length_without_replacement(bytes.len() - offset)
+                .expect("bounded MIME parameter"),
+        );
+        let (result, read) =
+            decoder.decode_to_string_without_replacement(&bytes[offset..], &mut decoded, true);
+        offset += read;
+        match result {
+            DecoderResult::InputEmpty => break,
+            DecoderResult::OutputFull => continue,
+            DecoderResult::Malformed(length, after) => {
+                filename.bytes.extend(decode_words(decoded.as_bytes()));
+                decoded.clear();
+                let end = offset - usize::from(after);
+                let start = filename.bytes.len();
+                filename
+                    .bytes
+                    .extend_from_slice(&bytes[end - usize::from(length)..end]);
+                filename.malformed.push(start..filename.bytes.len());
+            }
+        }
+    }
+    filename.bytes.extend(decode_words(decoded.as_bytes()));
+    filename
+}
+
 pub(crate) fn display_name(
     disposition: Option<&Structured>,
     content_type: &Structured,
@@ -587,16 +621,14 @@ pub(crate) fn display_name(
     let Some(DecodedParameter { bytes, charset }) = selected else {
         return Ok(None);
     };
-    let bytes = if let Some(encoding) = charset
+    let filename = match charset
         .as_deref()
         .and_then(encoding_rs::Encoding::for_label)
     {
-        encoding.decode(&bytes).0.into_owned().into_bytes()
-    } else {
-        bytes
+        Some(encoding) => decode_filename(&bytes, encoding),
+        None => decode_words(&bytes).into(),
     };
-    let text = decode_words(&bytes);
-    Ok((!text.is_empty()).then(|| text.into()))
+    Ok((!filename.as_bytes().is_empty()).then_some(filename))
 }
 
 #[test]
