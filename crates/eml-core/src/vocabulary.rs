@@ -920,7 +920,8 @@ pub(super) fn operation_explanation(
             format!("Folders are nested more than {limit} levels deep. Process a shallower folder.")
         }
         Context::SelectionLimit => {
-            format!("{}. Process the folder in parts.", limit_headline(context))
+            let limit = format_count(crate::MAX_COLLECTED_ITEMS);
+            format!("More than {limit} emails. Process the folder in parts.")
         }
         _ => {
             if (matches!(
@@ -965,10 +966,6 @@ pub(super) fn working_folder_unavailable(path: &std::path::Path) -> String {
 
 pub(super) fn limit_headline(context: &crate::failure::FailureContext) -> String {
     match context {
-        crate::failure::FailureContext::SelectionLimit => format!(
-            "More than {} emails",
-            format_count(crate::MAX_COLLECTED_ITEMS)
-        ),
         crate::failure::FailureContext::DepthLimit => "Selection too deep".into(),
         _ => "Selection too large".into(),
     }

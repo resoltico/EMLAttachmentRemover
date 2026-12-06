@@ -1334,13 +1334,14 @@ fn header_refusals_name_forwarded_scopes_without_relabeling_ordinary_parts() {
     };
     let forward = |part: &str| format!("Content-Type: message/rfc822\r\n\r\n{part}");
     for (input, section, forwarded) in [
-        (BAD.to_owned(), None, false),
-        (mixed("outer", BAD), Some("2"), false),
-        (mixed("outer", &forward(BAD)), Some("2"), true),
+        (BAD.to_owned(), None, None),
+        (mixed("outer", BAD), Some("2"), None),
+        (forward(BAD), Some("1"), Some("1")),
+        (mixed("outer", &forward(BAD)), Some("2"), Some("2")),
         (
             mixed("outer", &forward(&mixed("inner", BAD))),
             Some("2.2"),
-            true,
+            Some("2"),
         ),
     ] {
         fs::write(root.path().join("broken.eml"), input).unwrap();
@@ -1348,16 +1349,20 @@ fn header_refusals_name_forwarded_scopes_without_relabeling_ordinary_parts() {
         assert_eq!(result.status.code(), Some(1));
         let output = String::from_utf8(result.stdout).unwrap();
         assert!(output.contains("Line 2"), "{output}");
-        assert_eq!(
-            output.contains("forwarded message’s headers in part 2"),
-            forwarded,
-            "{output}"
-        );
+        if let Some(part) = forwarded {
+            assert!(
+                output.contains(&format!("forwarded message’s headers in part {part}")),
+                "{output}"
+            );
+        } else {
+            assert!(!output.contains("forwarded message"), "{output}");
+        }
         let result = invoke(
             root.path(),
             &["--dry-run", "--format", "json", "--", "broken.eml"],
             None,
         );
+        assert_eq!(result.status.code(), Some(1));
         let rows = events(&result.stdout);
         assert_eq!(rows[1]["error"]["code"], "MALFORMED");
         assert_eq!(rows[1]["error"]["section"].as_str(), section);
@@ -1377,6 +1382,82 @@ fn header_refusals_name_forwarded_scopes_without_relabeling_ordinary_parts() {
         output.contains("forwarded message in part 1 contains several mailbox messages"),
         "{output}"
     );
+}
+
+#[test]
+fn structural_refusals_keep_the_failing_section_and_forwarded_context() {
+    let root = root();
+    let truncated =
+        "Content-Type: multipart/mixed; boundary=broken\r\n\r\n--broken\r\n\r\nBody\r\n";
+    let mixed = |boundary: &str, part: &str| {
+        format!(
+            "Content-Type: multipart/mixed; boundary={boundary}\r\n\r\n--{boundary}\r\n\r\nBody\r\n--{boundary}\r\n{part}--{boundary}--\r\n"
+        )
+    };
+    let forward = |part: &str| format!("Content-Type: message/rfc822\r\n\r\n{part}");
+    for (input, section, forwarded) in [
+        (truncated.to_owned(), None, None),
+        (mixed("outer", truncated), Some("2"), None),
+        (mixed("outer", &forward(truncated)), Some("2"), Some("2")),
+        (
+            mixed("outer", &mixed("inner", &forward(truncated))),
+            Some("2.2"),
+            Some("2.2"),
+        ),
+        (
+            mixed("outer", &forward(&mixed("inner", truncated))),
+            Some("2.2"),
+            Some("2"),
+        ),
+    ] {
+        fs::write(root.path().join("truncated.eml"), input).unwrap();
+        let result = invoke(
+            root.path(),
+            &["--dry-run", "--format", "json", "--", "truncated.eml"],
+            None,
+        );
+        assert_eq!(result.status.code(), Some(1));
+        let rows = events(&result.stdout);
+        assert_eq!(rows[1]["error"]["code"], "MALFORMED");
+        assert_eq!(rows[1]["error"]["section"].as_str(), section);
+        let result = invoke(root.path(), &["--dry-run", "--", "truncated.eml"], None);
+        assert_eq!(result.status.code(), Some(1));
+        let output = String::from_utf8(result.stdout).unwrap();
+        if let Some(part) = forwarded {
+            assert!(
+                output.contains(&format!("forwarded message in part {part} is damaged")),
+                "{output}"
+            );
+        } else {
+            assert!(!output.contains("forwarded message"), "{output}");
+        }
+    }
+}
+
+#[test]
+fn item_limit_refusal_states_the_threshold_once_before_exit() {
+    let root = root();
+    let folder = root.path().join("many");
+    fs::create_dir(&folder).unwrap();
+    let limit = eml_core::MAX_COLLECTED_ITEMS;
+    for index in 0..=limit {
+        fs::File::create(folder.join(format!("{index}.eml"))).unwrap();
+    }
+    let result = invoke(root.path(), &["--dry-run", "--", "many"], None);
+    assert_eq!(result.status.code(), Some(1));
+    let output = String::from_utf8(result.stdout).unwrap();
+    assert_eq!(output.matches(&limit.to_string()).count(), 1, "{output}");
+    assert!(
+        output.contains(&format!(
+            "More than {limit} emails. Process the folder in parts."
+        )),
+        "{output}"
+    );
+    assert!(
+        output.contains("INPUT_LIMIT_EXCEEDED · Phase: collection"),
+        "{output}"
+    );
+    assert_eq!(output.lines().last(), Some("Exit 1"));
 }
 
 #[test]

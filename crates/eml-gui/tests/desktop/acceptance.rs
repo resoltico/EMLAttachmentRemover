@@ -2120,6 +2120,39 @@ fn collection_refusals_use_core_verdict_and_guidance() {
     assert!(!c.window().get_view().primary.contains("4096"));
 }
 #[test]
+fn item_limit_refusal_keeps_the_threshold_in_the_guidance() {
+    init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("many");
+    fs::create_dir(&folder).unwrap();
+    let limit = eml_core::MAX_COLLECTED_ITEMS;
+    for index in 0..=limit {
+        fs::File::create(folder.join(format!("{index}.eml"))).unwrap();
+    }
+
+    let c = controller(root.path(), |request, control, sink| {
+        run_with(request, control, sink, |event, downstream| match event {
+            Event::Start(start) => {
+                let mut start = start.clone();
+                start.known = Default::default();
+                downstream.emit(Event::Start(&start))
+            }
+            event => downstream.emit(event),
+        })
+    });
+    c.stage(vec![folder]).unwrap();
+    pump(&c, || !c.is_busy());
+
+    let view = c.window().get_view();
+    assert_eq!(view.title, "Selection too large");
+    assert_eq!(
+        view.banner,
+        format!("More than {limit} emails. Process the folder in parts.")
+    );
+    assert!(!view.can_start);
+}
+
+#[test]
 fn gui_saved_and_existing_failures_share_the_core_headline() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();

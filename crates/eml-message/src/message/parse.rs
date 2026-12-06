@@ -337,19 +337,22 @@ impl Parser<'_, '_> {
             .pop()
             .ok_or_else(|| malformed("Missing parser frame"))?;
         let node = &mut self.message.nodes[frame.id];
+        let malformed_here = |detail| located(malformed(detail), node.section.clone());
         if end < node.span.start {
-            return Err(malformed("Entity framing precedes its content"));
+            return Err(malformed_here("Entity framing precedes its content"));
         }
         if let Body::Multipart(mut multi) = frame.body {
             if !multi.closed || multi.children.is_empty() {
-                return Err(malformed("Multipart lacks children or closing delimiter"));
+                return Err(malformed_here(
+                    "Multipart lacks children or closing delimiter",
+                ));
             }
             if multi
                 .related
                 .as_ref()
                 .is_some_and(|r| r.target.is_some() && r.matched != 1)
             {
-                return Err(malformed(
+                return Err(malformed_here(
                     "Related start does not select exactly one direct child",
                 ));
             }
@@ -400,11 +403,17 @@ impl Parser<'_, '_> {
             .frames
             .get_mut(owner)
             .ok_or_else(|| malformed("Boundary owner is absent"))?;
+        let malformed_owner = |detail| {
+            located(
+                malformed(detail),
+                self.message.nodes[frame.id].section.clone(),
+            )
+        };
         let Body::Multipart(multi) = &mut frame.body else {
-            return Err(malformed("Boundary owner is not a multipart"));
+            return Err(malformed_owner("Boundary owner is not a multipart"));
         };
         if multi.closed || (closing && multi.first.is_none()) {
-            return Err(malformed(
+            return Err(malformed_owner(
                 "Unexpected multipart closing or epilogue delimiter",
             ));
         }
@@ -450,23 +459,26 @@ impl Parser<'_, '_> {
         multi.pending = Some((child, line.content.start..line.end));
         let opaque = if let Some(related) = &mut multi.related {
             if let Some(target) = &related.target {
-                let mut fields = self.message.nodes[child]
+                let node = &self.message.nodes[child];
+                let malformed_child = |detail| located(malformed(detail), node.section.clone());
+                let mut fields = node
                     .fields
                     .iter()
                     .filter(|field| field.name == "content-id");
                 let first = fields.next();
                 if fields.next().is_some() {
-                    return Err(malformed("Duplicate related Content-ID field"));
+                    return Err(malformed_child("Duplicate related Content-ID field"));
                 }
                 let matched = first
                     .map(|field| grammar::identifier(&field.value))
-                    .transpose()?
+                    .transpose()
+                    .map_err(|error| located(error, node.section.clone()))?
                     .as_ref()
                     == Some(target);
                 if matched {
                     related.matched += 1;
                     if related.matched > 1 {
-                        return Err(malformed("Related start selects more than one child"));
+                        return Err(malformed_child("Related start selects more than one child"));
                     }
                 }
                 !matched
@@ -537,7 +549,10 @@ pub(crate) fn parse<'a>(
     })();
     if let Err(mut failure) = parsed {
         if let PreparationError::Refused {
-            kind, forwarded, ..
+            kind,
+            section,
+            forwarded,
+            ..
         } = &mut failure
             && *kind != Refusal::MailboxFile
             && let Some(frame) = parser
@@ -546,12 +561,12 @@ pub(crate) fn parse<'a>(
                 .rev()
                 .find(|frame| matches!(frame.body, Body::Message))
         {
-            *forwarded = Some(
-                parser.message.nodes[frame.id]
-                    .section
-                    .clone()
-                    .unwrap_or_else(|| "1".into()),
-            );
+            let enclosing = parser.message.nodes[frame.id]
+                .section
+                .clone()
+                .unwrap_or_else(|| "1".into());
+            section.get_or_insert_with(|| enclosing.clone());
+            *forwarded = Some(enclosing);
         }
         return Err(failure);
     }

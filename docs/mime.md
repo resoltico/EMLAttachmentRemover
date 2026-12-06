@@ -18,7 +18,9 @@ including empty bodies and headers ending at EOF. CRLF, LF, CR and a single oute
 Unix `From ` envelope are accepted. A message root may begin with a UTF-8 BOM,
 an envelope, or a BOM immediately followed by an envelope. The prefix stays byte
 for byte, including at the root of an identity-encoded forwarded message.
-Refusals inside a retained forwarded message identify its enclosing part.
+Refusals inside a retained forwarded message identify its enclosing part. The
+item error reports the failing MIME section when available and uses the
+enclosing forwarded part otherwise.
 Ordinary MIME parts can still omit fields;
 removable attachments and discarded related resources remain opaque. Body bytes,
 including binary and non-UTF-8 bytes, are preserved rather than validated.
