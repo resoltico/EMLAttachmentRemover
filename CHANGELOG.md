@@ -14,7 +14,7 @@
 - A save folder given through a symbolic link, such as /tmp or a cloud-storage folder, is used; links inside it are still refused.
 - Check and Create both report exit 2 when the requested save folder cannot be bound.
 - A BOM, a single From envelope, or both are preserved at outer and forwarded roots. Refusals inside forwarded messages identify the enclosing part.
-- Explicit file selections and folders share the 32,768-email limit. Counts in messages use digit grouping.
+- Explicit file selections and folders share the 32,768-email limit. The app avoids repeated comparisons when adding large selections. Counts use digit grouping.
 - Folder contents are ordered case-insensitively with numbers in numeric order.
 - Skipped hidden files, links, existing copies and non-.eml files are counted. Earlier copies are skipped even when selected explicitly.
 - Stopped and finished summaries include all result categories. Removed-byte totals match the listed attachments.

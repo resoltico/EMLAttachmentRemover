@@ -878,6 +878,15 @@ fn check_admits_unavailable_folder_but_create_stays_prestream() {
             .unwrap()
             .starts_with(missing)
     );
+    request.mode = RunMode::Create;
+    let mut create = Sink::default();
+    assert!(matches!(
+        eml_core::run(&request, &control, &mut create),
+        Err(InvalidRequest::OutputDirectory { .. })
+    ));
+    assert!(create.start.is_none() && create.items.is_empty());
+
+    request.mode = RunMode::DryRun;
     request.output = OutputLocation::Directory(file);
     let mut check = Sink::default();
     assert!(matches!(

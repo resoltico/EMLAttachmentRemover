@@ -42,7 +42,7 @@ fn root_and_nested_epilogues_leave_only_message_parts() {
     assert!(again.removed().is_empty());
 }
 #[test]
-fn field_epilogue_metadata_counts_exact_source_bytes() {
+fn epilogue_metadata_counts_exact_source_bytes() {
     let input = include_bytes!("../../../tests/contract/mime/inputs/16-content-after-end.eml");
     let expected = include_bytes!("../../../tests/contract/mime/golden/16-content-after-end.eml");
     let message = prepare_message(input, &RunControl::default()).unwrap();

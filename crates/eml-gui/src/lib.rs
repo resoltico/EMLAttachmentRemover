@@ -243,8 +243,8 @@ impl DesktopController {
                 }
             }
         }
-        RunRequest::from_absolute(
-            combined.clone(),
+        let request = RunRequest::from_absolute(
+            combined,
             runtime
                 .batch
                 .destination
@@ -252,7 +252,7 @@ impl DesktopController {
                 .map_or(OutputLocation::BesideSource, OutputLocation::Directory),
             RunMode::DryRun,
         )?;
-        let effect = runtime.batch.add(combined);
+        let effect = runtime.batch.replace_inputs(request.paths);
         drop(runtime);
         self.changed();
         self.effect(effect);
