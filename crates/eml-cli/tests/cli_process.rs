@@ -152,7 +152,7 @@ fn usage_errors_preserve_layout_and_explain_missing_output_folders() {
     assert_eq!(missing.status.code(), Some(2));
     let text = String::from_utf8(missing.stderr).unwrap();
     assert!(
-        text.contains("Reconnect it or choose another folder"),
+        text.contains("Check that it exists and is connected, or choose another folder"),
         "{text}"
     );
     assert!(text.contains("OS error"), "{text}");
@@ -1041,7 +1041,7 @@ fn unavailable_save_folder_has_one_plain_core_explanation() {
         None,
     );
     assert!(String::from_utf8(output.stderr).unwrap().contains(&format!(
-        "The save folder isn't available: {}. Reconnect it or choose another folder.",
+        "The save folder isn't available: {}. Check that it exists and is connected, or choose another folder.",
         missing.display()
     )));
     assert!(!root.path().join("a.no-attachments.eml").exists());

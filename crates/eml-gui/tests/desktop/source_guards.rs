@@ -4,6 +4,7 @@ use i_slint_compiler::{
     diagnostics::BuildDiagnostics,
     parser::{self, SyntaxKind, SyntaxNode},
 };
+use std::{collections::HashSet, ffi::OsString, os::unix::fs::MetadataExt, path::Component};
 use syn::visit::Visit;
 
 fn readable(value: &str) -> bool {
@@ -350,10 +351,12 @@ fn controls_reject_expression_colours_and_comment_only_references() {
 }
 
 #[test]
-fn workspace_patches_no_dependencies() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let text = fs::read_to_string(root.join("Cargo.toml")).unwrap();
-    assert!(!has_patch(&text), "Unsupported top-level Cargo patch key");
+fn cargo_patches_are_absent() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap();
+    check_cargo_patch_sources(root).unwrap_or_else(|error| panic!("{error}"));
     for entry in fs::read_dir(root.join("crates")).unwrap() {
         assert!(
             !entry
@@ -365,28 +368,467 @@ fn workspace_patches_no_dependencies() {
     }
 }
 
-fn has_patch(manifest: &str) -> bool {
-    toml::from_str::<toml::Table>(manifest)
-        .expect("valid workspace manifest")
-        .contains_key("patch")
+fn check_cargo_patch_sources(root: &Path) -> Result<(), String> {
+    for name in ["Cargo.toml", "fuzz/Cargo.toml"] {
+        let path = root.join(name);
+        if let Some(table) = read_cargo_table(root, &path)?
+            && has_patch(&table)
+        {
+            return Err(patch_error(&path));
+        }
+    }
+
+    let mut files = Vec::new();
+    find_cargo_configs(root, &mut files)?;
+    files.sort();
+    let mut pending: Vec<_> = files.into_iter().map(|path| (path, true)).collect();
+    let mut visited = HashSet::new();
+    while let Some((path, optional)) = pending.pop() {
+        let Some(path) = worktree_config_path(root, &path)? else {
+            continue;
+        };
+        if visited.contains(&path) {
+            continue;
+        }
+        let Some(mut table) = read_cargo_table(root, &path)? else {
+            if optional {
+                continue;
+            }
+            return Err(format!(
+                "Missing required Cargo config include {}",
+                path.display()
+            ));
+        };
+        if has_patch(&table) {
+            return Err(patch_error(&path));
+        }
+        if let Some(include) = table.remove("include") {
+            let includes: Vec<ConfigInclude> = include.try_into().map_err(|error| {
+                format!(
+                    "Invalid Cargo config include in {}: {error}",
+                    path.display()
+                )
+            })?;
+            pending.extend(includes.into_iter().map(|include| {
+                let (name, optional) = match include {
+                    ConfigInclude::Path(name) => (name, false),
+                    ConfigInclude::Table { path, optional } => (path, optional),
+                };
+                (resolve_include(&path, &name), optional)
+            }));
+        }
+        visited.insert(path);
+    }
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum ConfigInclude {
+    Path(PathBuf),
+    Table {
+        path: PathBuf,
+        #[serde(default)]
+        optional: bool,
+    },
+}
+
+fn resolve_include(config: &Path, include: &Path) -> PathBuf {
+    // Cargo resolves relative includes against the including file and normalizes `..`.
+    let mut resolved = PathBuf::new();
+    for component in config.parent().unwrap().join(include).components() {
+        if component == Component::ParentDir {
+            resolved.pop();
+        } else {
+            resolved.push(component);
+        }
+    }
+    resolved
+}
+
+fn worktree_config_path(root: &Path, path: &Path) -> Result<Option<PathBuf>, String> {
+    if path.starts_with(root) {
+        return Ok(Some(path.to_owned()));
+    }
+
+    // Common ancestors already belong to the worktree's path. Resolve their
+    // link text first so `..` in a later link target uses the actual parent.
+    let (common, suffix) = root
+        .ancestors()
+        .find_map(|ancestor| {
+            path.strip_prefix(ancestor)
+                .ok()
+                .map(|suffix| (ancestor, suffix))
+        })
+        .unwrap();
+    let root_metadata = fs::symlink_metadata(root)
+        .map_err(|error| format!("Cannot inspect {}: {error}", root.display()))?;
+    let mut prefix = PathBuf::new();
+    let mut components = Vec::new();
+    push_path_components(&mut components, suffix);
+    components.push(ConfigPathStep::Include);
+    push_path_components(&mut components, common);
+    let mut in_include = false;
+    let mut first_link: Option<PathBuf> = None;
+    let mut worktree_prefix: Option<PathBuf> = None;
+    let mut links = 0;
+    while let Some(step) = components.pop() {
+        let ConfigPathStep::Component(component) = step else {
+            in_include = true;
+            continue;
+        };
+        if component == ".." {
+            prefix.pop();
+            if worktree_prefix
+                .as_ref()
+                .is_some_and(|root| !prefix.starts_with(root))
+            {
+                worktree_prefix = None;
+            }
+            continue;
+        }
+        if Path::new(&component).is_absolute() {
+            worktree_prefix = None;
+        }
+        let entry = prefix.join(component);
+        match fs::symlink_metadata(&entry) {
+            Ok(metadata) if metadata.is_dir() => {
+                if in_include
+                    && (metadata.dev(), metadata.ino())
+                        == (root_metadata.dev(), root_metadata.ino())
+                {
+                    if first_link.is_none() {
+                        return Ok(Some(
+                            root.join(
+                                components
+                                    .into_iter()
+                                    .rev()
+                                    .map(|step| match step {
+                                        ConfigPathStep::Component(component) => component,
+                                        ConfigPathStep::Include => unreachable!(),
+                                    })
+                                    .collect::<PathBuf>(),
+                            ),
+                        ));
+                    }
+                    worktree_prefix = Some(entry.clone());
+                }
+                prefix = entry;
+            }
+            Ok(metadata) if metadata.is_symlink() => {
+                if in_include {
+                    let first_link = first_link.get_or_insert_with(|| entry.clone());
+                    if worktree_prefix.is_some() || process_cwd_link(&entry) {
+                        return Err(symlink_error(first_link));
+                    }
+                }
+                links += 1;
+                if links > 40 {
+                    return Err(format!(
+                        "Too many symlinks in Cargo include path {}",
+                        path.display()
+                    ));
+                }
+                // Read the link text only to classify ownership. Never open a
+                // configuration through a link or inspect an external file's contents.
+                let target = fs::read_link(&entry).map_err(|error| {
+                    format!(
+                        "Cannot read Cargo include link {}: {error}",
+                        entry.display()
+                    )
+                })?;
+                push_path_components(&mut components, &target);
+            }
+            Ok(_) => break,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+            Err(error) => return Err(format!("Cannot inspect {}: {error}", entry.display())),
+        }
+    }
+    match (first_link, worktree_prefix) {
+        (Some(link), Some(_)) => Err(symlink_error(&link)),
+        _ => Ok(None),
+    }
+}
+
+enum ConfigPathStep {
+    Component(OsString),
+    Include,
+}
+
+fn push_path_components(pending: &mut Vec<ConfigPathStep>, path: &Path) {
+    pending.extend(
+        path.components()
+            .rev()
+            .map(|part| ConfigPathStep::Component(part.as_os_str().to_owned())),
+    );
+}
+
+fn process_cwd_link(path: &Path) -> bool {
+    if cfg!(target_os = "linux") && path.ends_with("cwd") {
+        // Cargo and this test can run from different directories. A /proc link
+        // to the current process's cwd cannot establish external containment.
+        let process = Path::new("/proc").join(std::process::id().to_string());
+        path == process.join("cwd")
+            || path.parent().and_then(Path::parent) == Some(process.join("task").as_path())
+    } else {
+        false
+    }
+}
+
+fn read_cargo_table(root: &Path, path: &Path) -> Result<Option<toml::Table>, String> {
+    let relative = path.strip_prefix(root).unwrap();
+    let mut entry = root.to_path_buf();
+    for component in relative.components() {
+        entry.push(component);
+        match fs::symlink_metadata(&entry) {
+            Ok(metadata) if metadata.is_symlink() => return Err(symlink_error(&entry)),
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(format!("Cannot inspect {}: {error}", entry.display())),
+        }
+    }
+    let text = fs::read_to_string(path)
+        .map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
+    toml::from_str(&text)
+        .map(Some)
+        .map_err(|error| format!("Invalid Cargo TOML in {}: {error}", path.display()))
+}
+
+fn find_cargo_configs(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+    let folder = directory.join(".cargo");
+    match fs::symlink_metadata(&folder) {
+        Ok(metadata) if metadata.is_symlink() => return Err(symlink_error(&folder)),
+        Ok(metadata) if metadata.is_dir() => {
+            files.extend([folder.join("config.toml"), folder.join("config")]);
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("Cannot inspect {}: {error}", folder.display())),
+    }
+    for entry in fs::read_dir(directory).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        if entry.file_type().unwrap().is_dir() && name != ".git" && name != "target" {
+            find_cargo_configs(&entry.path(), files)?;
+        }
+    }
+    Ok(())
+}
+
+fn has_patch(table: &toml::Table) -> bool {
+    table.contains_key("patch")
+}
+
+fn patch_error(path: &Path) -> String {
+    format!(
+        "Unsupported top-level Cargo patch key in {}",
+        path.display()
+    )
+}
+
+fn symlink_error(path: &Path) -> String {
+    format!(
+        "Unsupported symlink in Cargo configuration path {}",
+        path.display()
+    )
 }
 
 #[test]
 fn workspace_patch_table_is_rejected() {
     let manifest = "[patch.crates-io]\nspin_on = { path = \"x\" }";
-    assert!(has_patch(manifest));
+    assert!(has_patch(&manifest.parse().unwrap()));
 }
 
 #[test]
 fn workspace_dotted_patch_key_is_rejected() {
     let manifest = "patch.crates-io.sampledep.path = \"local\"\n[workspace]";
-    assert!(has_patch(manifest));
+    assert!(has_patch(&manifest.parse().unwrap()));
 }
 
 #[test]
 fn workspace_patch_heading_in_inert_text_is_allowed() {
     let manifest = "[workspace]\n# [patch.crates-io]\n[workspace.metadata]\nnotes = '''\n[patch.crates-io]\n'''";
-    assert!(!has_patch(manifest));
+    assert!(!has_patch(&manifest.parse().unwrap()));
+}
+
+#[test]
+fn nested_cargo_config_patch_is_discovered() {
+    let root = tempfile::tempdir().unwrap();
+    let config = write(
+        root.path(),
+        "sub/.cargo/config.toml",
+        b"[patch.crates-io]\nspin_on = { path = \"x\" }",
+    );
+    assert_eq!(
+        check_cargo_patch_sources(root.path()),
+        Err(patch_error(&config))
+    );
+}
+
+#[test]
+fn cargo_config_checks_nested_includes_and_accepts_missing_optional_files() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        ".cargo/config.toml",
+        br#"
+        include = ["not-a-directory/../parts/config.toml", {path = "absent.toml", optional = true}]
+    "#,
+    );
+    write(
+        root.path(),
+        ".cargo/parts/config.toml",
+        br#"
+        [[include]]
+        path = "../../shared.toml"
+    "#,
+    );
+    let include = write(root.path(), "shared.toml", b"[build]\njobs = 2");
+    assert_eq!(check_cargo_patch_sources(root.path()), Ok(()));
+    fs::write(&include, b"[patch.crates-io]\nspin_on = { path = \"x\" }").unwrap();
+    assert_eq!(
+        check_cargo_patch_sources(root.path()),
+        Err(patch_error(&include))
+    );
+}
+
+#[test]
+fn cargo_include_containment_uses_directory_identity() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("Repo");
+    let other_spelling = parent.path().join("repo");
+    let patch = b"[patch.crates-io]\nspin_on = { path = \"x\" }";
+    write(
+        &root,
+        ".cargo/config.toml",
+        b"include = ['../../repo/patch.toml']",
+    );
+    let included = write(&root, "patch.toml", b"[build]\njobs = 2");
+
+    if other_spelling.exists() {
+        assert_eq!(check_cargo_patch_sources(&root), Ok(()));
+        fs::write(&included, patch).unwrap();
+        assert_eq!(
+            check_cargo_patch_sources(&root),
+            Err(patch_error(&included))
+        );
+    } else {
+        write(&other_spelling, "patch.toml", patch);
+        assert_eq!(check_cargo_patch_sources(&root), Ok(()));
+    }
+}
+
+#[test]
+fn cargo_configuration_symlinks_are_rejected_without_following_them() {
+    use std::os::unix::fs::symlink;
+
+    let root = tempfile::tempdir().unwrap();
+    let config = write(
+        root.path(),
+        ".cargo/config.toml",
+        b"include = ['parts/shared.toml']",
+    );
+    let linked = root.path().join(".cargo/parts");
+    symlink("missing-directory", &linked).unwrap();
+    assert_eq!(
+        check_cargo_patch_sources(root.path()),
+        Err(symlink_error(&linked))
+    );
+    fs::remove_file(linked).unwrap();
+    fs::remove_file(&config).unwrap();
+    symlink("../other.toml", &config).unwrap();
+    assert_eq!(
+        check_cargo_patch_sources(root.path()),
+        Err(symlink_error(&config))
+    );
+    fs::remove_file(config).unwrap();
+    let folder = root.path().join(".cargo");
+    fs::remove_dir(&folder).unwrap();
+    symlink("missing-directory", &folder).unwrap();
+    assert_eq!(
+        check_cargo_patch_sources(root.path()),
+        Err(symlink_error(&folder))
+    );
+}
+
+#[test]
+fn external_cargo_include_symlinks_cannot_reenter_the_worktree() {
+    use std::os::unix::fs::symlink;
+
+    let parent = tempfile::tempdir().unwrap();
+    let parent_path = parent.path().canonicalize().unwrap();
+    let root = parent_path.join("repo");
+    write(
+        &root,
+        ".cargo/config.toml",
+        b"include = ['../../alias/fragment.toml']",
+    );
+    let patch = b"[patch.crates-io]\nspin_on = { path = \"x\" }";
+    write(&root, "fragment.toml", patch);
+    write(&parent_path, "external/fragment.toml", patch);
+    let alias = parent_path.join("alias");
+    symlink("external", &alias).unwrap();
+    assert_eq!(check_cargo_patch_sources(&root), Ok(()));
+
+    fs::remove_file(&alias).unwrap();
+    symlink("repo/../external", &alias).unwrap();
+    assert_eq!(check_cargo_patch_sources(&root), Ok(()));
+
+    fs::remove_file(&alias).unwrap();
+    fs::create_dir(parent_path.join("links")).unwrap();
+    symlink("../repo", parent_path.join("links/reentry")).unwrap();
+    symlink("links/reentry", &alias).unwrap();
+    assert_eq!(check_cargo_patch_sources(&root), Err(symlink_error(&alias)));
+}
+
+#[test]
+fn cargo_include_link_targets_use_the_filesystem_parent_of_a_shared_alias() {
+    use std::os::unix::fs::symlink;
+
+    let parent = tempfile::tempdir().unwrap();
+    let parent_path = parent.path().canonicalize().unwrap();
+    let physical = parent_path.join("physical");
+    let nested = physical.join("nested");
+    let physical_repo = nested.join("repo");
+    write(
+        &physical_repo,
+        ".cargo/config.toml",
+        b"include = ['../../alias/fragment.toml']",
+    );
+    let shared = parent_path.join("shared");
+    symlink("physical/nested", &shared).unwrap();
+    symlink("nested/repo", physical.join("return")).unwrap();
+    let alias = nested.join("alias");
+    symlink("../return", &alias).unwrap();
+
+    assert_eq!(
+        check_cargo_patch_sources(&shared.join("repo")),
+        Err(symlink_error(&alias))
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cargo_include_cannot_hide_behind_the_current_process_directory_link() {
+    let root = tempfile::tempdir().unwrap();
+    for alias in ["/proc/self", "/proc/thread-self"] {
+        write(
+            root.path(),
+            ".cargo/config.toml",
+            format!("include = ['{alias}/cwd/fragment.toml']").as_bytes(),
+        );
+        assert_eq!(
+            check_cargo_patch_sources(root.path()),
+            Err(symlink_error(Path::new(alias)))
+        );
+    }
 }
 
 #[test]

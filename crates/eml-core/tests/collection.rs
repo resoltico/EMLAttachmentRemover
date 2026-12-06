@@ -190,7 +190,7 @@ fn genuine_prerequisite_errors_are_prestream_and_keep_their_causes() {
     );
     assert_eq!(
         error.to_string(),
-        "The save folder isn't available: missing-output. Reconnect it or choose another folder."
+        "The save folder isn't available: missing-output. Check that it exists and is connected, or choose another folder."
     );
     req.working_directory = root.path().join("file");
     assert!(matches!(

@@ -4,6 +4,50 @@ use std::{
     io,
     path::{Path, PathBuf},
 };
+#[cfg(any(feature = "native", test))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum LaunchRequest {
+    Version,
+    Help,
+    Documents(Vec<OsString>),
+}
+
+#[cfg(any(feature = "native", test))]
+pub(crate) fn launch_request(arguments: Vec<OsString>) -> LaunchRequest {
+    if let [argument] = arguments.as_slice() {
+        match argument.to_str() {
+            Some("--version" | "-V") => return LaunchRequest::Version,
+            Some("--help" | "-h") => return LaunchRequest::Help,
+            _ => {}
+        }
+    }
+    LaunchRequest::Documents(arguments)
+}
+
+#[test]
+fn launch_flags_act_only_when_supplied_alone() {
+    for (flag, expected) in [
+        ("--version", LaunchRequest::Version),
+        ("-V", LaunchRequest::Version),
+        ("--help", LaunchRequest::Help),
+        ("-h", LaunchRequest::Help),
+    ] {
+        assert_eq!(launch_request(vec![flag.into()]), expected);
+        let documents = vec![flag.into(), "mail.eml".into()];
+        assert_eq!(
+            launch_request(documents.clone()),
+            LaunchRequest::Documents(documents)
+        );
+    }
+
+    let document = vec!["mail.eml".into()];
+    assert_eq!(
+        launch_request(document.clone()),
+        LaunchRequest::Documents(document)
+    );
+    assert_eq!(launch_request(vec![]), LaunchRequest::Documents(vec![]));
+}
+
 /// All launch operands form one selection; Finder's historical PSN operand is ignored.
 pub fn launch_paths(
     arguments: impl IntoIterator<Item = OsString>,

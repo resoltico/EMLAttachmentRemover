@@ -182,8 +182,20 @@ pub(super) fn controls() -> crate::AppWords {
 pub(super) const BUSY_ADDING: &str = "Wait for this batch to finish before adding more emails.";
 pub(super) const NEXT_TO: &str = "Next to originals";
 pub(super) const ABSOLUTE_REPORT: &str = "Choose an absolute report path.";
+#[cfg(feature = "native")]
+pub(super) const LAUNCH_HELP: &str = "\
+Usage: EMLAttachmentRemover [PATH ...]
+
+Starts the desktop app and opens each PATH.
+
+Options:
+  -h, --help     Print this help and exit
+  -V, --version  Print the version and exit
+";
+
 pub(super) const SETTINGS_UNREADABLE: &str =
-    "Saved settings couldn't be read; using Next to originals.";
+    "Saved settings couldn't be read. Choose a save option to replace them.";
+pub(super) const SETTINGS_UNSAVED: &str = "Settings couldn't be saved. Your choices apply for this session. Choose a save option to try again.";
 pub(super) fn footer(state: State) -> String {
     match state {
         State::Stopped => "Continue checks existing copies and saves the remaining copies.".into(),
