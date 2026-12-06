@@ -5,6 +5,8 @@ pub(super) struct PublicationChecks {
     pub(super) filesystem: fn(&BoundDirectory) -> u64,
     pub(super) probe: fn(&BoundDirectory, &RunControl) -> Result<(), OperationFailure>,
     pub(super) capability: fn(&BoundDirectory) -> std::io::Result<crate::fs::PublicationCapability>,
+    pub(super) new_copy_access:
+        fn(&BoundDirectory) -> std::io::Result<crate::fs::PublicationCapability>,
 }
 
 impl Default for PublicationChecks {
@@ -13,6 +15,7 @@ impl Default for PublicationChecks {
             filesystem: |directory| directory.identity().filesystem(),
             probe: probe_destination,
             capability: BoundDirectory::publication_capability,
+            new_copy_access: BoundDirectory::new_copy_access,
         }
     }
 }
@@ -26,8 +29,7 @@ impl PublicationChecks {
         control: &RunControl,
     ) -> Result<(), OperationFailure> {
         if mode == RunMode::DryRun {
-            // Different directories on one filesystem can have different permissions.
-            check_capability(directory.publication_access())?;
+            check_capability(directory.publication_mount_access())?;
         }
         let key = (self.filesystem)(directory);
         if let Some(result) = context.publication_probes.get(&key) {
@@ -35,7 +37,11 @@ impl PublicationChecks {
         }
         let result = match mode {
             RunMode::Create => (self.probe)(directory, control),
-            RunMode::DryRun => check_capability((self.capability)(directory)),
+            RunMode::DryRun => {
+                // Predict the first write probe, including the configured root.
+                self.check_new_copy_access(directory)?;
+                check_capability((self.capability)(directory))
+            }
         };
         // A failed attempt can reflect this folder or a transient error. Cache
         // only an established filesystem property so a sibling can still work.
@@ -49,6 +55,13 @@ impl PublicationChecks {
             context.publication_probes.insert(key, result.clone());
         }
         result
+    }
+
+    pub(super) fn check_new_copy_access(
+        &self,
+        directory: &BoundDirectory,
+    ) -> Result<(), OperationFailure> {
+        check_capability((self.new_copy_access)(directory))
     }
 }
 

@@ -198,6 +198,7 @@ fn execute_prepared<'a>(
     source: &'a PreparedSource,
     context: &mut RunContext,
     control: &RunControl,
+    publication_checks: &PublicationChecks,
 ) -> ItemResult<'a> {
     let data = match admit_metadata(source, control, &mut context.admitted_removals) {
         Ok(data) => data,
@@ -223,11 +224,19 @@ fn execute_prepared<'a>(
         Err(error) => return ItemResult::Failed(error),
     };
     if plan.sources().request.mode == RunMode::DryRun {
+        let action = match &inspection {
+            Inspection::Missing(frame) => {
+                if let Err(error) = publication_checks.check_new_copy_access(&frame.directory) {
+                    let mut item = failure(error);
+                    item.metadata = Some(data);
+                    return ItemResult::Failed(item);
+                }
+                PlanAction::Create
+            }
+            Inspection::Matching(_) => PlanAction::VerifyExisting,
+        };
         return ItemResult::Planned(PlannedCopy {
-            action: match &inspection {
-                Inspection::Missing(_) => PlanAction::Create,
-                Inspection::Matching(_) => PlanAction::VerifyExisting,
-            },
+            action,
             metadata: data,
             existing: inspection.existing(),
         });
@@ -463,7 +472,14 @@ fn run_inner(
                 continue;
             }
         };
-        let result = execute_prepared(&plan, index, &source, &mut context, control);
+        let result = execute_prepared(
+            &plan,
+            index,
+            &source,
+            &mut context,
+            control,
+            publication_checks,
+        );
         if let ItemResult::Failed(item) = &result
             && item.error().phase() == ErrorPhase::Existing
             && item.error().is_save_folder_unavailable()

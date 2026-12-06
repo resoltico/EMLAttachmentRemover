@@ -133,16 +133,21 @@ pub(super) fn publication_capability(_directory: &Directory) -> io::Result<Publi
     Ok(PublicationCapability::from_rename_support(rename_supported))
 }
 
-pub(super) fn publication_access(directory: &Directory) -> io::Result<PublicationCapability> {
+pub(super) fn publication_mount_access(directory: &Directory) -> io::Result<PublicationCapability> {
     #[cfg(target_os = "macos")]
     let read_only = fs::fstatfs(&directory.0)?.f_flags & libc::MNT_RDONLY as u32 != 0;
     #[cfg(not(target_os = "macos"))]
     let read_only = fs::fstatvfs(&directory.0)?
         .f_flag
         .contains(fs::StatVfsMountFlags::RDONLY);
-    if read_only {
-        return Ok(PublicationCapability::ReadOnly);
-    }
+    Ok(if read_only {
+        PublicationCapability::ReadOnly
+    } else {
+        PublicationCapability::Supported
+    })
+}
+
+pub(super) fn new_copy_access(directory: &Directory) -> io::Result<PublicationCapability> {
     PublicationCapability::from_access(
         fs::accessat(
             &directory.0,

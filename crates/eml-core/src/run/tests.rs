@@ -495,6 +495,91 @@ fn mirrored_destinations_probe_once_per_filesystem_before_preparation() {
 }
 
 #[test]
+fn check_requires_directory_write_access_for_the_first_probe_or_a_new_copy() {
+    use crate::fs::PublicationCapability;
+
+    type Verdict = Result<PlanAction, (ErrorCode, ErrorPhase)>;
+
+    #[derive(Default)]
+    struct Observed(Vec<(std::ffi::OsString, Verdict)>);
+
+    impl EventSink for Observed {
+        fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
+            if let Event::Item(item) = event {
+                let result = match &item.result {
+                    ItemResult::Planned(plan) => {
+                        if plan.action() == PlanAction::VerifyExisting {
+                            assert_eq!(plan.existing().unwrap().bytes_equal, Some(true));
+                        }
+                        Ok(plan.action())
+                    }
+                    ItemResult::Failed(item) => Err((item.error().code(), item.error().phase())),
+                    _ => panic!("Check cannot publish or synchronize copies"),
+                };
+                self.0
+                    .push((item.source.native.file_name().unwrap().to_owned(), result));
+            }
+            Ok(())
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let input = b"Subject: Test\r\n\r\nBody\r\n";
+    for folder in ["restricted", "writable"] {
+        fs::create_dir_all(root.join("input").join(folder)).unwrap();
+    }
+    for path in ["restricted/a.eml", "restricted/b.eml", "writable/c.eml"] {
+        fs::write(root.join("input").join(path), input).unwrap();
+    }
+    let child = root.join("out/input/restricted");
+    fs::create_dir_all(&child).unwrap();
+    let saved = child.join("a.no-attachments.eml");
+    fs::write(&saved, input).unwrap();
+
+    let request = RunRequest::from_absolute(
+        vec![root.join("input")],
+        crate::OutputLocation::Directory(root.join("out")),
+        RunMode::DryRun,
+    )
+    .unwrap();
+    let denied = Err((ErrorCode::StageFailed, ErrorPhase::Admission));
+    for (separate_filesystem, existing_verdict) in
+        [(false, Ok(PlanAction::VerifyExisting)), (true, denied)]
+    {
+        let mut checks = PublicationChecks {
+            new_copy_access: |directory| {
+                if directory.requested_path().ends_with("restricted") {
+                    Ok(PublicationCapability::Denied)
+                } else {
+                    Ok(PublicationCapability::Supported)
+                }
+            },
+            ..PublicationChecks::default()
+        };
+        if separate_filesystem {
+            checks.filesystem =
+                |directory| u64::from(directory.requested_path().ends_with("restricted"));
+        }
+        let mut sink = Observed::default();
+        let outcome =
+            run_inner(&request, &RunControl::default(), &mut sink, false, &checks).unwrap();
+        assert!(outcome.run_error().is_none());
+        assert_eq!(
+            sink.0,
+            [
+                ("a.eml".into(), existing_verdict),
+                ("b.eml".into(), denied),
+                ("c.eml".into(), Ok(PlanAction::Create)),
+            ]
+        );
+    }
+    assert_eq!(fs::read(saved).unwrap(), input);
+    assert_eq!(fs::read_dir(child).unwrap().count(), 1);
+    assert!(!root.join("out/input/writable").exists());
+}
+
+#[test]
 fn check_admission_predicts_each_publication_capability() {
     struct NoEvents;
     impl EventSink for NoEvents {

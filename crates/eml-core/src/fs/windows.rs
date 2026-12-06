@@ -212,7 +212,12 @@ pub(super) fn publication_capability(directory: &Directory) -> io::Result<Public
     }
 }
 
-pub(super) fn publication_access(_: &Directory) -> io::Result<PublicationCapability> {
+pub(super) fn publication_mount_access(_: &Directory) -> io::Result<PublicationCapability> {
+    // Windows reports read-only volumes through publication_capability.
+    Ok(PublicationCapability::Supported)
+}
+
+pub(super) fn new_copy_access(_: &Directory) -> io::Result<PublicationCapability> {
     // The creation probe and stage are responsible for evaluating Windows ACLs.
     PublicationCapability::from_access(Ok(()))
 }

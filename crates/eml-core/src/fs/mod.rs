@@ -388,9 +388,14 @@ impl BoundDirectory {
         backend::publication_capability(&self.inner)
     }
 
-    /// Check mount and directory access separately from the filesystem cache.
-    pub(crate) fn publication_access(&self) -> io::Result<PublicationCapability> {
-        backend::publication_access(&self.inner)
+    /// Check mount access separately from the filesystem cache.
+    pub(crate) fn publication_mount_access(&self) -> io::Result<PublicationCapability> {
+        backend::publication_mount_access(&self.inner)
+    }
+
+    /// Check access to create an entry in this directory.
+    pub(crate) fn new_copy_access(&self) -> io::Result<PublicationCapability> {
+        backend::new_copy_access(&self.inner)
     }
 
     /// Exercise the ordinary no-replace primitive with a private file and address.

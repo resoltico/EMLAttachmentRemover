@@ -83,11 +83,12 @@ in conflict checks.
 Sources are opened read-only. A bounded read checks identity, size and modification
 time before and after. Preparation produces expected bytes without rewriting
 retained payloads. Independent source-span authorization and verification must
-accept the plan. Check observes publication capability and folder access before
-preparation without writing. Create probes each destination filesystem before
-preparation. If the shared save folder is lost, the run stops with a run error;
-already settled work is preserved. Create repeats the read-only preparation and
-destination checks before publication.
+accept the plan. Create probes the configured save folder and each destination
+filesystem before preparation. Check predicts those probes. For an item on an
+already admitted filesystem, Check requires write access to its directory only
+when inspection finds the copy is missing. If the shared save folder is lost,
+the run stops with a run error and preserves settled work. Create repeats the
+read-only preparation and destination checks before publication.
 
 Filesystem code lives in `eml-core/src/fs`, with common held-directory/file types,
 identities, signatures and receipts. Unix operations use rustix descriptor-relative
@@ -263,9 +264,10 @@ budget and lexical collision checks. Create always binds the real output folder
 and refuses an unavailable one before processing or writing. Reconnecting a
 folder requires a fresh check; choosing it again or choosing Next to originals
 starts one. Create probes private no-replace publication in the explicitly bound
-output root, or in each distinct beside-source parent before preparing any
-message for that parent. Probe failures retain their cleanup receipt. Typed core failures own shared explanations, including native write
-causes and damaged-versus-headerless messages. Counts deliberately use no grouping.
+output root and on each destination filesystem before preparing its first
+message. Probe failures retain their cleanup receipt. Typed core failures own
+shared explanations, including native write causes and damaged-versus-headerless
+messages.
 
 Request-document diagnostics name short fields only; oversized or control-bearing
 field names are omitted, and JSON values are never included. This preserves the

@@ -7,7 +7,7 @@
 - Protocol 2 preserves decoded attachment filename controls, counts skipped entries and reports publication probe cleanup. [Protocol](docs/protocol.md)
 - Human output shows control and invisible characters as `<U+XXXX>` and undecodable filename bytes as `<0xHH>`. A literal `<` doubles.
 - FAT32, exFAT and other drives without no-overwrite renames are refused before their emails are prepared, including drives mounted inside the save folder.
-- Check uses read-only observations to report unsupported, read-only or unwritable folders before Create.
+- Check predicts filesystem and folder refusals without writing. It can mark identical copies in unwritable subfolders for verification on a filesystem already admitted for the run.
 - If the save folder disappears during a run, the run stops with “Save folder unavailable” and retains results for emails already processed.
 - Concurrent runs verify identical winning copies and report other occupants at the copy name as conflicts.
 - Unix copies inherit the source’s read and write bits. Mirrored folders follow the process umask.

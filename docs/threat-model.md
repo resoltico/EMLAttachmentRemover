@@ -63,9 +63,12 @@ remain explicit in results.
 
 Check uses read-only observations to predict whether copies can be saved. macOS
 can report an unsupported exclusive rename from volume attributes. Linux has no
-read-only query for exclusive rename support. Unix checks mount write status and
-directory permissions. Windows checks whether the volume is read-only and
-leaves ACL enforcement to Create. Missing or inaccurate capability facts,
+read-only query for exclusive rename support. Unix checks mount write status
+and directory permissions for the predicted first probe on each filesystem,
+including the configured save folder. On an already admitted filesystem, it
+checks directory write permissions only for a missing copy. An existing copy
+goes through the byte and address checks. Windows checks whether the volume is
+read-only and leaves ACL enforcement to Create. Missing or inaccurate capability facts,
 including on network filesystems, can limit this prediction. Create uses a
 private publication probe before preparing files on each destination filesystem.
 
