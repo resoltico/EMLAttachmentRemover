@@ -16,7 +16,7 @@
 - A BOM, a single From envelope, or both are preserved at outer and forwarded roots. Refusals inside forwarded messages identify the enclosing part.
 - Explicit file selections and folders share the 32,768-email limit. The app avoids repeated comparisons when adding large selections. Counts use digit grouping.
 - Folder contents are ordered case-insensitively with numbers in numeric order.
-- Skipped hidden files, links, existing copies and non-.eml files are counted. Earlier copies are skipped even when selected explicitly.
+- Skipped hidden files, links, existing copies and non-.eml files are counted. Explicit copy selections are skipped once per distinct operand, and missing or nonregular selections are refused.
 - Stopped and finished summaries include all result categories. Removed-byte totals match the listed attachments.
 - Messages no longer refer to app actions in the CLI, name the conflicting copy, and explain depth and size limits in matching units.
 - Requests with no paths or an empty path are refused with exit 2; schema errors name the field. A closed output pipe is explained on stderr.

@@ -616,8 +616,9 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                     // Equality is optional: inability to rebuild an older
                     // candidate means bind/traverse this root independently,
                     // not a fabricated failure of this usable selection.
-                    if let Ok(previous) =
-                        self.context().operand(self.expression(old), Path::new(""))
+                    if let Ok(previous) = self
+                        .context()
+                        .operand(&self.result.request.paths[old], Path::new(""))
                     {
                         // A cross-anchor route can expose a different mounted
                         // view even with the same directory identity. Bind
@@ -644,24 +645,21 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                         .observe(expression)
                         .map_err(|error| selection_failure(ErrorPhase::Admission, error))
                 });
-            if expression.file_name().is_some_and(generated_copy_name)
-                && !matches!(&observed, Ok(entry) if entry.kind == EntryKind::Directory)
-            {
-                self.result.skipped.generated_copy += 1;
-                continue;
-            }
-            let kind = (|| -> Result<RootKind, OperationFailure> {
+            let kind = (|| -> Result<Option<RootKind>, OperationFailure> {
                 let observed = observed?;
                 match observed.kind {
+                    EntryKind::File if expression.file_name().is_some_and(generated_copy_name) => {
+                        Ok(None)
+                    }
                     EntryKind::File => {
                         let parent = self
                             .context()
                             .parent_identity(expression)
                             .map_err(|error| selection_failure(ErrorPhase::Admission, error))?;
-                        Ok(RootKind::File(
+                        Ok(Some(RootKind::File(
                             observed.file.expect("ordinary observation has signature"),
                             parent,
-                        ))
+                        )))
                     }
                     EntryKind::Directory => {
                         let directory = self
@@ -675,7 +673,7 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                                 "Selected root identity changed",
                             ));
                         }
-                        Ok(RootKind::Directory(observed.identity))
+                        Ok(Some(RootKind::Directory(observed.identity)))
                     }
                     _ => Err(OperationFailure::new(
                         ErrorCode::SourceNotRegular,
@@ -687,14 +685,21 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
             if !self.checkpoint() {
                 return false;
             }
-            let index = self.result.roots.len();
+            if let Some(hash) = key_hash {
+                seen.entry(hash).or_default().push(request_index);
+            }
+            let kind = match kind {
+                Ok(Some(kind)) => kind,
+                Err(error) => RootKind::Failed(error),
+                Ok(None) => {
+                    self.result.skipped.generated_copy += 1;
+                    continue;
+                }
+            };
             self.result.roots.push(Root {
                 request_index,
-                kind: kind.unwrap_or_else(RootKind::Failed),
+                kind,
             });
-            if let Some(hash) = key_hash {
-                seen.entry(hash).or_default().push(index);
-            }
         }
         true
     }

@@ -588,6 +588,122 @@ fn actual_directory_entry_bound_accepts_exact_total_and_refuses_next_name() {
 }
 
 #[test]
+fn explicit_generated_copies_coalesce_only_repeated_operands() {
+    let root = scratch();
+    fs::write(root.path().join("mail.eml"), b"original").unwrap();
+    let copy = "mail.no-attachments.eml";
+    let other = "other.no-attachments.eml";
+    fs::write(root.path().join(copy), b"copy").unwrap();
+    fs::hard_link(root.path().join(copy), root.path().join(other)).unwrap();
+
+    let req = request(root.path(), &[copy, "mail.eml", copy, other, other]);
+    let found = collect_sources(&req, &RunControl::default()).unwrap();
+    assert_eq!(found.state(), CollectionState::Collected);
+    assert_eq!(displays(&found), [PathBuf::from("mail.eml")]);
+    assert_eq!(found.skipped().generated_copy, 2);
+    assert_eq!(found.request_index(0), Some(1));
+}
+
+#[test]
+fn explicit_generated_copy_suffix_does_not_skip_missing_operands() {
+    let root = scratch();
+    fs::write(root.path().join("mail.eml"), b"original").unwrap();
+    let missing = "missing.no-attachments.eml";
+    let req = request(root.path(), &["mail.eml", missing, missing]);
+    let found = collect_sources(&req, &RunControl::default()).unwrap();
+    assert_eq!(found.state(), CollectionState::InputAdmissionFailed);
+    assert_eq!(displays(&found), ["mail.eml", missing].map(PathBuf::from));
+    assert_eq!(found.skipped().generated_copy, 0);
+    let CollectedObservation::Failed(error) = found.items()[1].observation() else {
+        panic!("Expected a missing-source refusal");
+    };
+    assert_eq!(error.code(), ErrorCode::ReadFailed);
+    assert_eq!(error.phase(), ErrorPhase::Admission);
+    assert_eq!(
+        error.native_error().unwrap().kind(),
+        std::io::ErrorKind::NotFound
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn explicit_generated_copy_suffix_does_not_skip_a_fifo() {
+    let root = scratch();
+    let fifo = "pipe.no-attachments.eml";
+    rustix::fs::mkfifoat(
+        rustix::fs::CWD,
+        root.path().join(fifo),
+        rustix::fs::Mode::RUSR,
+    )
+    .unwrap();
+    let req = request(root.path(), &[fifo]);
+    let found = collect_sources(&req, &RunControl::default()).unwrap();
+    assert_eq!(found.state(), CollectionState::InputAdmissionFailed);
+    assert_eq!(found.skipped().generated_copy, 0);
+    assert_eq!(displays(&found), [PathBuf::from(fifo)]);
+    let CollectedObservation::Failed(error) = found.items()[0].observation() else {
+        panic!("Expected a nonregular-source refusal");
+    };
+    assert_eq!(error.code(), ErrorCode::SourceNotRegular);
+    assert_eq!(error.phase(), ErrorPhase::Admission);
+}
+
+#[test]
+fn explicitly_selected_directory_with_generated_copy_suffix_is_walked() {
+    let root = scratch();
+    let folder = "folder.no-attachments.eml";
+    let child = "folder.no-attachments.eml/mail.eml";
+    fs::create_dir(root.path().join(folder)).unwrap();
+    fs::write(root.path().join(child), b"original").unwrap();
+    let req = request(root.path(), &[folder]);
+    let found = collect_sources(&req, &RunControl::default()).unwrap();
+    assert_eq!(found.state(), CollectionState::Collected);
+    assert_eq!(found.skipped().generated_copy, 0);
+    assert_eq!(displays(&found), [PathBuf::from(child)]);
+}
+
+#[cfg(unix)]
+#[test]
+fn explicit_alias_skip_uses_selected_name_and_followed_kind() {
+    use std::os::unix::fs::symlink;
+    let root = scratch();
+    let path = root.path();
+    fs::write(path.join("mail.eml"), b"original").unwrap();
+    fs::write(path.join("copy.no-attachments.eml"), b"copy").unwrap();
+    fs::create_dir(path.join("folder")).unwrap();
+    fs::write(path.join("folder/nested.eml"), b"nested").unwrap();
+    symlink("mail.eml", path.join("file-alias.no-attachments.eml")).unwrap();
+    symlink("copy.no-attachments.eml", path.join("copy-alias.eml")).unwrap();
+    let folder = "folder-alias.no-attachments.eml";
+    symlink("folder", path.join(folder)).unwrap();
+    let req = request(
+        path,
+        &["file-alias.no-attachments.eml", "copy-alias.eml", folder],
+    );
+    let found = collect_sources(&req, &RunControl::default()).unwrap();
+    assert_eq!(found.state(), CollectionState::Collected);
+    assert_eq!(found.skipped().generated_copy, 1);
+    assert_eq!(
+        displays(&found),
+        [
+            "copy-alias.eml",
+            "folder-alias.no-attachments.eml/nested.eml"
+        ]
+        .map(PathBuf::from)
+    );
+
+    let dangling = "dangling.no-attachments.eml";
+    symlink("missing.eml", path.join(dangling)).unwrap();
+    let req = request(path, &[dangling]);
+    let found = collect_sources(&req, &RunControl::default()).unwrap();
+    assert_eq!(found.state(), CollectionState::InputAdmissionFailed);
+    assert_eq!(found.skipped().generated_copy, 0);
+    assert_eq!(displays(&found), [PathBuf::from(dangling)]);
+    assert!(matches!(found.items()[0].observation(),
+        CollectedObservation::Failed(error) if error.code() == ErrorCode::ReadFailed));
+}
+
+#[test]
 fn repeated_explicit_spelling_coalesces_but_distinct_hard_link_names_remain() {
     let root = scratch();
     fs::write(root.path().join("source.eml"), b"owned source").unwrap();

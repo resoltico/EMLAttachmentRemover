@@ -40,9 +40,11 @@ be nonempty. See [architecture](architecture.md) for collection limits.
 human headers and CLI/GUI `--version` also include the full source revision when supplied.
 Counts contain `created`, `up_to_date`, `planned`, `failed`, `not_processed`.
 The `start.skipped` object records `hidden`, `link`, `generated_copy`, and
-`other_extension` counts. An explicitly selected file with the reserved
-`.no-attachments.eml` suffix counts as `generated_copy`. If every selected path
-is skipped, the stream ends with `NO_INPUTS`.
+`other_extension` counts. An explicit selection counts as `generated_copy` when
+its selected name has the reserved `.no-attachments.eml` suffix and resolves to
+a regular file. Repeated identical operands count once. Directories with that
+suffix are still walked, and missing or nonregular selections are still
+refused. If every selected path is skipped, the stream ends with `NO_INPUTS`.
 
 Check and Create report filesystem refusals in phase `admission`. A run-level
 Create publication probe failure includes
