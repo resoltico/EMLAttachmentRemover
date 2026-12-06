@@ -15,7 +15,7 @@
 - The locks select Slint 1.19.1, clap 4.6.10, mail-parser 1.0.4, ctrlc 3.5.4, windows-sys 0.101.0 and zip 9.9.0. Slint uses url 2.5.9 with the RUSTSEC-2026-0592 fix.
 - Corresponding Source vendors Slint's published spin_on executor and drops the project's unused royalty-free license copy. Slint remains GPL-3.0-only.
 - Dependency checks reject yanked crates and record an exception for the unmaintained pin-utils used by Slint's build tools.
-- The Cargo patch guard checks both workspace manifests and repository Cargo includes, even when path casing differs. It rejects symlinked configuration paths.
+- The Cargo patch guard checks both workspace manifests, repository Cargo configs and their includes. It detects case aliases and rejects symlinks into the worktree.
 - Builds use Rust 1.100.1. CI uses cargo-deny 0.22.2, install-action v2.90.12 and the 2026-11-30 fuzz compiler.
 - Weekly verifies all 32 mutation shards against discovery and reports incomplete evidence separately from survivors and timeouts.
 

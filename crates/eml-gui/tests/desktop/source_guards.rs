@@ -4,7 +4,7 @@ use i_slint_compiler::{
     diagnostics::BuildDiagnostics,
     parser::{self, SyntaxKind, SyntaxNode},
 };
-use std::{collections::HashSet, os::unix::fs::MetadataExt, path::Component};
+use std::{collections::HashSet, ffi::OsString, os::unix::fs::MetadataExt, path::Component};
 use syn::visit::Visit;
 
 fn readable(value: &str) -> bool {
@@ -451,8 +451,8 @@ fn worktree_config_path(root: &Path, path: &Path) -> Result<Option<PathBuf>, Str
         return Ok(Some(path.to_owned()));
     }
 
-    // The common prefix already names a worktree ancestor. Inspect only the
-    // divergent components, and stop at links rather than looking through them.
+    // Common ancestors already belong to the worktree's path. Resolve their
+    // link text first so `..` in a later link target uses the actual parent.
     let (common, suffix) = root
         .ancestors()
         .find_map(|ancestor| {
@@ -463,22 +463,116 @@ fn worktree_config_path(root: &Path, path: &Path) -> Result<Option<PathBuf>, Str
         .unwrap();
     let root_metadata = fs::symlink_metadata(root)
         .map_err(|error| format!("Cannot inspect {}: {error}", root.display()))?;
-    let mut prefix = common.to_path_buf();
-    let mut components = suffix.components();
-    while let Some(component) = components.next() {
-        prefix.push(component);
-        match fs::symlink_metadata(&prefix) {
-            Ok(metadata) if metadata.is_dir() => {
-                if (metadata.dev(), metadata.ino()) == (root_metadata.dev(), root_metadata.ino()) {
-                    return Ok(Some(root.join(components.as_path())));
-                }
+    let mut prefix = PathBuf::new();
+    let mut components = Vec::new();
+    push_path_components(&mut components, suffix);
+    components.push(ConfigPathStep::Include);
+    push_path_components(&mut components, common);
+    let mut in_include = false;
+    let mut first_link: Option<PathBuf> = None;
+    let mut worktree_prefix: Option<PathBuf> = None;
+    let mut links = 0;
+    while let Some(step) = components.pop() {
+        let ConfigPathStep::Component(component) = step else {
+            in_include = true;
+            continue;
+        };
+        if component == ".." {
+            prefix.pop();
+            if worktree_prefix
+                .as_ref()
+                .is_some_and(|root| !prefix.starts_with(root))
+            {
+                worktree_prefix = None;
             }
-            Ok(_) => return Ok(None),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(format!("Cannot inspect {}: {error}", prefix.display())),
+            continue;
+        }
+        if Path::new(&component).is_absolute() {
+            worktree_prefix = None;
+        }
+        let entry = prefix.join(component);
+        match fs::symlink_metadata(&entry) {
+            Ok(metadata) if metadata.is_dir() => {
+                if in_include
+                    && (metadata.dev(), metadata.ino())
+                        == (root_metadata.dev(), root_metadata.ino())
+                {
+                    if first_link.is_none() {
+                        return Ok(Some(
+                            root.join(
+                                components
+                                    .into_iter()
+                                    .rev()
+                                    .map(|step| match step {
+                                        ConfigPathStep::Component(component) => component,
+                                        ConfigPathStep::Include => unreachable!(),
+                                    })
+                                    .collect::<PathBuf>(),
+                            ),
+                        ));
+                    }
+                    worktree_prefix = Some(entry.clone());
+                }
+                prefix = entry;
+            }
+            Ok(metadata) if metadata.is_symlink() => {
+                if in_include {
+                    let first_link = first_link.get_or_insert_with(|| entry.clone());
+                    if worktree_prefix.is_some() || process_cwd_link(&entry) {
+                        return Err(symlink_error(first_link));
+                    }
+                }
+                links += 1;
+                if links > 40 {
+                    return Err(format!(
+                        "Too many symlinks in Cargo include path {}",
+                        path.display()
+                    ));
+                }
+                // Read the link text only to classify ownership. Never open a
+                // configuration through a link or inspect an external file's contents.
+                let target = fs::read_link(&entry).map_err(|error| {
+                    format!(
+                        "Cannot read Cargo include link {}: {error}",
+                        entry.display()
+                    )
+                })?;
+                push_path_components(&mut components, &target);
+            }
+            Ok(_) => break,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+            Err(error) => return Err(format!("Cannot inspect {}: {error}", entry.display())),
         }
     }
-    Ok(None)
+    match (first_link, worktree_prefix) {
+        (Some(link), Some(_)) => Err(symlink_error(&link)),
+        _ => Ok(None),
+    }
+}
+
+enum ConfigPathStep {
+    Component(OsString),
+    Include,
+}
+
+fn push_path_components(pending: &mut Vec<ConfigPathStep>, path: &Path) {
+    pending.extend(
+        path.components()
+            .rev()
+            .map(|part| ConfigPathStep::Component(part.as_os_str().to_owned())),
+    );
+}
+
+fn process_cwd_link(path: &Path) -> bool {
+    if cfg!(target_os = "linux") && path.ends_with("cwd") {
+        // Cargo and this test can run from different directories. A /proc link
+        // to the current process's cwd cannot establish external containment.
+        let process = Path::new("/proc").join(std::process::id().to_string());
+        path == process.join("cwd")
+            || path.parent().and_then(Path::parent) == Some(process.join("task").as_path())
+    } else {
+        false
+    }
 }
 
 fn read_cargo_table(root: &Path, path: &Path) -> Result<Option<toml::Table>, String> {
@@ -662,6 +756,79 @@ fn cargo_configuration_symlinks_are_rejected_without_following_them() {
         check_cargo_patch_sources(root.path()),
         Err(symlink_error(&folder))
     );
+}
+
+#[test]
+fn external_cargo_include_symlinks_cannot_reenter_the_worktree() {
+    use std::os::unix::fs::symlink;
+
+    let parent = tempfile::tempdir().unwrap();
+    let parent_path = parent.path().canonicalize().unwrap();
+    let root = parent_path.join("repo");
+    write(
+        &root,
+        ".cargo/config.toml",
+        b"include = ['../../alias/fragment.toml']",
+    );
+    let patch = b"[patch.crates-io]\nspin_on = { path = \"x\" }";
+    write(&root, "fragment.toml", patch);
+    write(&parent_path, "external/fragment.toml", patch);
+    let alias = parent_path.join("alias");
+    symlink("external", &alias).unwrap();
+    assert_eq!(check_cargo_patch_sources(&root), Ok(()));
+
+    fs::remove_file(&alias).unwrap();
+    symlink("repo/../external", &alias).unwrap();
+    assert_eq!(check_cargo_patch_sources(&root), Ok(()));
+
+    fs::remove_file(&alias).unwrap();
+    fs::create_dir(parent_path.join("links")).unwrap();
+    symlink("../repo", parent_path.join("links/reentry")).unwrap();
+    symlink("links/reentry", &alias).unwrap();
+    assert_eq!(check_cargo_patch_sources(&root), Err(symlink_error(&alias)));
+}
+
+#[test]
+fn cargo_include_link_targets_use_the_filesystem_parent_of_a_shared_alias() {
+    use std::os::unix::fs::symlink;
+
+    let parent = tempfile::tempdir().unwrap();
+    let parent_path = parent.path().canonicalize().unwrap();
+    let physical = parent_path.join("physical");
+    let nested = physical.join("nested");
+    let physical_repo = nested.join("repo");
+    write(
+        &physical_repo,
+        ".cargo/config.toml",
+        b"include = ['../../alias/fragment.toml']",
+    );
+    let shared = parent_path.join("shared");
+    symlink("physical/nested", &shared).unwrap();
+    symlink("nested/repo", physical.join("return")).unwrap();
+    let alias = nested.join("alias");
+    symlink("../return", &alias).unwrap();
+
+    assert_eq!(
+        check_cargo_patch_sources(&shared.join("repo")),
+        Err(symlink_error(&alias))
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cargo_include_cannot_hide_behind_the_current_process_directory_link() {
+    let root = tempfile::tempdir().unwrap();
+    for alias in ["/proc/self", "/proc/thread-self"] {
+        write(
+            root.path(),
+            ".cargo/config.toml",
+            format!("include = ['{alias}/cwd/fragment.toml']").as_bytes(),
+        );
+        assert_eq!(
+            check_cargo_patch_sources(root.path()),
+            Err(symlink_error(Path::new(alias)))
+        );
+    }
 }
 
 #[test]
