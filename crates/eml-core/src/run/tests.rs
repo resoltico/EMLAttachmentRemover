@@ -544,6 +544,15 @@ fn check_admission_predicts_each_publication_capability() {
                 let error = result.run_error().unwrap();
                 assert_eq!((error.code(), error.phase()), (code, ErrorPhase::Admission));
                 assert!(error.explanation().contains(wording));
+                assert_eq!(
+                    crate::vocabulary::create_scope(
+                        1,
+                        [crate::vocabulary::Outcome::NotProcessed],
+                        Some(error)
+                    ),
+                    None,
+                    "A refused preview must not promise a copy"
+                );
                 assert_eq!(result.counts().not_processed(), 1);
             }
             None => assert_eq!(result.counts().planned(), 1),

@@ -1513,6 +1513,9 @@ pub(crate) fn blocks_copy(error: Option<crate::ErrorCode>) -> bool {
                 | crate::ErrorCode::NoInputs
                 | crate::ErrorCode::InputLimitExceeded
                 | crate::ErrorCode::OutputOverlap
+                | crate::ErrorCode::DestinationUnsupported
+                | crate::ErrorCode::StageFailed
+                | crate::ErrorCode::CleanupFailed
         )
     )
 }
