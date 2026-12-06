@@ -28,7 +28,7 @@ fn stale(message: &Message<'_>, id: usize, changed: bool, name: &str) -> bool {
             || (message.nodes[id].root && ROOT_STALE.contains(&name)))
 }
 enum Evaluation {
-    Visit(usize, Option<RemovalReason>),
+    Visit(usize, bool, Option<RemovalReason>),
     Finish(usize),
 }
 fn independent(
@@ -40,26 +40,24 @@ fn independent(
         claims: Vec::new(),
         stripped: BTreeSet::new(),
     };
-    let mut stack = vec![Evaluation::Visit(0, None)];
+    let mut stack = vec![Evaluation::Visit(0, true, None)];
     while let Some(task) = stack.pop() {
         control.checkpoint()?;
         #[cfg(test)]
         crate::work_bounds::record(crate::work_bounds::Work::Node, 1, control)?;
         match task {
-            Evaluation::Visit(id, forced) => {
+            Evaluation::Visit(id, body_position, forced) => {
                 let node = &message.nodes[id];
-                let reason = if !node.root
-                    && node.filename.is_some()
-                    && matches!(node.media.as_str(), "text/plain" | "text/html")
-                {
+                let text = matches!(node.media.as_str(), "text/plain" | "text/html");
+                let positioned_text = text && body_position;
+                let reason = if !node.root && node.filename.is_some() && text && !positioned_text {
                     Some(RemovalReason::Attachment)
                 } else {
                     forced.or_else(|| {
                         (!node.root
-                            && node
-                                .disposition
-                                .as_deref()
-                                .is_some_and(|token| token != "inline"))
+                            && node.disposition.as_deref().is_some_and(|token| {
+                                token != "inline" && (!positioned_text || token == "attachment")
+                            }))
                         .then_some(RemovalReason::Attachment)
                     })
                 };
@@ -87,18 +85,24 @@ fn independent(
                             None
                         };
                         stack.push(Evaluation::Finish(id));
-                        for child in children.iter().rev() {
+                        for (index, child) in children.iter().enumerate().rev() {
+                            let resource = selected.is_some_and(|selected| selected != child.id);
+                            let inherits_position = match node.media.as_str() {
+                                "multipart/digest" | "multipart/parallel" => false,
+                                "multipart/alternative" => true,
+                                "multipart/related" => !resource,
+                                _ => index == 0,
+                            };
                             stack.push(Evaluation::Visit(
                                 child.id,
-                                selected
-                                    .filter(|selected| *selected != child.id)
-                                    .map(|_| RemovalReason::RelatedResource),
+                                inherits_position && body_position,
+                                resource.then_some(RemovalReason::RelatedResource),
                             ));
                         }
                     }
                     Kind::Message(child) => {
                         stack.push(Evaluation::Finish(id));
-                        stack.push(Evaluation::Visit(*child, None));
+                        stack.push(Evaluation::Visit(*child, true, None));
                     }
                     _ => proof.claims.push(Claim {
                         id,

@@ -197,7 +197,7 @@ fn genuine_prerequisite_errors_are_prestream_and_keep_their_causes() {
         collect_sources(&req, &RunControl::default()),
         Err(InvalidRequest::WorkingDirectory { .. })
     ));
-    req.paths = vec![PathBuf::from("file"); 4097];
+    req.paths = vec![PathBuf::from("file"); eml_core::MAX_COLLECTED_ITEMS + 1];
     assert!(matches!(
         collect_sources(&req, &RunControl::default()),
         Err(InvalidRequest::Paths(RequestPathError::TooManyInputs))
@@ -287,7 +287,7 @@ fn explicit_output_checks_hidden_and_generated_branches_before_any_write() {
 }
 
 #[test]
-fn native_name_sort_uses_bytes_on_unix_and_utf16_units_on_windows() {
+fn discovery_order_compares_unicode_code_points_across_platforms() {
     let root = scratch();
     fs::create_dir(root.path().join("order")).unwrap();
     for name in ["\u{10000}.eml", "\u{e000}.eml"] {
@@ -301,10 +301,7 @@ fn native_name_sort_uses_bytes_on_unix_and_utf16_units_on_windows() {
         .iter()
         .map(|item| item.native_path().file_name().unwrap().to_owned())
         .collect();
-    #[cfg(unix)]
     let expected = ["\u{e000}.eml", "\u{10000}.eml"];
-    #[cfg(windows)]
-    let expected = ["\u{10000}.eml", "\u{e000}.eml"];
     assert_eq!(names, expected.map(std::ffi::OsString::from));
     drop(found);
     root.close().unwrap();
@@ -712,5 +709,66 @@ fn native_entry_spelling_coalesces_aliases_but_keeps_distinct_hard_link_names() 
             .items()
             .len(),
         case_entries
+    );
+}
+
+#[test]
+fn collection_reports_naturally_ordered_work_and_excluded_entries() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = fs::canonicalize(root.path()).unwrap();
+    for name in [
+        "b10.eml",
+        "b2.eml",
+        "B3.eml",
+        "A10.eml",
+        "a1.eml",
+        "b02.eml",
+        "b9999999999999999999999999999999999999999.eml",
+        "b999999999999999999999999999999999999999.eml",
+        ".hidden.eml",
+        "earlier.no-attachments.eml",
+        "other.emlx",
+    ] {
+        fs::write(folder.join(name), b"Subject: Test\r\n\r\nBody").unwrap();
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("b2.eml", folder.join("link.eml")).unwrap();
+    let request =
+        RunRequest::from_absolute(vec![folder], OutputLocation::BesideSource, RunMode::DryRun)
+            .unwrap();
+    let result = collect_sources(&request, &RunControl::default()).unwrap();
+    assert_eq!(result.state(), CollectionState::Collected);
+    let actual: Vec<_> = (0..result.items().len())
+        .map(|index| {
+            result
+                .display_path(index)
+                .unwrap()
+                .file_name()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            "a1.eml",
+            "A10.eml",
+            "b2.eml",
+            "b02.eml",
+            "B3.eml",
+            "b10.eml",
+            "b999999999999999999999999999999999999999.eml",
+            "b9999999999999999999999999999999999999999.eml",
+        ]
+        .map(std::ffi::OsString::from)
+    );
+    assert_eq!(
+        result.skipped(),
+        eml_core::SkippedEntries {
+            hidden: 1,
+            link: usize::from(cfg!(unix)),
+            generated_copy: 1,
+            other_extension: 1,
+        }
     );
 }

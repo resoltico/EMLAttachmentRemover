@@ -1,5 +1,7 @@
-//! Descriptor-relative Unix operations; all unsafe OS details stay in rustix.
-use super::{BoundFileError, EntryKind, EntryObservation, FileSignature, Identity};
+//! Descriptor-relative Unix operations.
+use super::{
+    BoundFileError, EntryKind, EntryObservation, FileSignature, Identity, PublicationCapability,
+};
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, RenameFlags};
 use std::{
     ffi::{OsStr, OsString},
@@ -64,6 +66,94 @@ fn usable_name_limit(observed: u64) -> usize {
         .and_then(NonZeroUsize::new)
         .map_or(255, NonZeroUsize::get)
 }
+#[cfg(target_os = "macos")]
+#[expect(
+    unsafe_code,
+    reason = "macOS volume capability observation requires fgetattrlist"
+)]
+fn exclusive_rename_supported(directory: &Directory) -> io::Result<bool> {
+    use std::{mem::size_of, os::fd::AsRawFd, ptr::from_mut};
+
+    #[repr(C)]
+    struct VolumeCapabilities {
+        length: u32,
+        capabilities: libc::vol_capabilities_attr_t,
+    }
+    let mut request = libc::attrlist {
+        bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: 0,
+        volattr: libc::ATTR_VOL_INFO | libc::ATTR_VOL_CAPABILITIES,
+        dirattr: 0,
+        fileattr: 0,
+        forkattr: 0,
+    };
+    let mut result = VolumeCapabilities {
+        length: 0,
+        capabilities: libc::vol_capabilities_attr_t {
+            capabilities: [0; 4],
+            valid: [0; 4],
+        },
+    };
+    // SAFETY: both ABI structures are writable and the output size is exact.
+    if unsafe {
+        libc::fgetattrlist(
+            directory.0.as_raw_fd(),
+            from_mut(&mut request).cast(),
+            from_mut(&mut result).cast(),
+            size_of::<VolumeCapabilities>(),
+            0,
+        )
+    } != 0
+    {
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::Unsupported {
+            return Ok(true);
+        }
+        return Err(error);
+    }
+    if result.length as usize != size_of::<VolumeCapabilities>() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Incomplete volume capabilities",
+        ));
+    }
+    let index = libc::VOL_CAPABILITIES_INTERFACES;
+    let exclusive = libc::VOL_CAP_INT_RENAME_EXCL;
+    Ok(result.capabilities.valid[index] & exclusive == 0
+        || result.capabilities.capabilities[index] & exclusive != 0)
+}
+
+pub(super) fn publication_capability(_directory: &Directory) -> io::Result<PublicationCapability> {
+    #[cfg(target_os = "macos")]
+    let rename_supported = exclusive_rename_supported(_directory)?;
+    // Linux exposes no read-only query for RENAME_NOREPLACE support.
+    #[cfg(not(target_os = "macos"))]
+    let rename_supported = true;
+    Ok(PublicationCapability::from_rename_support(rename_supported))
+}
+
+pub(super) fn publication_access(directory: &Directory) -> io::Result<PublicationCapability> {
+    #[cfg(target_os = "macos")]
+    let read_only = fs::fstatfs(&directory.0)?.f_flags & libc::MNT_RDONLY as u32 != 0;
+    #[cfg(not(target_os = "macos"))]
+    let read_only = fs::fstatvfs(&directory.0)?
+        .f_flag
+        .contains(fs::StatVfsMountFlags::RDONLY);
+    if read_only {
+        return Ok(PublicationCapability::ReadOnly);
+    }
+    PublicationCapability::from_access(
+        fs::accessat(
+            &directory.0,
+            ".",
+            fs::Access::WRITE_OK | fs::Access::EXEC_OK,
+            AtFlags::EACCESS,
+        )
+        .map_err(Into::into),
+    )
+}
+
 pub(super) fn sync_directory(directory: &Directory) -> io::Result<()> {
     Ok(fs::fsync(&directory.0)?)
 }

@@ -98,7 +98,7 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
         if eligible {
             if name.as_encoded_bytes().starts_with(b".") {
                 self.result.skipped.hidden += 1;
-            } else if ascii_suffix(&name, COPY_SUFFIX.as_bytes()) {
+            } else if generated_copy_name(&name) {
                 self.result.skipped.generated_copy += 1;
             }
         }

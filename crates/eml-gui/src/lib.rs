@@ -238,7 +238,7 @@ impl DesktopController {
         for path in paths {
             if seen.insert(path.clone()) {
                 combined.push(path);
-                if combined.len() > eml_core::MAX_INPUT_PATHS {
+                if combined.len() > eml_core::MAX_COLLECTED_ITEMS {
                     return Err(RequestPathError::TooManyInputs);
                 }
             }

@@ -491,3 +491,41 @@ fn selected_aliases_keep_requested_paths_through_real_publication_and_resynchron
         root.close().unwrap();
     }
 }
+
+#[test]
+fn losing_the_save_folder_after_one_copy_stops_the_remaining_run() {
+    let root = root();
+    for file in ["a.eml", "b.eml", "c.eml"] {
+        fs::write(root.path().join(file), INPUT).unwrap();
+    }
+    let output = root.path().join("out");
+    let moved = root.path().join("moved");
+    fs::create_dir(&output).unwrap();
+    let (from, to) = (output.clone(), moved.clone());
+    let mut sink = Sink {
+        after_first: Some(Box::new(move || fs::rename(from, to).unwrap())),
+        ..Sink::default()
+    };
+    let outcome = run(
+        &request(root.path(), &["a.eml", "b.eml", "c.eml"], Some("out")),
+        &RunControl::default(),
+        &mut sink,
+    )
+    .unwrap();
+    let failure = outcome.run_error().unwrap();
+    assert_eq!(
+        (failure.code(), failure.phase()),
+        (ErrorCode::BindFailed, ErrorPhase::Existing)
+    );
+    assert_eq!(failure.label(), "Save folder unavailable");
+    assert_eq!(outcome.counts().created(), 1);
+    assert_eq!(outcome.counts().failed(), 0);
+    assert_eq!(outcome.counts().not_processed(), 2);
+    assert_eq!(sink.items.len(), 1);
+    assert!(!output.exists());
+    assert_eq!(
+        fs::read(moved.join("a.no-attachments.eml")).unwrap(),
+        GOLDEN
+    );
+    assert_eq!(fs::read_dir(moved).unwrap().count(), 1);
+}

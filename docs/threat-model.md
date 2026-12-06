@@ -61,5 +61,13 @@ semantics without reporting an error. Native operations can block beyond a
 cooperative stop request. Observed failures and synchronization/address limitations
 remain explicit in results.
 
+Check uses read-only observations to predict whether copies can be saved. macOS
+can report an unsupported exclusive rename from volume attributes. Linux has no
+read-only query for exclusive rename support. Unix checks mount write status and
+directory permissions. Windows checks whether the volume is read-only and
+leaves ACL enforcement to Create. Missing or inaccurate capability facts,
+including on network filesystems, can limit this prediction. Create uses a
+private publication probe before preparing files on each destination filesystem.
+
 Retained HTML and text can contain unsafe content or remote references. MIME body
 classification supplies neither HTML sanitization nor malware detection.

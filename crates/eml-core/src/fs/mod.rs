@@ -48,6 +48,40 @@ pub enum Identity {
         file: [u8; 16],
     },
 }
+impl Identity {
+    pub(crate) fn filesystem(self) -> u64 {
+        match self {
+            Self::Posix { device, .. } => device,
+            Self::Windows { volume, .. } => volume,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PublicationCapability {
+    Supported,
+    Unsupported,
+    ReadOnly,
+    Denied,
+}
+
+impl PublicationCapability {
+    fn from_rename_support(supported: bool) -> Self {
+        if supported {
+            Self::Supported
+        } else {
+            Self::Unsupported
+        }
+    }
+    fn from_access(result: io::Result<()>) -> io::Result<Self> {
+        match result {
+            Ok(()) => Ok(Self::Supported),
+            Err(error) if error.kind() == io::ErrorKind::ReadOnlyFilesystem => Ok(Self::ReadOnly),
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(Self::Denied),
+            Err(error) => Err(error),
+        }
+    }
+}
 /// Result of removing resources created by this operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CleanupReceipt {
@@ -347,6 +381,16 @@ impl BoundDirectory {
             initial,
             sync: sync.expect("File was synchronized"),
         })
+    }
+
+    /// Inspect capabilities shared across directories on this filesystem.
+    pub(crate) fn publication_capability(&self) -> io::Result<PublicationCapability> {
+        backend::publication_capability(&self.inner)
+    }
+
+    /// Check mount and directory access separately from the filesystem cache.
+    pub(crate) fn publication_access(&self) -> io::Result<PublicationCapability> {
+        backend::publication_access(&self.inner)
     }
 
     /// Exercise the ordinary no-replace primitive with a private file and address.

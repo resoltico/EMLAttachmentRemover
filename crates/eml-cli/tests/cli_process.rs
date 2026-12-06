@@ -1446,11 +1446,9 @@ fn item_limit_refusal_states_the_threshold_once_before_exit() {
     let result = invoke(root.path(), &["--dry-run", "--", "many"], None);
     assert_eq!(result.status.code(), Some(1));
     let output = String::from_utf8(result.stdout).unwrap();
-    assert_eq!(output.matches(&limit.to_string()).count(), 1, "{output}");
+    assert_eq!(output.matches("32,768").count(), 1, "{output}");
     assert!(
-        output.contains(&format!(
-            "More than {limit} emails. Process the folder in parts."
-        )),
+        output.contains("More than 32,768 emails. Process the folder in parts."),
         "{output}"
     );
     assert!(

@@ -17,7 +17,7 @@ proptest! {
         // Matching syntax subset only: explicit ASCII types, CRLF, identity CTE,
         // unrelated safe boundaries. Forwarded coordinates and prefix-related
         // boundaries have independent exact-span controls below.
-        let wire=format!("MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=outer\r\n\r\n--outer\r\nContent-Type: multipart/alternative; boundary=inner\r\n\r\n--inner\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: 7bit\r\n\r\n{a}Z\r\n--inner\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: 8bit\r\n\r\n<p>{b}</p>\r\n--inner--\r\n--outer\r\nContent-Type: image/png\r\nContent-Transfer-Encoding: binary\r\n\r\nopaqueZ\r\n--outer--\r\n").into_bytes();
+        let wire=format!("MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=outer\r\n\r\n--outer\r\nContent-Type: multipart/alternative; boundary=inner\r\n\r\n--inner\r\nContent-Type: text/plain; name=body.txt\r\nContent-Transfer-Encoding: 7bit\r\n\r\n{a}Z\r\n--inner\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: 8bit\r\n\r\n<p>{b}</p>\r\n--inner--\r\n--outer\r\nContent-Type: image/png\r\nContent-Transfer-Encoding: binary\r\n\r\nopaqueZ\r\n--outer--\r\n").into_bytes();
         let control=RunControl::default();let ours=parse(&wire,&control).unwrap();
         let independent=MessageParser::default().parse(&wire).unwrap();
         let mut actual:Vec<_>=ours.nodes.iter().filter(|node|matches!(node.kind,Kind::Leaf)).map(|node|(node.media.clone(),node.body.clone())).collect();

@@ -17,7 +17,7 @@ use std::{
 
 /// Maximum complete reported source/destination path charge across a run.
 pub const MAX_COLLECTED_PATH_BYTES: usize = 8 * 1024 * 1024;
-/// Maximum retained file/failure work positions, distinct from raw argument count.
+/// Maximum explicit path arguments or retained file/failure work positions.
 pub const MAX_COLLECTED_ITEMS: usize = 32_768;
 /// Maximum names examined, including entries excluded from file work.
 pub const MAX_DIRECTORY_ENTRIES: usize = 100_000;
@@ -55,7 +55,7 @@ impl InvalidRequest {
             Self::WorkingDirectory { path, error: e } => OperationFailure::io(
                 ErrorCode::BindFailed,
                 ErrorPhase::Admission,
-                "The working folder could not be opened.",
+                "The working folder could not be opened",
                 e,
             )
             .for_working_folder(path),
@@ -66,20 +66,20 @@ impl InvalidRequest {
             } => OperationFailure::io(
                 ErrorCode::BindFailed,
                 ErrorPhase::Admission,
-                "The save folder could not be opened.",
+                "The save folder could not be opened",
                 e,
             )
             .for_output_binding(path, link),
             Self::Paths(e) => OperationFailure::io(
                 ErrorCode::InputAdmissionFailed,
                 ErrorPhase::Admission,
-                "Run request failed path admission.",
+                "Run request failed path admission",
                 io::Error::new(io::ErrorKind::InvalidInput, e),
             ),
             Self::DryRunModeRequired => OperationFailure::new(
                 ErrorCode::InputAdmissionFailed,
                 ErrorPhase::Admission,
-                "The read-only operation requires a read-only request.",
+                "The read-only operation requires a read-only request",
             ),
         }
     }
@@ -186,7 +186,7 @@ pub(super) struct Root {
     pub(super) request_index: usize,
     pub(super) kind: RootKind,
 }
-/// Counts of skipped entries encountered during directory discovery.
+/// Counts of entries skipped during selection and directory discovery.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SkippedEntries {
     /// Hidden names excluded from work.
@@ -260,6 +260,10 @@ impl<'a> CollectedSources<'a> {
         } else {
             Cow::Owned(append(root, &item.suffix))
         })
+    }
+    /// Counts of explicitly selected and discovered entries skipped by policy.
+    pub fn skipped(&self) -> SkippedEntries {
+        self.skipped
     }
     /// Names actually examined, including skipped/qualification names.
     pub fn examined_entries(&self) -> usize {
@@ -626,19 +630,28 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                     }
                 }
             }
-            let kind = (|| -> Result<RootKind, OperationFailure> {
-                operand.map_err(|error| {
+            let observed = operand
+                .map_err(|error| {
                     OperationFailure::io(
                         ErrorCode::ReadFailed,
                         ErrorPhase::Admission,
                         "Selected expression could not be admitted",
                         error,
                     )
-                })?;
-                let observed = self
-                    .context()
-                    .observe(expression)
-                    .map_err(|error| selection_failure(ErrorPhase::Admission, error))?;
+                })
+                .and_then(|_| {
+                    self.context()
+                        .observe(expression)
+                        .map_err(|error| selection_failure(ErrorPhase::Admission, error))
+                });
+            if expression.file_name().is_some_and(generated_copy_name)
+                && !matches!(&observed, Ok(entry) if entry.kind == EntryKind::Directory)
+            {
+                self.result.skipped.generated_copy += 1;
+                continue;
+            }
+            let kind = (|| -> Result<RootKind, OperationFailure> {
+                let observed = observed?;
                 match observed.kind {
                     EntryKind::File => {
                         let parent = self
@@ -884,7 +897,7 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
     }
 }
 fn skipped(name: &OsStr) -> bool {
-    name.as_encoded_bytes().starts_with(b".") || ascii_suffix(name, COPY_SUFFIX.as_bytes())
+    name.as_encoded_bytes().starts_with(b".") || generated_copy_name(name)
 }
 pub(super) fn path_total(current: usize, display: usize, native: usize) -> Option<usize> {
     current
@@ -908,6 +921,9 @@ pub(super) fn native_order_key(name: &OsStr) -> Vec<u32> {
 fn eml_name(name: &OsStr) -> bool {
     ascii_suffix(name, b".eml")
 }
+fn generated_copy_name(name: &OsStr) -> bool {
+    ascii_suffix(name, COPY_SUFFIX.as_bytes())
+}
 fn ascii_suffix(name: &OsStr, suffix: &[u8]) -> bool {
     let bytes = name.as_encoded_bytes();
     bytes
@@ -915,16 +931,39 @@ fn ascii_suffix(name: &OsStr, suffix: &[u8]) -> bool {
         .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
 }
 #[derive(Eq, PartialEq)]
-pub(super) struct DiscoveryName(Vec<u32>);
+pub(super) struct DiscoveryName {
+    folded: Vec<u32>,
+    native: Vec<u32>,
+}
 
 impl DiscoveryName {
     pub(super) fn new(name: &OsStr) -> Self {
-        Self(native_order_key(name))
+        let mut folded = Vec::new();
+        for chunk in name.as_encoded_bytes().utf8_chunks() {
+            folded.extend(
+                chunk
+                    .valid()
+                    .chars()
+                    .flat_map(char::to_lowercase)
+                    .map(u32::from),
+            );
+            // Preserve ill-formed native units without conflating them with Unicode.
+            folded.extend(
+                chunk
+                    .invalid()
+                    .iter()
+                    .map(|&byte| 0x11_0000 + u32::from(byte)),
+            );
+        }
+        Self {
+            folded,
+            native: native_order_key(name),
+        }
     }
 }
 impl Ord for DiscoveryName {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        native_order(&self.0, &other.0)
+        native_order(&self.folded, &other.folded).then_with(|| self.native.cmp(&other.native))
     }
 }
 impl PartialOrd for DiscoveryName {

@@ -228,7 +228,7 @@ fn admission_notice_is_visible_in_the_empty_window_and_expires() {
             .collect(),
     );
     c.tick();
-    let text = "Too many input paths. At most 4096 paths are supported at once.";
+    let text = "Selection too large. More than 32,768 emails. Process the folder in parts.";
     assert!(labels(&c.window()).iter().any(|label| label == text));
     mock_elapsed_time(Duration::from_secs(6));
     c.tick();
@@ -1100,7 +1100,7 @@ fn invalid_preferences_default_and_next_save_replaces_them() {
 }
 #[test]
 fn selection_admission_preserves_unique_native_operands_and_bounds() {
-    use eml_core::{MAX_INPUT_PATHS, RequestPathError};
+    use eml_core::{MAX_COLLECTED_ITEMS, RequestPathError};
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let file = write(root.path(), "one.eml", ATTACHMENT);
@@ -1108,7 +1108,7 @@ fn selection_admission_preserves_unique_native_operands_and_bounds() {
     let captured = calls.clone();
     let c = controller(root.path(), move |r, ctrl, sink| {
         captured.lock().unwrap().push(r.clone());
-        if r.paths.len() == MAX_INPUT_PATHS {
+        if r.paths.len() == MAX_COLLECTED_ITEMS {
             ctrl.request_stop();
         }
         eml_core::run(r, ctrl, sink)
@@ -1124,7 +1124,7 @@ fn selection_admission_preserves_unique_native_operands_and_bounds() {
         c.stage(vec!["relative.eml".into()]),
         Err(RequestPathError::AbsoluteSelectionRequired)
     ));
-    let paths = (0..=MAX_INPUT_PATHS)
+    let paths = (0..=MAX_COLLECTED_ITEMS)
         .map(|n| root.path().join(format!("{n}.eml")))
         .collect();
     assert!(matches!(
@@ -1132,14 +1132,14 @@ fn selection_admission_preserves_unique_native_operands_and_bounds() {
         Err(RequestPathError::TooManyInputs)
     ));
     assert_eq!(calls.lock().unwrap().len(), 1);
-    let remaining = (0..MAX_INPUT_PATHS - 1)
+    let remaining = (0..MAX_COLLECTED_ITEMS - 1)
         .map(|n| root.path().join(format!("{n}.eml")))
         .collect();
     c.stage(remaining).unwrap();
     pump(&c, || !c.is_busy());
     let calls = calls.lock().unwrap();
     assert_eq!(calls.len(), 2);
-    assert_eq!(calls[1].paths.len(), MAX_INPUT_PATHS);
+    assert_eq!(calls[1].paths.len(), MAX_COLLECTED_ITEMS);
     assert_eq!(calls[1].paths[0], root.path().join("one.eml"));
 }
 #[test]

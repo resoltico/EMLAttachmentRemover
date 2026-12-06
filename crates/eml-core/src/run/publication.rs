@@ -1,7 +1,82 @@
 //! Candidate publication, independent effects and final qualification.
 use super::*;
 
-pub(super) fn probe_destination(
+pub(super) struct PublicationChecks {
+    pub(super) filesystem: fn(&BoundDirectory) -> u64,
+    pub(super) probe: fn(&BoundDirectory, &RunControl) -> Result<(), OperationFailure>,
+    pub(super) capability: fn(&BoundDirectory) -> std::io::Result<crate::fs::PublicationCapability>,
+}
+
+impl Default for PublicationChecks {
+    fn default() -> Self {
+        Self {
+            filesystem: |directory| directory.identity().filesystem(),
+            probe: probe_destination,
+            capability: BoundDirectory::publication_capability,
+        }
+    }
+}
+
+impl PublicationChecks {
+    pub(super) fn admit(
+        &self,
+        directory: &BoundDirectory,
+        mode: RunMode,
+        context: &mut RunContext,
+        control: &RunControl,
+    ) -> Result<(), OperationFailure> {
+        if mode == RunMode::DryRun {
+            // Different directories on one filesystem can have different permissions.
+            check_capability(directory.publication_access())?;
+        }
+        let key = (self.filesystem)(directory);
+        if let Some(result) = context.publication_probes.get(&key) {
+            return result.clone();
+        }
+        let result = match mode {
+            RunMode::Create => (self.probe)(directory, control),
+            RunMode::DryRun => check_capability((self.capability)(directory)),
+        };
+        // A failed attempt can reflect this folder or a transient error. Cache
+        // only an established filesystem property so a sibling can still work.
+        if result.as_ref().err().is_none_or(|error| {
+            error.code() == ErrorCode::DestinationUnsupported
+                || (mode == RunMode::DryRun
+                    && error.native_error().is_some_and(|native| {
+                        native.kind() == std::io::ErrorKind::ReadOnlyFilesystem
+                    }))
+        }) {
+            context.publication_probes.insert(key, result.clone());
+        }
+        result
+    }
+}
+
+fn check_capability(
+    observation: std::io::Result<crate::fs::PublicationCapability>,
+) -> Result<(), OperationFailure> {
+    use crate::fs::PublicationCapability::*;
+    use std::io::ErrorKind;
+
+    let (code, cause) = match observation {
+        Ok(Supported) => return Ok(()),
+        Ok(Unsupported) => (
+            ErrorCode::DestinationUnsupported,
+            ErrorKind::Unsupported.into(),
+        ),
+        Ok(ReadOnly) => (ErrorCode::StageFailed, ErrorKind::ReadOnlyFilesystem.into()),
+        Ok(Denied) => (ErrorCode::StageFailed, ErrorKind::PermissionDenied.into()),
+        Err(error) => (ErrorCode::StageFailed, error),
+    };
+    Err(OperationFailure::io(
+        code,
+        ErrorPhase::Admission,
+        "Save folder capability could not be established",
+        cause,
+    ))
+}
+
+fn probe_destination(
     directory: &BoundDirectory,
     control: &RunControl,
 ) -> Result<(), OperationFailure> {
@@ -15,21 +90,17 @@ pub(super) fn probe_destination(
             }
         })
         .map_err(|(error, cleanup)| {
-            let (code, phase) = match error.kind() {
+            let code = match error.kind() {
                 ErrorKind::Unsupported | ErrorKind::CrossesDevices => {
-                    (ErrorCode::DestinationUnsupported, ErrorPhase::Admission)
+                    ErrorCode::DestinationUnsupported
                 }
-                ErrorKind::Interrupted if control.is_stopped() => {
-                    (ErrorCode::Interrupted, ErrorPhase::Admission)
-                }
-                ErrorKind::Other if !cleanup.succeeded() => {
-                    (ErrorCode::CleanupFailed, ErrorPhase::Cleanup)
-                }
-                _ => (ErrorCode::StageFailed, ErrorPhase::Stage),
+                ErrorKind::Interrupted if control.is_stopped() => ErrorCode::Interrupted,
+                ErrorKind::Other if !cleanup.succeeded() => ErrorCode::CleanupFailed,
+                _ => ErrorCode::StageFailed,
             };
             OperationFailure::io(
                 code,
-                phase,
+                ErrorPhase::Admission,
                 "Save folder failed its private publication probe",
                 error,
             )
@@ -37,28 +108,15 @@ pub(super) fn probe_destination(
         })
 }
 
-pub(super) fn probe_source_parent(
-    plan: &DestinationPlan<'_>,
-    index: usize,
-    context: &mut RunContext,
-    control: &RunControl,
-) -> Result<(), Box<ItemFailure<'static>>> {
-    let directory = plan.rebind_root(index, control).map_err(failure)?;
-    context
-        .publication_probes
-        .entry(directory.identity())
-        .or_insert_with(|| probe_destination(&directory, control))
-        .clone()
-        .map_err(|error| {
-            let receipt = error.cleanup().cloned();
-            let mut item = failure(error);
-            if let Some(receipt) = receipt
-                && let FailureEffect::NotPublished { cleanup, .. } = &mut item.effect
-            {
-                *cleanup = receipt;
-            }
-            item
-        })
+pub(super) fn publication_admission_failure(error: OperationFailure) -> Box<ItemFailure<'static>> {
+    let receipt = error.cleanup().cloned();
+    let mut item = failure(error);
+    if let Some(receipt) = receipt
+        && let FailureEffect::NotPublished { cleanup, .. } = &mut item.effect
+    {
+        *cleanup = receipt;
+    }
+    item
 }
 
 pub(super) fn no_cleanup() -> CleanupReceipt {

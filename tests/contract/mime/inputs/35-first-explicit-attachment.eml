@@ -1,0 +1,13 @@
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary=M
+
+--M
+Content-Type: text/plain
+Content-Disposition: attachment; filename="a.txt"
+
+removed file
+--M
+Content-Type: text/html
+
+<p>retained HTML</p>
+--M--

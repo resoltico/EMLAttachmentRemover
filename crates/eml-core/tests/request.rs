@@ -1,7 +1,7 @@
 //! Pure admission tests: no fixture creation, filesystem binding or event sink.
 #![cfg(any(unix, windows))]
 use eml_core::{
-    MAX_INPUT_PATH_BYTES, MAX_INPUT_PATHS, MAX_PATH_COMPONENTS, MAX_PATH_UNITS, OutputLocation,
+    MAX_COLLECTED_ITEMS, MAX_INPUT_PATH_BYTES, MAX_PATH_COMPONENTS, MAX_PATH_UNITS, OutputLocation,
     PathViolation, RequestPath, RequestPathError, RunMode, RunRequest,
 };
 use std::path::PathBuf;
@@ -32,7 +32,7 @@ fn rejected_path(path: RequestPath, violation: PathViolation) -> RequestPathErro
 
 #[test]
 fn argument_limit_applies_before_deduplication() {
-    let mut input = request(vec![PathBuf::from("same.eml"); MAX_INPUT_PATHS]);
+    let mut input = request(vec![PathBuf::from("same.eml"); MAX_COLLECTED_ITEMS]);
     assert_eq!(input.validate_path_limits(), Ok(()));
     input.paths.push(PathBuf::from("same.eml"));
     assert_eq!(
@@ -261,13 +261,13 @@ fn windows_unpaired_units_prefixes_and_both_separators_are_native() {
 fn request_path_diagnostics_explain_location_cause_and_action() {
     assert_eq!(
         RequestPathError::TooManyInputs.to_string(),
-        "Too many input paths. At most 4096 paths are supported at once."
+        "Selection too large. More than 32,768 emails. Process the folder in parts."
     );
     for (violation, expected) in [
         (PathViolation::EmbeddedNul, "contains a NUL character"),
         (
             PathViolation::TooManyUnits,
-            "exceeds 32768 native path units",
+            "exceeds 32,768 native path units",
         ),
         (
             PathViolation::TooManyComponents,
@@ -315,7 +315,7 @@ fn absolute_frontend_constructor_owns_admission_without_io() {
     );
     assert!(matches!(
         RunRequest::from_absolute(
-            vec![root().join("mail.eml"); MAX_INPUT_PATHS + 1],
+            vec![root().join("mail.eml"); MAX_COLLECTED_ITEMS + 1],
             OutputLocation::BesideSource,
             RunMode::Create
         ),

@@ -942,16 +942,10 @@ impl DestinationPlan<'_> {
                     "The save folder had no bound root when it was checked",
                 )
             })?;
-        let directory = match &self.sources.request.output {
+        let directory = match self.sources.request.output {
             OutputLocation::BesideSource => source_parent(&self.sources, index, control)
                 .map_err(|error| error.during_execution(ErrorPhase::Existing))?,
-            OutputLocation::Directory(root) => self
-                .sources
-                .context
-                .as_ref()
-                .expect("complete context")
-                .directory(root)
-                .map_err(destination_binding_failure)?,
+            OutputLocation::Directory(_) => return self.rebind_output_root(),
         };
         if directory.identity() != expected_root {
             return Err(address_changed(
@@ -960,16 +954,61 @@ impl DestinationPlan<'_> {
         }
         Ok(directory)
     }
+
+    pub(super) fn rebind_output_root(&self) -> Result<BoundDirectory, OperationFailure> {
+        let OutputLocation::Directory(root) = &self.sources.request.output else {
+            unreachable!("only a mirrored run has an output root");
+        };
+        let expected = self
+            .sources
+            .output
+            .as_ref()
+            .expect("bound output root")
+            .identity();
+        let directory = self
+            .sources
+            .context
+            .as_ref()
+            .expect("complete context")
+            .directory(root)
+            .map_err(|error| {
+                destination_native_failure(
+                    "Destination root cannot be bound",
+                    match error {
+                        SelectionError::Io(error) => error,
+                    },
+                )
+                .for_save_folder(root.clone())
+            })?;
+        if directory.identity() != expected {
+            return Err(OperationFailure::new(
+                ErrorCode::BindFailed,
+                ErrorPhase::Existing,
+                "Destination root differs from its planned binding",
+            )
+            .for_save_folder(root.clone()));
+        }
+        Ok(directory)
+    }
+
     /// Retain every observed identity for later acquisition; create nothing.
     pub(super) fn read_parent(
         &self,
         index: usize,
         control: &RunControl,
     ) -> Result<ReadOnlyParent, OperationFailure> {
+        self.read_parent_from_root(index, self.rebind_root(index, control)?, control)
+    }
+
+    pub(super) fn read_parent_from_root(
+        &self,
+        index: usize,
+        mut current: BoundDirectory,
+        control: &RunControl,
+    ) -> Result<ReadOnlyParent, OperationFailure> {
         let info = self.records[index]
             .destination()
             .expect("known destination");
-        let mut current = self.rebind_root(index, control)?;
         let mut prefix = vec![current.identity()];
         for (offset, part) in self.mirror_route(index).components().enumerate() {
             if control.is_stopped() {
@@ -979,7 +1018,7 @@ impl DestinationPlan<'_> {
                 unreachable!("frozen mirror route");
             };
             let observed = current.observe_child_if_present(name).map_err(|error| {
-                execution_native_failure("Destination parent cannot be inspected", error)
+                destination_native_failure("Destination parent cannot be inspected", error)
             })?;
             let Some(observed) = observed else {
                 if offset + 1 < info.existing_prefix.len() {
@@ -1002,7 +1041,7 @@ impl DestinationPlan<'_> {
                 ));
             }
             let opened = current.open_child(name).map_err(|error| {
-                execution_native_failure("Destination parent cannot be opened", error)
+                destination_native_failure("Destination parent cannot be opened", error)
             })?;
             if opened.identity() != observed.identity
                 || info
@@ -1038,28 +1077,20 @@ fn execution_interrupted() -> OperationFailure {
 }
 fn check_parent_assumption(current: &BoundDirectory, limit: usize) -> Result<(), OperationFailure> {
     if current.name_limit().map_err(|error| {
-        execution_native_failure("Destination name limit cannot be revalidated", error)
+        destination_native_failure("Destination name limit cannot be revalidated", error)
     })? != limit
     {
         return Err(OperationFailure::new(
             ErrorCode::BindFailed,
-            ErrorPhase::Read,
+            ErrorPhase::Existing,
             "Destination name limit invalidates the frozen naming assumption",
         ));
     }
     Ok(())
 }
-fn execution_native_failure(detail: &'static str, error: io::Error) -> OperationFailure {
-    OperationFailure::io(ErrorCode::BindFailed, ErrorPhase::Read, detail, error)
+fn destination_native_failure(detail: &'static str, error: io::Error) -> OperationFailure {
+    OperationFailure::io(ErrorCode::BindFailed, ErrorPhase::Existing, detail, error)
 }
-fn destination_binding_failure(error: SelectionError) -> OperationFailure {
-    match error {
-        SelectionError::Io(error) => {
-            execution_native_failure("Destination root cannot be bound", error)
-        }
-    }
-}
-
 #[cfg(test)]
 mod execution_tests {
     use super::*;
@@ -1348,14 +1379,14 @@ mod execution_tests {
                 (stopped.code(), stopped.phase()),
                 (ErrorCode::Interrupted, phase)
             );
-            let native = ParentBindingError::Failure(execution_native_failure(
+            let native = ParentBindingError::Failure(destination_native_failure(
                 "Required parent observation failed",
                 io::Error::from_raw_os_error(5),
             ))
             .during_execution(phase);
             assert_eq!(
                 (native.code(), native.phase()),
-                (ErrorCode::BindFailed, ErrorPhase::Read)
+                (ErrorCode::BindFailed, ErrorPhase::Existing)
             );
             assert_eq!(native.native_error().unwrap().raw_os_error(), Some(5));
         }
@@ -1373,7 +1404,7 @@ mod execution_tests {
         let error = check_parent_assumption(&directory, observed + 1).unwrap_err();
         assert_eq!(
             (error.code(), error.phase()),
-            (ErrorCode::BindFailed, ErrorPhase::Read)
+            (ErrorCode::BindFailed, ErrorPhase::Existing)
         );
         drop(directory);
         drop(context);

@@ -63,12 +63,13 @@ does not by itself establish a read failure or an empty selection.
 Explicitly selected source and output directories can resolve their own final
 links. Links encountered during a walk or below an output root are refused or
 skipped under the applicable discovery or destination rule. Discovery orders
-native names numerically and records skipped counts by reason.
+names by Unicode lowercase with numeric ASCII digit runs and a native ordinal
+tie-break. Collection also skips explicitly selected generated copies.
 
-A request admits 4,096 input paths and 4 MiB of native input path bytes. Collection
-bounds work at 32,768 files/failures, 100,000 visited entries, 64 directory levels
-and 8 MiB of charged reported paths. A source is bounded by 256 MiB. MIME limits
-also bound entity count, nesting, headers, parameters and metadata; see
+The same 32,768 limit bounds explicit input paths and collected files/failures.
+Requests admit 4 MiB of native input path bytes. Collection also bounds work at
+100,000 visited entries, 64 directory levels and 8 MiB of charged reported paths.
+A source is bounded by 256 MiB. MIME limits also bound entity count, nesting, headers, parameters and metadata; see
 [the source constants](../crates/eml-message/src/lib.rs) and [MIME policy](mime.md).
 
 Destination preflight groups exact native names, existing object identities and
@@ -82,8 +83,11 @@ in conflict checks.
 Sources are opened read-only. A bounded read checks identity, size and modification
 time before and after. Preparation produces expected bytes without rewriting
 retained payloads. Independent source-span authorization and verification must
-accept the plan. Check performs the read/prepare/destination work without writes;
-Create repeats it and may publish.
+accept the plan. Check observes publication capability and folder access before
+preparation without writing. Create probes each destination filesystem before
+preparation. If the shared save folder is lost, the run stops with a run error;
+already settled work is preserved. Create repeats the read-only preparation and
+destination checks before publication.
 
 Filesystem code lives in `eml-core/src/fs`, with common held-directory/file types,
 identities, signatures and receipts. Unix operations use rustix descriptor-relative
@@ -275,3 +279,6 @@ The action label shows core’s eligible email count even while filtering proble
 The filter’s filled/checked state and Showing problems text make its scope clear.
 Unreadable settings use defaults with a single note until the user chooses a
 folder or saves new preferences; this setting-specific note belongs to the GUI.
+
+Human counts and sizes use the source language’s formatting conventions. Both
+formatters will take an explicit locale when translations are introduced.

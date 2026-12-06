@@ -98,7 +98,7 @@ macro_rules! error_codes {
     };
 }
 error_codes! {
-    ReadFailed => "READ_FAILED", [Admission, Collection, Read], "A required file could not be read.";
+    ReadFailed => "READ_FAILED", [Admission, Collection, Read, Existing], "A required file could not be read.";
     SourceNotRegular => "SOURCE_NOT_REGULAR", [Admission, Collection, Read], "The selected object is not a regular disk file.";
     SourceChanged => "SOURCE_CHANGED", [Admission, Collection, Read, Publish], "An observable source identity, binding or signature changed.";
     MailboxFile => "MAILBOX_FILE", [Prepare], "The input contains several mailbox messages.";
@@ -116,14 +116,14 @@ error_codes! {
     DestinationExists => "DESTINATION_EXISTS", [Admission, Existing, Publish], "An existing entry cannot qualify as the requested copy.";
     SourceDestinationAlias => "SOURCE_DESTINATION_ALIAS", [Admission, Existing, Publish], "An output aliases a collected source.";
     DestinationUnsupported => "DESTINATION_UNSUPPORTED", [Admission, Stage, Publish], "The required destination primitive is unsupported.";
-    BindFailed => "BIND_FAILED", [Admission, Read, Stage, Address], "A required native object or address binding failed.";
-    StageFailed => "STAGE_FAILED", [Stage], "Owned private candidate resources could not be established.";
+    BindFailed => "BIND_FAILED", [Admission, Read, Existing, Stage, Address], "A required native object or address binding failed.";
+    StageFailed => "STAGE_FAILED", [Admission, Stage], "Owned private candidate resources could not be established.";
     WriteFailed => "WRITE_FAILED", [Write, Publish], "Candidate storage or publication failed.";
     FileSyncFailed => "FILE_SYNC_FAILED", [Sync], "Required candidate file synchronization failed.";
     NamespaceSyncFailed => "NAMESPACE_SYNC_FAILED", [Sync], "A required namespace synchronization failed.";
     AddressChanged => "ADDRESS_CHANGED", [Address], "The requested address now resolves differently.";
     AddressUnverified => "ADDRESS_UNVERIFIED", [Address], "The requested address could not be qualified.";
-    CleanupFailed => "CLEANUP_FAILED", [Cleanup], "Owned resource cleanup did not complete.";
+    CleanupFailed => "CLEANUP_FAILED", [Admission, Cleanup], "Owned resource cleanup did not complete.";
     ExistingSyncFailed => "EXISTING_SYNC_FAILED", [Existing], "Existing-copy resynchronization failed.";
     Interrupted => "INTERRUPTED", [Admission, Read, Prepare, Existing, Stage, Write, Sync, Address, Publish], "A started item stopped before its atomic publication edge.";
     OutputFailed => "OUTPUT_FAILED", [Delivery], "Frontend delivery failed and further work must stop.";

@@ -1,8 +1,7 @@
 //! Native request values and resource admission before collection or delivery.
 use std::path::{Path, PathBuf};
 
-/// Maximum explicit path arguments, counted before deduplication.
-pub const MAX_INPUT_PATHS: usize = 4096;
+use crate::collection::MAX_COLLECTED_ITEMS;
 /// Maximum combined native input bytes; output and working paths are separate.
 pub const MAX_INPUT_PATH_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum bytes on Unix or UTF-16 code units on Windows in one explicit path.
@@ -155,7 +154,7 @@ impl RunRequest {
         if self.paths.is_empty() {
             return Err(RequestPathError::NoPaths);
         }
-        if self.paths.len() > MAX_INPUT_PATHS {
+        if self.paths.len() > MAX_COLLECTED_ITEMS {
             return Err(RequestPathError::TooManyInputs);
         }
         validate_path(&self.working_directory, RequestPath::WorkingDirectory)?;

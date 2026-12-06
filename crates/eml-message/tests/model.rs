@@ -40,6 +40,7 @@ enum Shape {
 struct Model {
     shape: Shape,
     disposition: Disposition,
+    named: bool,
     stale: bool,
     transport: u8,
 }
@@ -48,14 +49,23 @@ fn models() -> BoxedStrategy<Model> {
         prop::sample::select(vec![0, 255, b'a', b'=', b'<', b'>', 0xc3, 0x85]),
         0..24,
     );
-    let leaf = (0u8..7, payload, dispositions(), any::<bool>(), 0u8..3).prop_map(
-        |(kind, payload, disposition, stale, transport)| Model {
-            shape: Shape::Leaf(kind, payload),
-            disposition,
-            stale,
-            transport,
-        },
-    );
+    let leaf = (
+        0u8..7,
+        payload,
+        dispositions(),
+        any::<bool>(),
+        any::<bool>(),
+        0u8..3,
+    )
+        .prop_map(
+            |(kind, payload, disposition, named, stale, transport)| Model {
+                shape: Shape::Leaf(kind, payload),
+                disposition,
+                named,
+                stale,
+                transport,
+            },
+        );
     leaf.prop_recursive(4, 64, 4, |inner| {
         prop_oneof![
             (
@@ -70,6 +80,7 @@ fn models() -> BoxedStrategy<Model> {
                     Model {
                         shape: Shape::Multipart(kind, last, children),
                         disposition,
+                        named: false,
                         stale,
                         transport,
                     }
@@ -78,6 +89,7 @@ fn models() -> BoxedStrategy<Model> {
                 |(identity, child, disposition, stale, transport)| Model {
                     shape: Shape::Forward(identity, Box::new(child)),
                     disposition,
+                    named: false,
                     stale,
                     transport
                 }
@@ -93,6 +105,7 @@ struct Rendered {
     separator: Vec<u8>,
     media: &'static str,
     disposition: Disposition,
+    named: bool,
     root: bool,
     section: String,
     kind: RenderedKind,
@@ -230,6 +243,7 @@ fn render(
         separator: ending.to_vec(),
         media,
         disposition: model.disposition,
+        named: model.named || !matches!(model.disposition, Disposition::Absent),
         root,
         section,
         kind,
@@ -255,6 +269,9 @@ fn render_fields(
         if *kind == 2 && *last {
             content_type.push_str(&format!("; start=\"<child_{}>\"", children.len()));
         }
+    }
+    if model.named {
+        content_type.push_str("; name=part.bin");
     }
     if !omit_type {
         add("Content-Type", content_type);
@@ -307,7 +324,7 @@ fn removal(node: &Rendered, reason: RemovalReason) -> Expected {
         removals: vec![RemovedPart {
             section: node.section.clone(),
             content_type: node.media.into(),
-            filename: (!matches!(node.disposition, Disposition::Absent)).then(|| "part.bin".into()),
+            filename: node.named.then(|| "part.bin".into()),
             bytes: node.wire.len() as u64,
             reason,
         }],
@@ -315,12 +332,16 @@ fn removal(node: &Rendered, reason: RemovalReason) -> Expected {
     }
 }
 fn named_text(node: &Rendered) -> bool {
-    !node.root
-        && matches!(node.media, "text/plain" | "text/html")
-        && !matches!(node.disposition, Disposition::Absent)
+    !node.root && matches!(node.media, "text/plain" | "text/html") && node.named
 }
-fn expected(node: &Rendered, enclosed: bool) -> Result<Expected, Refusal> {
-    if named_text(node) || (node.disposition.is_attachment() && !node.root) {
+fn expected(node: &Rendered, enclosed: bool, body_position: bool) -> Result<Expected, Refusal> {
+    let positioned_text = body_position && ["text/plain", "text/html"].contains(&node.media);
+    let attached = if positioned_text {
+        matches!(node.disposition, Disposition::Attachment)
+    } else {
+        node.disposition.is_attachment() || named_text(node)
+    };
+    if !node.root && attached {
         return Ok(removal(node, RemovalReason::Attachment));
     }
     if ["multipart/signed", "application/pkcs7-mime"].contains(&node.media) {
@@ -350,7 +371,7 @@ fn expected(node: &Rendered, enclosed: bool) -> Result<Expected, Refusal> {
             identity: true,
             child,
         } => {
-            let result = expected(child, enclosed)?;
+            let result = expected(child, enclosed, true)?;
             removals = result.removals;
             stripped = result.stripped;
             if let Some(copy) = result.copy {
@@ -371,7 +392,13 @@ fn expected(node: &Rendered, enclosed: bool) -> Result<Expected, Refusal> {
                     if selected.is_some_and(|selected| selected != index) && !named_text(child) {
                         removal(child, RemovalReason::RelatedResource)
                     } else {
-                        expected(child, true)?
+                        let position = match node.media {
+                            "multipart/alternative" => true,
+                            "multipart/related" => *selected == Some(index),
+                            "multipart/mixed" | "multipart/x-other" => index == 0,
+                            _ => false,
+                        };
+                        expected(child, true, body_position && position)?
                     };
                 removals.extend(result.removals);
                 stripped.extend(result.stripped);
@@ -448,7 +475,7 @@ proptest! {
     #![proptest_config(model_config())]
     #[test] fn semantic_model_preserves_all_authorized_bytes(model in models()) {
         let rendered=render(&model,true,String::new(),None,false,&mut 0);
-        let oracle=expected(&rendered, false);let actual=prepare_message(&rendered.wire,&RunControl::default());
+        let oracle=expected(&rendered, false, true);let actual=prepare_message(&rendered.wire,&RunControl::default());
         match oracle {
             Err(kind)=>prop_assert!(matches!(actual,Err(PreparationError::Refused{kind:actual,..}) if actual==kind), "Expected the model refusal"),
             Ok(Expected{copy:None,..})=>prop_assert!(matches!(actual,Err(PreparationError::Refused{kind:Refusal::NoBody,..})), "Expected no supported body"),
@@ -471,5 +498,73 @@ proptest! {
                 prop_assert!(again.removed().is_empty());prop_assert!(again.stripped_fields().is_empty());
             }
         }
+    }
+}
+
+#[test]
+fn body_position_examples_agree_with_the_semantic_model() {
+    fn leaf(kind: u8, named: bool, disposition: Disposition) -> Model {
+        Model {
+            shape: Shape::Leaf(kind, b"example body".to_vec()),
+            disposition,
+            named,
+            stale: false,
+            transport: 0,
+        }
+    }
+    fn multipart(kind: u8, last: bool, children: Vec<Model>) -> Model {
+        Model {
+            shape: Shape::Multipart(kind, last, children),
+            disposition: Disposition::Absent,
+            named: false,
+            stale: false,
+            transport: 0,
+        }
+    }
+    use Disposition::{Absent, Attachment, Inline};
+    let plain = leaf(0, false, Absent);
+    let html = leaf(1, false, Absent);
+    let named_plain = leaf(0, true, Absent);
+    let inline_plain = leaf(0, false, Inline);
+    let named_html = leaf(1, true, Absent);
+    let attached_plain = leaf(0, false, Attachment);
+    let pdf = leaf(6, false, Attachment);
+    let alternative = multipart(1, false, vec![named_plain.clone(), html.clone()]);
+    let mixed = |children| multipart(0, false, children);
+    for (model, attachments) in [
+        (alternative.clone(), 0),
+        (
+            multipart(1, false, vec![named_plain.clone(), named_html.clone()]),
+            0,
+        ),
+        (mixed(vec![inline_plain.clone(), pdf.clone()]), 1),
+        (mixed(vec![named_plain.clone(), pdf.clone()]), 1),
+        (
+            mixed(vec![plain.clone(), named_plain.clone(), pdf.clone()]),
+            2,
+        ),
+        (mixed(vec![plain.clone(), named_plain.clone()]), 1),
+        (mixed(vec![plain.clone(), named_html.clone()]), 1),
+        (mixed(vec![plain, attached_plain.clone()]), 1),
+        (mixed(vec![attached_plain, html]), 1),
+        (mixed(vec![alternative, pdf]), 1),
+        (mixed(vec![inline_plain.clone(), inline_plain]), 1),
+        (mixed(vec![named_plain.clone(), named_plain.clone()]), 1),
+        (multipart(2, true, vec![named_plain, named_html]), 1),
+    ] {
+        let wire = render(&model, true, String::new(), None, false, &mut 0);
+        let oracle = expected(&wire, false, true).unwrap();
+        let actual = prepare_message(&wire.wire, &RunControl::default()).unwrap();
+        assert_eq!(actual.as_bytes(), oracle.copy.unwrap(), "{model:?}");
+        assert_eq!(actual.removed(), oracle.removals, "{model:?}");
+        assert_eq!(
+            actual
+                .removed()
+                .iter()
+                .filter(|part| part.reason == RemovalReason::Attachment)
+                .count(),
+            attachments,
+            "{model:?}"
+        );
     }
 }

@@ -1214,6 +1214,7 @@ version = "11.0.0"
 dependencies = [
  "eml-message",
  "getrandom",
+ "libc",
  "rustix 1.1.6",
  "tempfile",
  "unicode-general-category",

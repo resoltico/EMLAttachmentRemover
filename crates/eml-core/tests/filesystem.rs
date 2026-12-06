@@ -347,3 +347,69 @@ fn moved_directory_address_is_refused_before_staging_or_child_observation() {
     assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
     assert_eq!(fs::read_dir(&moved).unwrap().count(), 0);
 }
+
+#[test]
+fn whitespace_after_end_is_silent_without_claiming_byte_identical_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = fs::canonicalize(root.path()).unwrap();
+    let input = folder.join("mail.eml");
+    let original = b"Content-Type: multipart/mixed; boundary=B\r\n\r\npreamble\r\n--B\r\n\r\nbody\r\n--B--\r\n \t\r\n";
+    fs::write(&input, original).unwrap();
+    let request =
+        RunRequest::from_absolute(vec![input], OutputLocation::BesideSource, RunMode::Create)
+            .unwrap();
+    let mut sink = SettledRows::default();
+    eml_core::run(&request, &RunControl::default(), &mut sink).unwrap();
+    assert!(sink.items[0].removed.is_empty());
+    assert_eq!(
+        sink.items[0].outcome(),
+        eml_core::vocabulary::Outcome::CopySaved
+    );
+    assert_eq!(
+        fs::read(folder.join("mail.no-attachments.eml")).unwrap(),
+        &original[..original.len() - 4]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn copies_keep_only_source_read_and_write_bits() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let folder = fs::canonicalize(root.path()).unwrap();
+    for mode in [0o644, 0o640, 0o444, 0o755] {
+        let source = folder.join(format!("{mode:o}.eml"));
+        let target = folder.join(format!("{mode:o}.no-attachments.eml"));
+        fs::write(&source, b"Subject: Mail\r\n\r\nBody\r\n").unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(mode)).unwrap();
+        let request = RunRequest::from_absolute(
+            vec![source.clone()],
+            OutputLocation::BesideSource,
+            RunMode::Create,
+        )
+        .unwrap();
+        let outcome = eml_core::run(&request, &RunControl::default(), &mut Sink).unwrap();
+        assert_eq!(outcome.result(), eml_core::RunResult::Success);
+        assert_eq!(
+            fs::metadata(target).unwrap().permissions().mode() & 0o777,
+            mode & 0o666
+        );
+        assert_eq!(
+            fs::metadata(source).unwrap().permissions().mode() & 0o777,
+            mode
+        );
+    }
+}
+
+#[derive(Default)]
+struct SettledRows {
+    items: Vec<eml_core::SettledItem>,
+}
+impl EventSink for SettledRows {
+    fn emit(&mut self, event: Event<'_>) -> io::Result<()> {
+        if let Event::Item(item) = event {
+            self.items.push(item.into());
+        }
+        Ok(())
+    }
+}

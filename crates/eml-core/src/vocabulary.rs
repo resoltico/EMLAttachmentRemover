@@ -856,6 +856,12 @@ pub(super) fn operation_explanation(
         ErrorCode, ErrorPhase, Refusal, display::DisplayPath, failure::FailureContext as Context,
     };
     match context {
+        Context::SaveFolder(path) if failure.phase() == ErrorPhase::Existing => {
+            let path = DisplayPath::new(path);
+            format!(
+                "The save folder is no longer available: {path}. Reconnect it or choose another folder."
+            )
+        }
         Context::SaveFolder(path) if failure.code() == ErrorCode::OutputOverlap => {
             let path = DisplayPath::new(path);
             format!(
@@ -878,6 +884,7 @@ pub(super) fn operation_explanation(
         }
         Context::WorkingFolder(path) => working_folder_unavailable(path),
         Context::Message(Refusal::HeaderSyntax { line }, Some(section)) => {
+            let line = format_count(*line);
             format!(
                 "Line {line} of the forwarded message’s headers in part {section} isn’t a valid header, so this email can’t be copied safely."
             )
@@ -897,6 +904,7 @@ pub(super) fn operation_explanation(
             format!("The refusal concerns the forwarded message in part {section}. {remedy}")
         }
         Context::Message(Refusal::HeaderSyntax { line }, _) => {
+            let line = format_count(*line);
             format!(
                 "Line {line} of this email’s headers isn’t a valid header, so it can’t be copied safely."
             )
@@ -916,13 +924,10 @@ pub(super) fn operation_explanation(
             .explanation()
             .into(),
         Context::DepthLimit => {
-            let limit = crate::MAX_WALK_DEPTH;
+            let limit = format_count(crate::MAX_WALK_DEPTH);
             format!("Folders are nested more than {limit} levels deep. Process a shallower folder.")
         }
-        Context::SelectionLimit => {
-            let limit = format_count(crate::MAX_COLLECTED_ITEMS);
-            format!("More than {limit} emails. Process the folder in parts.")
-        }
+        Context::SelectionLimit => selection_limit_explanation(),
         _ => {
             if (matches!(
                 failure.code(),
@@ -931,6 +936,15 @@ pub(super) fn operation_explanation(
                 && let Some(sentence) = failure.native_error().and_then(write_cause)
             {
                 return sentence.into();
+            }
+            if matches!(
+                failure.code(),
+                ErrorCode::BindFailed | ErrorCode::ReadFailed
+            ) && matches!(
+                failure.phase(),
+                ErrorPhase::Existing | ErrorPhase::Stage | ErrorPhase::Address
+            ) {
+                return "The save folder or an existing copy couldn’t be opened. Check that the folder is still connected and accessible.".into();
             }
             if let Some(error) = failure
                 .native_error()
@@ -946,9 +960,19 @@ pub(super) fn operation_explanation(
 
 pub(super) fn operation_label(
     code: crate::ErrorCode,
+    phase: crate::ErrorPhase,
     context: &crate::failure::FailureContext,
 ) -> &'static str {
     use crate::{Refusal, failure::FailureContext as Context};
+    if matches!(
+        phase,
+        crate::ErrorPhase::Existing | crate::ErrorPhase::Stage | crate::ErrorPhase::Address
+    ) && matches!(
+        code,
+        crate::ErrorCode::BindFailed | crate::ErrorCode::ReadFailed
+    ) {
+        return "Save folder unavailable";
+    }
     match context {
         Context::Message(Refusal::NotEmail, None) => "Not an email",
         Context::Message(
@@ -1282,7 +1306,8 @@ pub fn output_folder_unavailable(path: &std::path::Path) -> String {
 }
 /// Known native write causes; unknown causes retain generic core guidance.
 pub fn write_cause(error: &std::io::Error) -> Option<&'static str> {
-    let code = error.raw_os_error()?;
+    use std::io::ErrorKind;
+    let code = error.raw_os_error().unwrap_or_default();
     #[cfg(unix)]
     let (full, read_only, denied) = {
         use rustix::io::Errno;
@@ -1297,17 +1322,25 @@ pub fn write_cause(error: &std::io::Error) -> Option<&'static str> {
     if full {
         return Some("The save folder’s disk is full.");
     }
-    if read_only {
+    if read_only || error.kind() == ErrorKind::ReadOnlyFilesystem {
         return Some("The save folder is on a read-only disk.");
     }
-    if denied {
+    if denied || error.kind() == ErrorKind::PermissionDenied {
         return Some("You don’t have permission to save in this folder.");
     }
     None
 }
-/// Single human count formatter; UI and CLI counts deliberately use no grouping.
+/// Format counts using the source language’s digit grouping.
 pub fn format_count(value: usize) -> String {
-    value.to_string()
+    let digits = value.to_string();
+    let mut grouped = String::with_capacity(digits.len() + (digits.len() - 1) / 3);
+    for (index, digit) in digits.bytes().enumerate() {
+        if index != 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(char::from(digit));
+    }
+    grouped
 }
 
 /// Structured JSON-request reason; the protocol adapter supplies facts, not prose.
@@ -1327,6 +1360,8 @@ pub enum RequestDocumentReason {
     Type,
     /// A declared schema field has an incompatible value.
     FieldType(&'static str),
+    /// An element of paths was not a path object.
+    InputPathType(usize),
     /// A declared schema field is missing.
     MissingField(&'static str),
 }
@@ -1354,6 +1389,13 @@ pub fn request_document_error(
         RequestDocumentReason::EndOfDocument => "unexpected end of document (EOF)".into(),
         RequestDocumentReason::Syntax => "invalid JSON syntax".into(),
         RequestDocumentReason::Type => "invalid document type".into(),
+        RequestDocumentReason::InputPathType(index) => format!(
+            "paths[{}] must be a path object with encoding and base64.",
+            format_count(index.saturating_add(1))
+        ),
+        RequestDocumentReason::FieldType("output_directory") => {
+            "output_directory must be null or a path object with encoding and base64.".into()
+        }
         RequestDocumentReason::FieldType("dry_run") => "dry_run must be true or false".into(),
         RequestDocumentReason::FieldType(field) => format!("{field} has an invalid value type"),
         RequestDocumentReason::MissingField(field) => format!("{field} is required"),
@@ -1418,6 +1460,11 @@ pub const STOP_HANDLER_UNAVAILABLE: &str = "Stop requests couldn’t be enabled.
 /// The request reader disappeared without a complete document.
 pub const REQUEST_READER_ENDED: &str =
     "The request reader stopped before the document was complete.";
+
+fn selection_limit_explanation() -> String {
+    let limit = format_count(crate::MAX_COLLECTED_ITEMS);
+    format!("More than {limit} emails. Process the folder in parts.")
+}
 
 /// Selection-limit refusal, without presenting the retained prefix as the selection.
 pub fn too_many_emails() -> String {
@@ -1570,7 +1617,9 @@ pub(super) fn request_path(
     f: &mut std::fmt::Formatter<'_>,
 ) -> std::fmt::Result {
     match path {
-        crate::RequestPath::Input(index) => write!(f, "Input path {}", index.saturating_add(1)),
+        crate::RequestPath::Input(index) => {
+            write!(f, "Input path {}", format_count(index.saturating_add(1)))
+        }
         crate::RequestPath::OutputDirectory => f.write_str("Save folder path"),
         crate::RequestPath::WorkingDirectory => f.write_str("Working directory path"),
     }
@@ -1581,8 +1630,7 @@ pub(super) fn request_path_error(
     f: &mut std::fmt::Formatter<'_>,
 ) -> std::fmt::Result {
     use crate::{
-        MAX_INPUT_PATH_BYTES, MAX_INPUT_PATHS, MAX_PATH_COMPONENTS, MAX_PATH_UNITS, PathViolation,
-        RequestPathError,
+        MAX_INPUT_PATH_BYTES, MAX_PATH_COMPONENTS, MAX_PATH_UNITS, PathViolation, RequestPathError,
     };
     match error {
         RequestPathError::NoPaths => f.write_str("The request has no paths."),
@@ -1590,22 +1638,30 @@ pub(super) fn request_path_error(
         RequestPathError::AbsoluteDestinationRequired => {
             f.write_str("The save folder path must be absolute.")
         }
-        RequestPathError::TooManyInputs => write!(
-            f,
-            "Too many input paths. At most {MAX_INPUT_PATHS} paths are supported at once."
-        ),
+        RequestPathError::TooManyInputs => {
+            write!(f, "Selection too large. {}", selection_limit_explanation())
+        }
         RequestPathError::InputPathsTooLarge => write!(
             f,
-            "Input paths exceed {MAX_INPUT_PATH_BYTES} native bytes in total."
+            "Input paths exceed {} native bytes in total.",
+            format_count(MAX_INPUT_PATH_BYTES)
         ),
         RequestPathError::InvalidPath { path, violation } => match violation {
             PathViolation::Empty => write!(f, "{path} is empty."),
             PathViolation::EmbeddedNul => write!(f, "{path} contains a NUL character."),
             PathViolation::TooManyUnits => {
-                write!(f, "{path} exceeds {MAX_PATH_UNITS} native path units.")
+                write!(
+                    f,
+                    "{path} exceeds {} native path units.",
+                    format_count(MAX_PATH_UNITS)
+                )
             }
             PathViolation::TooManyComponents => {
-                write!(f, "{path} exceeds {MAX_PATH_COMPONENTS} path components.")
+                write!(
+                    f,
+                    "{path} exceeds {} path components.",
+                    format_count(MAX_PATH_COMPONENTS)
+                )
             }
         },
         RequestPathError::WorkingDirectoryNotAbsolute => {
@@ -1619,7 +1675,7 @@ pub fn emails_to_copy(count: usize) -> String {
     format!("{} will be copied", email_count(count))
 }
 
-pub(super) const DELIVERY_DETAIL: &str = "Result delivery did not complete.";
+pub(super) const DELIVERY_DETAIL: &str = "Result delivery did not complete";
 
 pub(super) fn report_cleanup_explanation(
     primary: &std::io::Error,

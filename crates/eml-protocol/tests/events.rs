@@ -257,3 +257,23 @@ fn actual_json_lines_keep_raw_unicode_separators_inside_strings() {
     assert_eq!(fs::read(root.path().join(name)).unwrap(), input);
     root.close().unwrap();
 }
+
+#[test]
+fn an_explicit_generated_copy_is_counted_even_without_work_items() {
+    let root = root();
+    let name = "a.no-attachments.eml";
+    fs::write(root.path().join(name), b"previous copy").unwrap();
+    let mut request = request(root.path(), RunMode::Create);
+    request.paths = vec![name.into()];
+    let mut sink = JsonSink::new(Vec::new());
+    let outcome = run(&request, &RunControl::default(), &mut sink).unwrap();
+    assert_eq!(outcome.result(), RunResult::Failure);
+    let output = String::from_utf8(sink.into_inner()).unwrap();
+    assert_eq!(
+        output,
+        include_str!("../../../tests/contract/protocol/skipped-explicit-copy.jsonl")
+            .replace("@VERSION@", env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(fs::read(root.path().join(name)).unwrap(), b"previous copy");
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+}

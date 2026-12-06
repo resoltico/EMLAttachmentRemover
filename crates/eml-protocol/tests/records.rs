@@ -88,7 +88,7 @@ fn every_known_field_is_required_across_all_scenarios_including_present_nullable
         }
     }
     assert_eq!(
-        scenarios, 25,
+        scenarios, 26,
         "Every shared hand-authored scenario must be discovered"
     );
 }

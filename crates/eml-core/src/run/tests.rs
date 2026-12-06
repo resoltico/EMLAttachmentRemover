@@ -390,3 +390,164 @@ fn existing_copy_address_is_checked_again_after_comparison() {
         assert_eq!(fs::read(path).unwrap(), bytes);
     }
 }
+
+#[test]
+fn mirrored_destinations_probe_once_per_filesystem_before_preparation() {
+    use std::{cell::RefCell, path::Path};
+    thread_local! {
+        static PROBED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    }
+    fn filesystem(directory: &BoundDirectory) -> u64 {
+        u64::from(directory.requested_path().ends_with("refusing"))
+    }
+    fn probe(directory: &BoundDirectory, _: &RunControl) -> Result<(), OperationFailure> {
+        let volume = filesystem(directory);
+        PROBED.with_borrow_mut(|probed| probed.push(volume));
+        if volume == 0 {
+            Ok(())
+        } else {
+            Err(OperationFailure::new(
+                ErrorCode::DestinationUnsupported,
+                ErrorPhase::Admission,
+                "Test filesystem refuses publication",
+            )
+            .with_cleanup(CleanupReceipt {
+                state: CleanupState::Complete,
+                ..no_cleanup()
+            }))
+        }
+    }
+    #[derive(Default)]
+    struct Observed {
+        rejected: usize,
+    }
+    impl EventSink for Observed {
+        fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
+            if let Event::Item(event) = event
+                && event
+                    .source
+                    .display
+                    .parent()
+                    .is_some_and(|parent| parent.ends_with("refusing"))
+            {
+                let ItemResult::Failed(result) = &event.result else {
+                    panic!("Refusing filesystem should stop the item");
+                };
+                assert_eq!(
+                    (result.error().code(), result.error().phase()),
+                    (ErrorCode::DestinationUnsupported, ErrorPhase::Admission)
+                );
+                assert!(result.metadata().is_none(), "File was prepared");
+                assert_eq!(
+                    result.error().cleanup().unwrap().state,
+                    CleanupState::Complete
+                );
+                self.rejected += 1;
+            }
+            Ok(())
+        }
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    for folder in ["a", "b", "c", "refusing"] {
+        let source = root.join("inbox").join(folder);
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(root.join("out/inbox").join(folder)).unwrap();
+        let body = if folder == "refusing" {
+            b"".as_slice()
+        } else {
+            b"Subject: Test\r\n\r\nBody".as_slice()
+        };
+        std::fs::write(source.join("a.eml"), body).unwrap();
+        if folder == "refusing" {
+            std::fs::write(source.join("b.eml"), body).unwrap();
+        }
+    }
+    let request = RunRequest::from_absolute(
+        vec![root.join("inbox")],
+        crate::OutputLocation::Directory(root.join("out")),
+        RunMode::Create,
+    )
+    .unwrap();
+    let mut sink = Observed::default();
+    let result = run_inner(
+        &request,
+        &RunControl::default(),
+        &mut sink,
+        false,
+        &PublicationChecks {
+            filesystem,
+            probe,
+            ..PublicationChecks::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(sink.rejected, 2);
+    assert_eq!(result.counts().created(), 3);
+    assert_eq!(result.counts().failed(), 2);
+    PROBED.with_borrow(|observed| assert_eq!(observed.as_slice(), [0, 1]));
+    assert_eq!(
+        std::fs::read_dir(root.join(Path::new("out/inbox/refusing")))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn check_admission_predicts_each_publication_capability() {
+    struct NoEvents;
+    impl EventSink for NoEvents {
+        fn emit(&mut self, _: Event<'_>) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    use crate::fs::PublicationCapability;
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("a.eml");
+    let output = temp.path().join("out");
+    std::fs::write(&input, b"Subject: Test\r\n\r\nBody").unwrap();
+    std::fs::create_dir(&output).unwrap();
+    let request = RunRequest::from_absolute(
+        vec![input],
+        crate::OutputLocation::Directory(output.clone()),
+        RunMode::DryRun,
+    )
+    .unwrap();
+    type Capability = fn(&BoundDirectory) -> std::io::Result<PublicationCapability>;
+    let capabilities: [Capability; 4] = [
+        |_| Ok(PublicationCapability::Supported),
+        |_| Ok(PublicationCapability::Unsupported),
+        |_| Ok(PublicationCapability::ReadOnly),
+        |_| Ok(PublicationCapability::Denied),
+    ];
+    let expected = [
+        None,
+        Some((ErrorCode::DestinationUnsupported, "no-overwrite renames")),
+        Some((ErrorCode::StageFailed, "read-only disk")),
+        Some((ErrorCode::StageFailed, "permission to save")),
+    ];
+    for (capability, expected) in capabilities.into_iter().zip(expected) {
+        let result = run_inner(
+            &request,
+            &RunControl::default(),
+            &mut NoEvents,
+            false,
+            &PublicationChecks {
+                capability,
+                ..PublicationChecks::default()
+            },
+        )
+        .unwrap();
+        match expected {
+            Some((code, wording)) => {
+                let error = result.run_error().unwrap();
+                assert_eq!((error.code(), error.phase()), (code, ErrorPhase::Admission));
+                assert!(error.explanation().contains(wording));
+                assert_eq!(result.counts().not_processed(), 1);
+            }
+            None => assert_eq!(result.counts().planned(), 1),
+        }
+        assert_eq!(std::fs::read_dir(&output).unwrap().count(), 0);
+    }
+}

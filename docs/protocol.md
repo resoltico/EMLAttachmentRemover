@@ -23,8 +23,8 @@ uses `windows-utf16le` over the original little-endian UTF-16 units. Foreign-hos
 encodings are refused. Display strings never supply operational paths.
 
 Core validates native path bounds before I/O; the CLI also checks prerequisites
-before starting a stream. At most 4,096 explicit paths and 4 MiB of native input
-path bytes are admitted. Each expression is bounded by 32,768 native units and
+before starting a stream. The [collection limit](architecture.md) of 32,768 work items also
+applies to explicit paths. At most 4 MiB of native input path bytes are admitted. Each expression is bounded by 32,768 native units and
 256 components. A request requires at least one path, and path expressions must
 be nonempty. See [architecture](architecture.md) for collection limits.
 
@@ -40,9 +40,17 @@ be nonempty. See [architecture](architecture.md) for collection limits.
 human headers and CLI/GUI `--version` also include the full source revision when supplied.
 Counts contain `created`, `up_to_date`, `planned`, `failed`, `not_processed`.
 The `start.skipped` object records `hidden`, `link`, `generated_copy`, and
-`other_extension` counts. A run-level publication probe failure includes
+`other_extension` counts. An explicitly selected file with the reserved
+`.no-attachments.eml` suffix counts as `generated_copy`. If every selected path
+is skipped, the stream ends with `NO_INPUTS`.
+
+Check and Create report filesystem refusals in phase `admission`. A run-level
+Create publication probe failure includes
 `run_error.cleanup` in the same shape as an item cleanup receipt. Other
-run-level errors include `cleanup: null`.
+run-level errors use `cleanup: null` when no cleanup was observed. If the save
+folder disappears mid-run,
+the summary carries `BIND_FAILED` in phase `existing`. Settled items remain in
+the stream and the remaining work contributes to `not_processed`.
 Unobserved nullable fields are present as explicit null. Nested records and enums
 are defined in [records.rs](../crates/eml-protocol/src/records.rs), with independent
 [contract fixtures](../tests/contract/protocol). Consumers can ignore additive
@@ -112,7 +120,7 @@ allowed values; individual records carry the observed result and phase.
 <!-- error-vocabulary:start -->
 | Code | Allowed phases |
 |---|---|
-| READ_FAILED | admission/collection/read |
+| READ_FAILED | admission/collection/read/existing |
 | SOURCE_NOT_REGULAR | admission/collection/read |
 | SOURCE_CHANGED | admission/collection/read/publish |
 | MAILBOX_FILE | prepare |
@@ -130,14 +138,14 @@ allowed values; individual records carry the observed result and phase.
 | DESTINATION_EXISTS | admission/existing/publish |
 | SOURCE_DESTINATION_ALIAS | admission/existing/publish |
 | DESTINATION_UNSUPPORTED | admission/stage/publish |
-| BIND_FAILED | admission/read/stage/address |
-| STAGE_FAILED | stage |
+| BIND_FAILED | admission/read/existing/stage/address |
+| STAGE_FAILED | admission/stage |
 | WRITE_FAILED | write/publish |
 | FILE_SYNC_FAILED | sync |
 | NAMESPACE_SYNC_FAILED | sync |
 | ADDRESS_CHANGED | address |
 | ADDRESS_UNVERIFIED | address |
-| CLEANUP_FAILED | cleanup |
+| CLEANUP_FAILED | admission/cleanup |
 | EXISTING_SYNC_FAILED | existing |
 | INTERRUPTED | admission/read/prepare/existing/stage/write/sync/address/publish |
 | OUTPUT_FAILED | delivery |

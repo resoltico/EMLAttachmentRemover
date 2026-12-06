@@ -1,0 +1,12 @@
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary=A
+
+--A
+Content-Type: text/plain; name="body.txt"
+
+retained named plain
+--A
+Content-Type: text/html
+
+<p>retained HTML</p>
+--A--
