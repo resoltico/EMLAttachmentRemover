@@ -223,7 +223,7 @@ fn admission_notice_is_visible_in_the_empty_window_and_expires() {
     let root = tempfile::tempdir().unwrap();
     let c = controller(root.path(), eml_core::run);
     c.open_documents(
-        (0..4097)
+        (0..=eml_core::MAX_COLLECTED_ITEMS)
             .map(|n| root.path().join(format!("{n}.eml")))
             .collect(),
     );
@@ -933,7 +933,7 @@ fn details_come_only_from_typed_whole_run_failure() {
     c.stage(vec![root.path().join("mail.eml")]).unwrap();
     pump(&c, || !c.is_busy());
     let text = c.window().get_view().diagnostics;
-    assert!(text.contains("Code: BIND_FAILED\nPhase: admission\nDetail: The save folder could not be opened. (OS error 2)"),"{text}");
+    assert!(text.contains("Code: BIND_FAILED\nPhase: admission\nDetail: The save folder could not be opened (OS error 2)"),"{text}");
 }
 
 #[test]
@@ -2133,7 +2133,7 @@ fn collection_refusals_use_core_verdict_and_guidance() {
         "Folders are nested more than 64 levels deep. Process a shallower folder."
     );
     assert!(!c.window().get_view().can_start);
-    assert!(!c.window().get_view().primary.contains("4096"));
+    assert!(c.window().get_view().summary.is_empty());
 }
 #[test]
 fn item_limit_refusal_keeps_the_threshold_in_the_guidance() {
@@ -2163,7 +2163,7 @@ fn item_limit_refusal_keeps_the_threshold_in_the_guidance() {
     assert_eq!(view.title, "Selection too large");
     assert_eq!(
         view.banner,
-        format!("More than {limit} emails. Process the folder in parts.")
+        "More than 32,768 emails. Process the folder in parts."
     );
     assert!(!view.can_start);
 }
