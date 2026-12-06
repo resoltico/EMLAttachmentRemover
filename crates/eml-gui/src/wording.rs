@@ -384,7 +384,3 @@ fn suggested_report_name_keeps_the_supplied_date_and_jsonl_suffix() {
 pub(super) const COPYING: &str = "Copying…";
 pub(super) const COPYING_DETAIL: &str = "Processing this email.";
 pub(super) const UNKNOWN_ATTACHMENTS: &str = "—";
-
-pub(super) fn row_accessible_label(name: &str, status: &str, attachments: &str) -> String {
-    format!("{name}, {status}, {attachments}")
-}

@@ -20,7 +20,7 @@
 - Stopped and finished summaries include all result categories. Removed-byte totals match the listed attachments.
 - Messages no longer refer to app actions in the CLI, name the conflicting copy, and explain depth and size limits in matching units.
 - Requests with no paths or an empty path are refused with exit 2; schema errors name the field. A closed output pipe is explained on stderr.
-- The app shows every known email, identifies unknown attachments, labels its rows for accessibility and asks before discarding the current unsaved report.
+- The app shows every known email, identifies unknown attachments, speaks each row’s status and attachment count and asks before discarding the current unsaved report.
 - Release notice builds fail on license clarifications for crates outside the product.
 - Save Report requires a complete capture of the selected run. Desktop processing and results continue if report capture fails.
 - The app explains how to replace unreadable settings and warns when save options take effect for the current session because settings could not be saved.

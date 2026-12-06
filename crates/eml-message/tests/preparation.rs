@@ -441,26 +441,15 @@ fn named_text_and_prefixed_roots() {
         fixture!("inputs", "28-forwarded-bom"),
         vec![],
     );
-    for (name, input, kind, section) in [(
-        "forwarded mailbox",
-        fixture!("inputs", "29-forwarded-mailbox"),
-        Refusal::MailboxFile,
-        Some("2"),
-    )] {
-        let Err(PreparationError::Refused {
-            kind: observed,
-            section: observed_section,
+    let input = fixture!("inputs", "29-forwarded-mailbox");
+    assert!(matches!(
+        prepare_message(input, &RunControl::default()),
+        Err(PreparationError::Refused {
+            kind: Refusal::MailboxFile,
+            section: Some(section),
             ..
-        }) = prepare_message(input, &RunControl::default())
-        else {
-            panic!("{name} should be refused");
-        };
-        assert_eq!(
-            (observed, observed_section.as_deref()),
-            (kind, section),
-            "{name}"
-        );
-    }
+        }) if section == "2"
+    ));
 }
 
 #[test]

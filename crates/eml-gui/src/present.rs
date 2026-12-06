@@ -516,15 +516,11 @@ impl crate::DesktopController {
                     row.item.source_bytes.map(|_| row.item.removed.len()),
                     &size_text,
                 );
-                let attachments = if row.item.source_bytes.is_none() {
-                    wording::UNKNOWN_ATTACHMENTS.into()
-                } else if row.item.removed.is_empty() {
-                    wording::NO_ATTACHMENTS_CHIP.into()
-                } else {
-                    eml_core::vocabulary::attachment_count(row.item.removed.len())
-                };
-                let accessible_label =
-                    wording::row_accessible_label(&name, row.label(), &attachments);
+                let accessible_label = eml_core::vocabulary::accessible_email_label(
+                    &name,
+                    row.label(),
+                    row.item.source_bytes.map(|_| row.item.removed.len()),
+                );
                 EmailRow {
                     source_size: row
                         .item

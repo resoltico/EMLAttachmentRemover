@@ -1122,7 +1122,16 @@ impl BatchTotals {
                 parts: Vec::new(),
             };
         }
-        self.headline(mode)
+        let mut headline = self.headline(mode);
+        if let Some(error) = error
+            && ((error.phase() == crate::ErrorPhase::Existing
+                && error.is_save_folder_unavailable())
+                || (error.phase() == crate::ErrorPhase::Admission
+                    && error.code() == crate::ErrorCode::DestinationUnsupported))
+        {
+            headline.verdict = error.label().into();
+        }
+        headline
     }
     /// Shared verdict and nonzero supporting facts for a settled batch.
     pub fn headline(&self, mode: HeadlineMode) -> Headline {
@@ -1667,6 +1676,17 @@ pub(super) fn request_path_error(
         RequestPathError::WorkingDirectoryNotAbsolute => {
             f.write_str("The captured working directory must be absolute.")
         }
+    }
+}
+
+/// A complete spoken sentence for the email, status, and observed attachment count.
+pub fn accessible_email_label(name: &str, status: &str, attachments: Option<usize>) -> String {
+    match attachments {
+        Some(count) => {
+            let count = attachment_count(count);
+            format!("The status of {name} is {status}, and it has {count}.")
+        }
+        None => format!("The status of {name} is {status}, and its attachment count is unknown."),
     }
 }
 

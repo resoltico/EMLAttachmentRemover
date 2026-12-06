@@ -1148,7 +1148,11 @@ fn keyboard_navigation_and_actions_use_current_state() {
     let root = tempfile::tempdir().unwrap();
     let c = done(root.path(), &["one.eml", "two.eml", "three.eml"]);
     let ui = c.window();
-    label(&ui, "one.eml, Copy saved, 1 attachment").invoke_accessible_default_action();
+    label(
+        &ui,
+        "The status of one.eml is Copy saved, and it has 1 attachment.",
+    )
+    .invoke_accessible_default_action();
     let first = ui.get_rows().row_data(0).unwrap().key;
     key(&ui, slint::platform::Key::DownArrow);
     assert_ne!(
@@ -1494,7 +1498,10 @@ fn chips_size_and_status_share_row_centre() {
     let root = tempfile::tempdir().unwrap();
     let c = ready(root.path(), &["one.eml"]);
     let ui = c.window();
-    let row = label(&ui, "one.eml, Ready, 1 attachment");
+    let row = label(
+        &ui,
+        "The status of one.eml is Ready, and it has 1 attachment.",
+    );
     let centre = row.absolute_position().y + row.size().height / 2.0;
     for text in ["report.pdf", "1.0 kB → 513 B", "Ready"] {
         let e = label(&ui, text);
@@ -1874,16 +1881,21 @@ fn headers_and_first_row_stay_fixed_across_run_and_filter_states() {
     let (c, release) = gate(root.path());
     let ui = c.window();
     let y = label(&ui, "Email").absolute_position().y;
-    let row_y = label(&ui, "one.eml, Waiting, 1 attachment")
-        .absolute_position()
-        .y;
+    let row_y = label(
+        &ui,
+        "The status of one.eml is Waiting, and it has 1 attachment.",
+    )
+    .absolute_position()
+    .y;
     ui.invoke_toggle_problems();
     assert!((label(&ui, "Email").absolute_position().y - y).abs() <= 1.);
     assert!(
-        (label(&ui, "three.eml, Not an email, —")
-            .absolute_position()
-            .y
-            - row_y)
+        (label(
+            &ui,
+            "The status of three.eml is Not an email, and its attachment count is unknown."
+        )
+        .absolute_position()
+        .y - row_y)
             .abs()
             <= 1.
     );
@@ -1892,10 +1904,12 @@ fn headers_and_first_row_stay_fixed_across_run_and_filter_states() {
     pump(&c, || !c.is_busy());
     assert!((label(&ui, "Email").absolute_position().y - y).abs() <= 1.);
     assert!(
-        (label(&ui, "one.eml, Copy saved, 1 attachment")
-            .absolute_position()
-            .y
-            - row_y)
+        (label(
+            &ui,
+            "The status of one.eml is Copy saved, and it has 1 attachment."
+        )
+        .absolute_position()
+        .y - row_y)
             .abs()
             <= 1.
     );
@@ -1904,10 +1918,12 @@ fn headers_and_first_row_stay_fixed_across_run_and_filter_states() {
     pump(&c, || !c.is_busy());
     assert!((label(&ui, "Email").absolute_position().y - y).abs() <= 1.);
     assert!(
-        (label(&ui, "one.eml, Copy exists, will verify, 1 attachment")
-            .absolute_position()
-            .y
-            - row_y)
+        (label(
+            &ui,
+            "The status of one.eml is Copy exists, will verify, and it has 1 attachment."
+        )
+        .absolute_position()
+        .y - row_y)
             .abs()
             <= 1.
     );
