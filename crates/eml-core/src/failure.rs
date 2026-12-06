@@ -30,11 +30,13 @@ impl std::fmt::Display for NativeDiagnostic {
 }
 
 #[derive(Clone, Debug)]
-enum FailureContext {
+pub(super) enum FailureContext {
     Operation,
     SelectionLimit,
-    Message(Refusal),
+    DepthLimit,
+    Message(Refusal, Option<String>),
     SaveFolder(PathBuf),
+    SaveFolderLink(PathBuf),
     WorkingFolder(PathBuf),
 }
 
@@ -47,6 +49,7 @@ pub struct OperationFailure {
     detail: &'static str,
     context: FailureContext,
     cause: Option<Arc<io::Error>>,
+    cleanup: Option<Arc<crate::CleanupReceipt>>,
 }
 impl OperationFailure {
     /// A frontend event/report adapter failed. This grants no publication facts
@@ -55,80 +58,27 @@ impl OperationFailure {
         Self {
             code: ErrorCode::OutputFailed,
             phase: ErrorPhase::Delivery,
-            detail: "Result delivery did not complete.",
+            detail: crate::vocabulary::DELIVERY_DETAIL,
             context: FailureContext::Operation,
             cause: Some(error.into()),
+            cleanup: None,
         }
+    }
+    /// Cleanup of owned private entries during a run-level admission probe.
+    pub fn cleanup(&self) -> Option<&crate::CleanupReceipt> {
+        self.cleanup.as_deref()
+    }
+    pub(super) fn with_cleanup(mut self, cleanup: crate::CleanupReceipt) -> Self {
+        self.cleanup = Some(Arc::new(cleanup));
+        self
     }
     /// Plain core-owned guidance, preserving the facts responsible for failure.
     pub fn explanation(&self) -> String {
-        use crate::vocabulary::{RunFailure, output_folder_unavailable};
-        match &self.context {
-            FailureContext::SaveFolder(path) if self.code == ErrorCode::OutputOverlap => format!(
-                "The save folder is inside a folder you added: {}. Choose a different save folder.",
-                crate::display::DisplayPath::new(path)
-            ),
-            FailureContext::SaveFolder(path) if self.code == ErrorCode::AddressChanged => format!(
-                "The save folder {} changed while it was being checked. Choose it again and retry.",
-                crate::display::DisplayPath::new(path)
-            ),
-            FailureContext::SaveFolder(path)
-                if self
-                    .native_error()
-                    .is_some_and(|e| e.kind() == io::ErrorKind::NotADirectory) =>
-            {
-                format!(
-                    "The save folder is a file, not a folder: {}. Choose a folder.",
-                    crate::display::DisplayPath::new(path)
-                )
-            }
-            FailureContext::SaveFolder(path) => output_folder_unavailable(path),
-            FailureContext::WorkingFolder(path) => format!(
-                "The working folder isn't available: {}. Choose an existing folder and try again.",
-                crate::display::DisplayPath::new(path)
-            ),
-            FailureContext::Message(Refusal::NotEmail) => {
-                "This file isn't an email. It may be empty or a different kind of file.".into()
-            }
-            FailureContext::Message(Refusal::Malformed) => {
-                "This email is damaged or incomplete. Export it again from your mail app.".into()
-            }
-            FailureContext::Message(Refusal::MessageTooLarge) => {
-                "This email exceeds the size limit (256 MiB maximum).".into()
-            }
-            FailureContext::Message(Refusal::LimitExceeded) => {
-                "This email is too deeply nested or has too many parts.".into()
-            }
-            FailureContext::SelectionLimit => format!(
-                "Select at most {} emails at a time; split large folders.",
-                crate::vocabulary::format_count(crate::MAX_COLLECTED_ITEMS)
-            ),
-            _ => {
-                if (matches!(self.code, ErrorCode::WriteFailed | ErrorCode::StageFailed)
-                    || self.phase == ErrorPhase::Stage)
-                    && let Some(sentence) =
-                        self.native_error().and_then(crate::vocabulary::write_cause)
-                {
-                    return sentence.into();
-                }
-                if let Some(error) = self
-                    .native_error()
-                    .and_then(|e| e.get_ref())
-                    .and_then(|e| e.downcast_ref::<crate::RequestPathError>())
-                {
-                    return error.to_string();
-                }
-                RunFailure(self.code).explanation().into()
-            }
-        }
+        crate::vocabulary::operation_explanation(self, &self.context)
     }
     /// Short human label selected from the same typed context as the explanation.
     pub fn label(&self) -> &'static str {
-        match self.context {
-            FailureContext::Message(Refusal::NotEmail) => "Not an email",
-            FailureContext::Message(Refusal::Malformed) => "Damaged email",
-            _ => crate::vocabulary::Outcome::Failed(self.code).label(),
-        }
+        crate::vocabulary::operation_label(self.code, &self.context)
     }
     /// Whether an explicit work-item count (rather than a path/depth bound) was exceeded.
     pub fn is_selection_limit(&self) -> bool {
@@ -137,12 +87,29 @@ impl OperationFailure {
     pub(super) fn mark_selection_limit(&mut self) {
         self.context = FailureContext::SelectionLimit;
     }
+    pub(super) fn mark_depth_limit(&mut self) {
+        self.context = FailureContext::DepthLimit;
+    }
     pub(super) fn for_message(mut self, refusal: Refusal) -> Self {
-        self.context = FailureContext::Message(refusal);
+        self.context = FailureContext::Message(refusal, None);
+        self
+    }
+    pub(super) fn in_forwarded_message(mut self, section: Option<String>) -> Self {
+        if let FailureContext::Message(_, message_section) = &mut self.context {
+            *message_section = section;
+        }
         self
     }
     pub(super) fn for_save_folder(mut self, path: PathBuf) -> Self {
         self.context = FailureContext::SaveFolder(path);
+        self
+    }
+    pub(super) fn for_output_binding(mut self, path: PathBuf, link: bool) -> Self {
+        self.context = if link {
+            FailureContext::SaveFolderLink(path)
+        } else {
+            FailureContext::SaveFolder(path)
+        };
         self
     }
     pub(super) fn for_working_folder(mut self, path: PathBuf) -> Self {
@@ -151,17 +118,15 @@ impl OperationFailure {
     }
     /// The save-folder admission fact, not an inference from a generic binding code.
     pub fn is_save_folder_unavailable(&self) -> bool {
-        matches!(self.context, FailureContext::SaveFolder(_)) && self.code == ErrorCode::BindFailed
+        matches!(
+            self.context,
+            FailureContext::SaveFolder(_) | FailureContext::SaveFolderLink(_)
+        ) && self.code == ErrorCode::BindFailed
     }
     /// A refusal verdict, rather than a misleading partial inventory count.
     pub fn refusal_headline(&self) -> Option<String> {
-        (self.code == ErrorCode::InputLimitExceeded).then(|| {
-            if self.is_selection_limit() {
-                crate::vocabulary::too_many_emails()
-            } else {
-                "Selection too large".into()
-            }
-        })
+        (self.code == ErrorCode::InputLimitExceeded)
+            .then(|| crate::vocabulary::limit_headline(&self.context))
     }
     /// Core diagnostic fields for pre-stream refusals; native errors remain numeric.
     pub fn diagnostic(&self) -> String {
@@ -218,6 +183,7 @@ impl OperationFailure {
             detail,
             context: FailureContext::Operation,
             cause: None,
+            cleanup: None,
         }
     }
     pub(super) fn io(
@@ -232,6 +198,7 @@ impl OperationFailure {
             detail,
             context: FailureContext::Operation,
             cause: Some(Arc::new(error)),
+            cleanup: None,
         }
     }
 }
@@ -258,19 +225,11 @@ struct ReportCleanupFailure {
 }
 impl std::fmt::Display for ReportCleanupFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} The private report staging file could not be removed: {}.",
-            crate::vocabulary::interface_io_error(
-                crate::vocabulary::InterfaceIo::SaveReport,
-                &self.primary
-            ),
-            crate::display::DisplayPath::new(&self.path)
-        )?;
-        if let Some(code) = self.cleanup.raw_os_error() {
-            write!(f, " [Cleanup: {}]", NativeDiagnostic::OsCode(code))?;
-        }
-        Ok(())
+        f.write_str(&crate::vocabulary::report_cleanup_explanation(
+            &self.primary,
+            &self.path,
+            &self.cleanup,
+        ))
     }
 }
 impl std::error::Error for ReportCleanupFailure {
@@ -320,8 +279,8 @@ mod tests {
     #[test]
     fn save_folder_recovery_requires_the_folder_admission_context() {
         for (kind, guidance) in [
-            (io::ErrorKind::NotADirectory, "is a file"),
-            (io::ErrorKind::NotFound, "isn't available"),
+            (io::ErrorKind::NotADirectory, "isn’t a folder"),
+            (io::ErrorKind::NotFound, "isn’t available"),
         ] {
             let failure = OperationFailure::io(
                 ErrorCode::BindFailed,
@@ -346,7 +305,7 @@ mod tests {
     #[test]
     fn raw_message_size_and_mime_complexity_have_distinct_guidance() {
         for (refusal, guidance) in [
-            (Refusal::MessageTooLarge, "256 MiB maximum"),
+            (Refusal::MessageTooLarge, "268.4 MB"),
             (
                 Refusal::LimitExceeded,
                 "deeply nested or has too many parts",
@@ -368,7 +327,7 @@ mod tests {
         let cases = [
             (
                 rustix::io::Errno::NOSPC.raw_os_error(),
-                "The save folder's disk is full.",
+                "The save folder’s disk is full.",
             ),
             (
                 rustix::io::Errno::ROFS.raw_os_error(),
@@ -376,19 +335,19 @@ mod tests {
             ),
             (
                 rustix::io::Errno::ACCESS.raw_os_error(),
-                "You don't have permission to save in this folder.",
+                "You don’t have permission to save in this folder.",
             ),
             (
                 rustix::io::Errno::DQUOT.raw_os_error(),
-                "The save folder's disk is full.",
+                "The save folder’s disk is full.",
             ),
         ];
         #[cfg(windows)]
         let cases = [
-            (112, "The save folder's disk is full."),
+            (112, "The save folder’s disk is full."),
             (19, "The save folder is on a read-only disk."),
-            (5, "You don't have permission to save in this folder."),
-            (39, "The save folder's disk is full."),
+            (5, "You don’t have permission to save in this folder."),
+            (39, "The save folder’s disk is full."),
         ];
         for (code, expected) in cases {
             let failure = OperationFailure::io(

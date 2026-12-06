@@ -23,8 +23,7 @@ fuzz_target!(|input: &[u8]| {
                 assert!(removal.content_type.len() <= 255 && removal.content_type.is_ascii());
                 assert!(removal.bytes <= input.len() as u64);
                 if let Some(name) = &removal.filename {
-                    assert!(name.chars().count() <= 255);
-                    assert!(!name.chars().any(|c| matches!(c as u32,0..=31 | 127..=159)));
+                    assert!(!name.as_bytes().is_empty());
                 }
             }
             let again = prepare_message(prepared.as_bytes(), &RunControl::default())

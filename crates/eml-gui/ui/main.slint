@@ -27,6 +27,7 @@ export component MainWindow inherits Window {
     in property <bool> text-copy-eligible;
     callback text-focus-changed();
     callback text-editors-changed();
+    callback cancel-ingress(); callback accept-ingress();
     callback cancel-quit(); callback stop-and-quit(); callback quit-now();
     MenuBar {
         Menu { title: root.words.file;
@@ -53,10 +54,11 @@ export component MainWindow inherits Window {
     }
     callback show-output();
     show-output => { if root.view.can-output { if root.output-roots.length == 1 { root.reveal-output(0); } else if root.output-roots.length > 1 { outputs.show(); } } }
-    if root.view.state == BatchState.empty: EmptyBatch { words: root.words; notice: root.view.notice; can-reveal-report: root.view.can-reveal-report; reveal-report => { root.reveal-report(); } enabled: root.view.can-add; hovered: root.drop-hovered;
+    private property <bool> modal-open: root.view.quit || root.view.confirm-ingress;
+    if root.view.state == BatchState.empty && !root.modal-open: EmptyBatch { words: root.words; notice: root.view.notice; can-reveal-report: root.view.can-reveal-report; reveal-report => { root.reveal-report(); } enabled: root.view.can-add; hovered: root.drop-hovered;
         add-files => { root.choose-files(); } add-folder => { root.choose-folder(); }
     }
-    batch-pane := BatchPane { visible: root.view.state != BatchState.empty; words: root.words; view: root.view; rows: root.rows; detail: root.detail; hovered: root.drop-hovered;
+    batch-pane := BatchPane { visible: root.view.state != BatchState.empty && !root.modal-open; words: root.words; view: root.view; rows: root.rows; detail: root.detail; hovered: root.drop-hovered;
         add-files => { root.choose-files(); } add-folder => { root.choose-folder(); } reset => { root.start-over(); }
         start => { root.start-selection(); } stop => { root.stop(); } filter => { root.toggle-problems(); }
         select(key) => { root.select-email(key); } navigate(delta,edge) => { root.navigate-email(delta,edge); } clear-selected => { root.clear-selected(); }
@@ -87,7 +89,7 @@ export component MainWindow inherits Window {
     private property <bool> show-quit: root.view.quit;
     changed show-quit => { if root.show-quit { decision.show(); } else { decision.close(); } }
     decision := PopupWindow { x: max(0px,(root.width - self.width) / 2); y: Theme.quit-dialog-y; width: min(Theme.quit-dialog-width,root.width - Theme.space-6 * 2); height: content.preferred-height + (Theme.space-4 * 2); close-policy: no-auto-close;
-        Rectangle { background: Theme.raised; border-width: 1px; border-color: Theme.border; border-radius: Theme.radius-container;
+        Rectangle { background: Theme.raised; border-width: 1px; border-color: Theme.border; border-radius: Theme.radius-container; accessible-role: groupbox; accessible-label: root.words.quit-title;
             FocusScope { forward-focus: cancel;
                 init => { cancel.focus(); }
                 key-pressed(event) => { if event.text == Key.Escape { root.cancel-quit(); return accept; } return reject; }
@@ -102,7 +104,28 @@ export component MainWindow inherits Window {
                 }
             }
         }
+    }    if root.view.confirm-ingress && !root.view.quit: Rectangle {
+        x: max(0px,(root.width - self.width) / 2);
+        y: Theme.quit-dialog-y;
+        width: min(Theme.quit-dialog-width,root.width - Theme.space-6 * 2);
+        height: ingress-content.preferred-height;
+        background: Theme.raised; border-width: 1px; border-color: Theme.border; border-radius: Theme.radius-container;
+        accessible-role: groupbox; accessible-label: root.words.new-batch-title;
+        FocusScope { forward-focus: ingress-cancel;
+            init => { ingress-cancel.focus(); }
+            key-pressed(event) => { if event.text == Key.Escape { root.cancel-ingress(); return accept; } return reject; }
+            ingress-content := VerticalBox { padding: Theme.space-4; spacing: Theme.space-4;
+                Label { text: root.words.new-batch-title; font-size: Theme.title; font-weight: 700; }
+                Label { text: root.words.new-batch-body; wrap: word-wrap; }
+                HorizontalBox { padding: 0px; spacing: Theme.space-2; alignment: end;
+                    ingress-cancel := ActionButton { text: root.words.cancel; enabled: !root.view.export-running; clicked => { root.cancel-ingress(); } }
+                    ActionButton { text: root.words.save-report; enabled: root.view.can-export; clicked => { root.export-report(); } }
+                    ActionButton { text: root.words.start-new-batch; enabled: !root.view.export-running; clicked => { root.accept-ingress(); } }
+                }
+            }
+        }
     }
+
 }
 
 export { AboutWindow, LicenseWindow } from "about.slint";

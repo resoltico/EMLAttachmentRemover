@@ -62,6 +62,11 @@ fn related_root(
     }
     selected.ok_or_else(internal)
 }
+fn named_text(node: &crate::message::Node) -> bool {
+    !node.root
+        && node.filename.is_some()
+        && matches!(node.media.as_str(), "text/plain" | "text/html")
+}
 fn visit(
     message: &Message<'_>,
     id: usize,
@@ -72,11 +77,12 @@ fn visit(
     #[cfg(test)]
     crate::work_bounds::record(crate::work_bounds::Work::Node, 1, control)?;
     let node = &message.nodes[id];
-    if !node.root
-        && node
-            .disposition
-            .as_deref()
-            .is_some_and(|token| token != "inline")
+    if named_text(node)
+        || (!node.root
+            && node
+                .disposition
+                .as_deref()
+                .is_some_and(|token| token != "inline"))
     {
         plan.claims.push(Claim {
             id,
@@ -109,16 +115,18 @@ fn visit(
             let mut changed = false;
             for child in children {
                 let before = plan.edits.len();
-                let (child_keep, child_changed) =
-                    if selected.is_some_and(|selected| selected != child.id) {
-                        plan.claims.push(Claim {
-                            id: child.id,
-                            reason: RemovalReason::RelatedResource,
-                        });
-                        (false, true)
-                    } else {
-                        visit(message, child.id, plan, control)?
-                    };
+                let (child_keep, child_changed) = if selected
+                    .is_some_and(|selected| selected != child.id)
+                    && !named_text(&message.nodes[child.id])
+                {
+                    plan.claims.push(Claim {
+                        id: child.id,
+                        reason: RemovalReason::RelatedResource,
+                    });
+                    (false, true)
+                } else {
+                    visit(message, child.id, plan, control)?
+                };
                 if !child_keep {
                     plan.edits.truncate(before);
                     plan.edits.push(child.deletion.clone());

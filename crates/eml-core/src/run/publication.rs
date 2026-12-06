@@ -1,6 +1,66 @@
 //! Candidate publication, independent effects and final qualification.
 use super::*;
 
+pub(super) fn probe_destination(
+    directory: &BoundDirectory,
+    control: &RunControl,
+) -> Result<(), OperationFailure> {
+    use std::io::ErrorKind;
+    directory
+        .probe_publication(|| {
+            if control.is_stopped() {
+                Err(ErrorKind::Interrupted.into())
+            } else {
+                Ok(())
+            }
+        })
+        .map_err(|(error, cleanup)| {
+            let (code, phase) = match error.kind() {
+                ErrorKind::Unsupported | ErrorKind::CrossesDevices => {
+                    (ErrorCode::DestinationUnsupported, ErrorPhase::Admission)
+                }
+                ErrorKind::Interrupted if control.is_stopped() => {
+                    (ErrorCode::Interrupted, ErrorPhase::Admission)
+                }
+                ErrorKind::Other if !cleanup.succeeded() => {
+                    (ErrorCode::CleanupFailed, ErrorPhase::Cleanup)
+                }
+                _ => (ErrorCode::StageFailed, ErrorPhase::Stage),
+            };
+            OperationFailure::io(
+                code,
+                phase,
+                "Save folder failed its private publication probe",
+                error,
+            )
+            .with_cleanup(cleanup)
+        })
+}
+
+pub(super) fn probe_source_parent(
+    plan: &DestinationPlan<'_>,
+    index: usize,
+    context: &mut RunContext,
+    control: &RunControl,
+) -> Result<(), Box<ItemFailure<'static>>> {
+    let directory = plan.rebind_root(index, control).map_err(failure)?;
+    context
+        .publication_probes
+        .entry(directory.identity())
+        .or_insert_with(|| probe_destination(&directory, control))
+        .clone()
+        .map_err(|error| {
+            let receipt = error.cleanup().cloned();
+            let mut item = failure(error);
+            if let Some(receipt) = receipt
+                && let FailureEffect::NotPublished { cleanup, .. } = &mut item.effect
+            {
+                *cleanup = receipt;
+            }
+            item
+        })
+}
+
 pub(super) fn no_cleanup() -> CleanupReceipt {
     CleanupReceipt {
         state: CleanupState::NotNeeded,
@@ -254,6 +314,9 @@ pub(super) fn publish_item<'a>(
     let before_edge =
         check_publication_edge(plan, index, source, &binding, identity, context, control);
     if let Err(error) = before_edge {
+        if error.code() == ErrorCode::DestinationExists {
+            return reconcile_winner(plan, index, source, context, control, data, ready.cleanup());
+        }
         let namespace = binding.namespace();
         let cleanup =
             binding.cleanup_before_publication(ready.cleanup(), &mut context.pending_layout);
@@ -267,6 +330,17 @@ pub(super) fn publish_item<'a>(
         ));
     }
     let attempt = ready.publish(info.basename());
+    if attempt.state == crate::fs::PublicationState::NotPublished && attempt.is_name_collision() {
+        return reconcile_winner(
+            plan,
+            index,
+            source,
+            context,
+            control,
+            data,
+            attempt.candidate.cleanup(),
+        );
+    }
     let (mut evidence, candidate) = PublicationEvidence::from_attempt(attempt, &binding, info);
     evidence.observe_effect(source, &mut binding, context);
     // Keep the candidate alive through final identity observations. Stop cannot roll back the edge.
@@ -294,6 +368,65 @@ pub(super) fn publish_item<'a>(
     }
     evidence.record_cleanup(&cleanup);
     evidence.into_result(data, binding.namespace(), cleanup)
+}
+
+fn reconcile_winner<'a>(
+    plan: &DestinationPlan<'_>,
+    index: usize,
+    source: &'a PreparedSource,
+    context: &mut RunContext,
+    control: &RunControl,
+    data: MessageMetadata<'a>,
+    cleanup: CleanupReceipt,
+) -> ItemResult<'a> {
+    if !cleanup.succeeded() {
+        return ItemResult::Failed(new_copy_failure(
+            OperationFailure::new(
+                ErrorCode::CleanupFailed,
+                ErrorPhase::Cleanup,
+                "Staging cleanup failed after another run published",
+            ),
+            data,
+            None,
+            None,
+            NamespaceObservation::unattempted(),
+            cleanup,
+        ));
+    }
+    match inspect_existing(
+        plan,
+        index,
+        source,
+        &context.source_ids,
+        &context.output_candidates,
+        control,
+        data,
+    ) {
+        Ok(Inspection::Matching(matched)) => {
+            resynchronize_item(plan, index, source, *matched, context, control, data)
+        }
+        Ok(Inspection::Missing(_)) => ItemResult::Failed(new_copy_failure(
+            OperationFailure::new(
+                ErrorCode::AddressChanged,
+                ErrorPhase::Existing,
+                "Competing output disappeared before comparison",
+            ),
+            data,
+            None,
+            None,
+            NamespaceObservation::unattempted(),
+            cleanup,
+        )),
+        Err(mut item) => {
+            if let FailureEffect::NotPublished {
+                cleanup: receipt, ..
+            } = &mut item.effect
+            {
+                *receipt = cleanup;
+            }
+            ItemResult::Failed(item)
+        }
+    }
 }
 
 fn qualify_published_file(
@@ -398,19 +531,8 @@ fn prepare_candidate<'a>(
             ));
         }
     };
-    let info = plan.records()[index]
-        .destination()
-        .expect("known destination");
-    let before_stage = (|| {
-        checkpoint(control, ErrorPhase::Stage)?;
-        source_before_publication(source)?;
-        destination_still_absent(
-            &binding,
-            info,
-            &context.source_ids,
-            &context.output_candidates,
-        )
-    })();
+    let before_stage =
+        checkpoint(control, ErrorPhase::Stage).and_then(|()| source_before_publication(source));
     if let Err(error) = before_stage {
         let namespace = binding.namespace();
         let cleanup = binding.cleanup_before_publication(no_cleanup(), &mut context.pending_layout);
@@ -419,16 +541,18 @@ fn prepare_candidate<'a>(
         ));
     }
     let mut checkpoint_stopped = false;
-    let ready = match binding
-        .directory()
-        .stage_bytes(source.message().as_bytes(), || {
+    let ready = match binding.directory().stage_copy(
+        source.message().as_bytes(),
+        Some(source.bound_file()),
+        || {
             if control.is_stopped() {
                 checkpoint_stopped = true;
                 Err(std::io::Error::from(std::io::ErrorKind::Interrupted))
             } else {
                 Ok(())
             }
-        }) {
+        },
+    ) {
         Ok(value) => value,
         Err(error) => {
             let (error, sync, cleanup) = stage_failure(error, checkpoint_stopped);
@@ -667,6 +791,74 @@ mod tests {
     }
 
     #[test]
+    fn a_winner_planted_after_preflight_uses_the_existing_copy_comparison() {
+        for (identical, directory) in [(true, false), (false, false), (false, true)] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("source.eml");
+            let input = b"Subject: Test\r\n\r\nBody\r\n";
+            std::fs::write(&path, input).unwrap();
+            let request = RunRequest::from_absolute(
+                vec![path],
+                crate::OutputLocation::BesideSource,
+                RunMode::Create,
+            )
+            .unwrap();
+            let control = RunControl::default();
+            let plan = plan_destinations(
+                crate::collect_sources(&request, &control).unwrap(),
+                &control,
+            );
+            let mut context = RunContext::new(plan.sources());
+            let source = bind_source(&plan, 0, &control).unwrap();
+            let data = metadata(&source);
+            assert!(matches!(
+                inspect_existing(
+                    &plan,
+                    0,
+                    &source,
+                    &context.source_ids,
+                    &context.output_candidates,
+                    &control,
+                    data
+                ),
+                Ok(Inspection::Missing(_))
+            ));
+            let contents = if identical {
+                input.as_slice()
+            } else {
+                b"other"
+            };
+            let output = root.path().join("source.no-attachments.eml");
+            if directory {
+                std::fs::create_dir(&output).unwrap();
+            } else {
+                std::fs::write(&output, contents).unwrap();
+            }
+            let result = reconcile_winner(
+                &plan,
+                0,
+                &source,
+                &mut context,
+                &control,
+                data,
+                no_cleanup(),
+            );
+            if identical {
+                assert!(matches!(result, ItemResult::UpToDate(..)));
+            } else {
+                assert!(matches!(result, ItemResult::Failed(item)
+                    if item.error().code() == ErrorCode::DestinationExists
+                    && item.error().explanation().contains("An existing entry")));
+            }
+            if directory {
+                assert!(output.is_dir());
+            } else {
+                assert_eq!(std::fs::read(output).unwrap(), contents);
+            }
+        }
+    }
+
+    #[test]
     fn native_publication_observes_success_and_collision_without_losing_identity() {
         let root = tempfile::tempdir().unwrap();
         let source = root.path().join("source.eml");
@@ -678,7 +870,10 @@ mod tests {
         )
         .unwrap();
         let control = RunControl::default();
-        let plan = plan_destinations(collect_sources(&request, &control).unwrap(), &control);
+        let plan = plan_destinations(
+            crate::collect_sources(&request, &control).unwrap(),
+            &control,
+        );
         let frame = plan.read_parent(0, &control).unwrap();
         let binding = crate::binding::DestinationBinding::acquire(
             &plan,

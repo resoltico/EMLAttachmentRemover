@@ -9,11 +9,11 @@ use crate::{
     ExistingComparisonError, ExistingObservation, FailureEffect, InvalidRequest, ItemEvent,
     ItemFailure, ItemResult, MessageMetadata, NamespaceObservation, OperationFailure, PlanAction,
     PlannedCopy, PreparationError, PreparedSource, ReportPath, RunControl, RunMode, RunOutcome,
-    RunRequest, RunStart, SourceOrigin, SourcePreparationError, collect_sources, compare_existing,
+    RunRequest, RunStart, SourceOrigin, SourcePreparationError, compare_existing,
     destination::{source_identities, source_parent},
     plan_destinations, prepare_source,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Maximum removal entries fully admitted for reporting across one run.
 pub const MAX_REMOVAL_ENTRIES: usize = 20_000;
@@ -22,6 +22,7 @@ struct RunContext {
     output_candidates: HashSet<Identity>,
     pending_layout: crate::binding::PendingLayout,
     admitted_removals: usize,
+    publication_probes: HashMap<Identity, Result<(), OperationFailure>>,
 }
 impl RunContext {
     fn new(sources: &crate::CollectedSources<'_>) -> Self {
@@ -30,6 +31,7 @@ impl RunContext {
             output_candidates: HashSet::new(),
             pending_layout: crate::binding::PendingLayout::default(),
             admitted_removals: 0,
+            publication_probes: HashMap::new(),
         }
     }
 }
@@ -113,13 +115,17 @@ fn preparation_failure(error: SourcePreparationError) -> Box<ItemFailure<'static
             let PreparationError::Refused {
                 detail,
                 section,
+                forwarded,
                 kind,
             } = error
             else {
                 unreachable!()
             };
-            let mut item =
-                failure(OperationFailure::new(code, ErrorPhase::Prepare, detail).for_message(kind));
+            let mut item = failure(
+                OperationFailure::new(code, ErrorPhase::Prepare, detail)
+                    .for_message(kind)
+                    .in_forwarded_message(forwarded),
+            );
             item.section = section;
             return item;
         }
@@ -301,15 +307,28 @@ pub fn run(
     control: &RunControl,
     sink: &mut impl EventSink,
 ) -> Result<RunOutcome, InvalidRequest> {
-    run_inner(request, control, sink)
+    run_inner(request, control, sink, false)
+}
+
+/// Execute a read-only preview even when its configured save folder is missing.
+pub fn preview(
+    request: &RunRequest,
+    control: &RunControl,
+    sink: &mut impl EventSink,
+) -> Result<RunOutcome, InvalidRequest> {
+    if request.mode != RunMode::DryRun {
+        return Err(InvalidRequest::DryRunModeRequired);
+    }
+    run_inner(request, control, sink, true)
 }
 
 fn run_inner(
     request: &RunRequest,
     control: &RunControl,
     sink: &mut impl EventSink,
+    preview_missing_output: bool,
 ) -> Result<RunOutcome, InvalidRequest> {
-    let sources = collect_sources(request, control)?;
+    let sources = crate::collection::collect(request, control, preview_missing_output)?;
     let plan = plan_destinations(sources, control);
     let total = plan.sources().items().len();
     let mut outcome = RunOutcome {
@@ -334,7 +353,21 @@ fn run_inner(
             "Discovery found no work items",
         ));
     }
+    let probe_refusal = if request.mode == RunMode::Create
+        && outcome.run_error.is_none()
+        && !outcome.interrupted
+        && let Some(directory) = plan.sources().output.as_ref()
+    {
+        probe_destination(directory, control).err()
+    } else {
+        None
+    };
+    let output_refused = probe_refusal.is_some();
+    if let Some(refusal) = probe_refusal {
+        outcome.run_error = Some(refusal);
+    }
     if !emit_start(
+        plan.sources(),
         request.mode == RunMode::DryRun,
         plan.sources().output_failure.is_some(),
         &mut outcome,
@@ -368,7 +401,7 @@ fn run_inner(
             }
             continue;
         }
-        if plan.state() != DestinationPlanState::Complete {
+        if output_refused || plan.state() != DestinationPlanState::Complete {
             break;
         }
         if let Some(error) = plan.records()[index].failure() {
@@ -382,6 +415,24 @@ fn run_inner(
                 break;
             }
             continue;
+        }
+        if request.mode == RunMode::Create
+            && matches!(request.output, crate::OutputLocation::BesideSource)
+            && let Err(error) = probe_source_parent(&plan, index, &mut context, control)
+        {
+            if !emit_item(&plan, index, ItemResult::Failed(error), &mut outcome, sink) {
+                break;
+            }
+            continue;
+        }
+        if request.mode == RunMode::Create
+            && let Err(error) = sink.copying(index)
+        {
+            outcome.delivery_failure = Some(DeliveryFailure {
+                phase: DeliveryPhase::Item,
+                error: error.into(),
+            });
+            break;
         }
         let source = match bind_source(&plan, index, control) {
             Ok(source) => source,
@@ -410,6 +461,7 @@ use publication::*;
 mod tests;
 
 fn emit_start(
+    sources: &crate::CollectedSources<'_>,
     dry_run: bool,
     output_unavailable: bool,
     outcome: &mut RunOutcome,
@@ -417,6 +469,20 @@ fn emit_start(
     sink: &mut impl EventSink,
 ) -> bool {
     let start = RunStart {
+        known: sources
+            .items()
+            .iter()
+            .enumerate()
+            .map(|(index, source)| crate::KnownSource {
+                index,
+                native: source.native_path().to_owned(),
+                display: sources
+                    .display_path(index)
+                    .expect("known source")
+                    .into_owned(),
+            })
+            .collect(),
+        skipped: sources.skipped,
         dry_run,
         total: outcome.total,
         collection_complete: outcome.collection_complete,

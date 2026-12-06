@@ -44,6 +44,11 @@ impl RunControl {
 pub enum Refusal {
     /// Required MIME syntax or structure is ambiguous or damaged.
     Malformed,
+    /// A physical line in the header block is invalid.
+    HeaderSyntax {
+        /// One-based line number within the header block.
+        line: usize,
+    },
     /// The root did not establish email header syntax.
     NotEmail,
     /// A mailbox envelope contains several messages.
@@ -72,6 +77,8 @@ pub enum PreparationError {
         kind: Refusal,
         /// Source MIME section, absent for the outer root.
         section: Option<String>,
+        /// Section of the enclosing forwarded message, when present.
+        forwarded: Option<String>,
         /// Bounded authored explanation, never raw source header text.
         detail: &'static str,
     },
@@ -84,6 +91,7 @@ impl std::fmt::Display for PreparationError {
                 kind,
                 section,
                 detail,
+                ..
             } => write!(
                 f,
                 "{kind:?} at {}: {detail}",
@@ -97,6 +105,7 @@ pub(crate) fn error(kind: Refusal, detail: &'static str) -> PreparationError {
     PreparationError::Refused {
         kind,
         section: None,
+        forwarded: None,
         detail,
     }
 }
@@ -137,6 +146,53 @@ impl std::fmt::Display for RemovalReason {
         f.write_str(self.as_str())
     }
 }
+/// Decoded filename bytes. Undecodable bytes stay available for human display.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Filename {
+    bytes: Vec<u8>,
+    malformed: Vec<std::ops::Range<usize>>,
+}
+impl Filename {
+    /// Borrow the decoded UTF-8 and any undecodable bytes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Byte ranges rejected by a declared charset decoder.
+    pub fn malformed_ranges(&self) -> &[std::ops::Range<usize>] {
+        &self.malformed
+    }
+
+    /// The Unicode projection used by the protocol.
+    pub fn to_string_lossy(&self) -> std::borrow::Cow<'_, str> {
+        if self.malformed.is_empty() {
+            return String::from_utf8_lossy(&self.bytes);
+        }
+        let mut output = String::new();
+        let mut start = 0;
+        for range in &self.malformed {
+            output.push_str(&String::from_utf8_lossy(&self.bytes[start..range.start]));
+            output.push('�');
+            start = range.end;
+        }
+        output.push_str(&String::from_utf8_lossy(&self.bytes[start..]));
+        output.into()
+    }
+}
+impl From<&str> for Filename {
+    fn from(value: &str) -> Self {
+        value.as_bytes().to_vec().into()
+    }
+}
+impl From<Vec<u8>> for Filename {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            malformed: Vec::new(),
+        }
+    }
+}
+
 /// Bounded display metadata describing one source decision, not a destination path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemovedPart {
@@ -144,8 +200,8 @@ pub struct RemovedPart {
     pub section: String,
     /// Lowercase MIME media type.
     pub content_type: String,
-    /// Sanitized display name, never used for filesystem operations.
-    pub filename: Option<String>,
+    /// Decoded filename, never used for filesystem operations.
+    pub filename: Option<Filename>,
     /// Entity-content bytes, excluding multipart delimiter and framing.
     pub bytes: u64,
     /// Exactly one policy reason.

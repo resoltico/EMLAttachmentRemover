@@ -195,6 +195,8 @@ fn view(items: Vec<SettledItem>, kind: Kind) -> Rc<crate::DesktopController> {
     let total = items.len();
     let report = ReportHandle(Rc::new(RefCell::new(RunReport {
         start: Some(RunStart {
+            known: Default::default(),
+            skipped: Default::default(),
             run_error: None,
             output_unavailable: false,
             dry_run: kind == Kind::Check,
@@ -202,6 +204,7 @@ fn view(items: Vec<SettledItem>, kind: Kind) -> Rc<crate::DesktopController> {
             collection_complete: true,
         }),
         items,
+        copying: None,
         summary: None,
         settled: true,
     })));
@@ -295,7 +298,7 @@ fn every_core_outcome_and_error_label_reaches_the_view() {
             );
             assert!(c.clipboard_text().unwrap().contains(outcome.label()));
             if matches!(outcome, Outcome::NeedsChecking | Outcome::Unknown) {
-                assert_eq!(c.window().get_view().title, "Results need attention");
+                assert_eq!(c.window().get_view().title, "Finished");
             }
         }
     }
@@ -376,7 +379,7 @@ fn receipts_govern_reveal_and_cleanup_details_keep_native_facts() {
         .invoke_select_email(c.window().get_rows().row_data(0).unwrap().key);
     let text = c.clipboard_text().unwrap();
     assert!(text.contains("A temporary file was left behind. Its name is in the details."));
-    assert!(text.contains("Cleanup: Residual\nNative code: 13\nResidual resource: .emlattachmentremover-\\n\\u{202e}.tmp"));
+    assert!(text.contains("Cleanup: Residual\nNative code: 13\nResidual resource: .emlattachmentremover-<U+000A><U+202E>.tmp"));
     assert!(!c.window().get_detail().can_show_copy);
 }
 #[test]
@@ -386,7 +389,7 @@ fn core_consequences_are_shared_by_details_and_copy_details() {
     for (outcome, expected) in [
         (
             Outcome::NeedsChecking,
-            "The copy was written, but saving it to disk couldn't be confirmed. Check the copy before running again.",
+            "The copy was written, but saving it to disk couldn’t be confirmed. Check the copy before running again.",
         ),
         (
             Outcome::Unknown,
@@ -726,8 +729,15 @@ fn row_attachment_evidence_controls_chips_size_and_accessible_count() {
             true,
             "3 attachments",
         ),
-        (false, "—", "", "", true, "attachments unknown"),
-        (true, "report.pdf", "", "", false, "1 attachment"),
+        (
+            true,
+            "report.pdf",
+            "report.pdf",
+            "+1",
+            true,
+            "3 attachments",
+        ),
+        (true, "report.pdf", "", "", false, "attachments unknown"),
         (true, "report.pdf", "", "", false, "1 attachment"),
     ]
     .into_iter()
@@ -879,7 +889,7 @@ fn preview_headline_distinguishes_partial_known_count_from_no_observation() {
         (Some((2, false)), "2 emails"),
         (Some((2, true)), "2 emails"),
     ] {
-        let header = crate::wording::header(&runtime.batch, &totals, inventory, None, None, 0);
+        let header = crate::wording::header(&runtime.batch, &totals, inventory, None, 0, None, 0);
         assert_eq!(header.title, title, "{inventory:?}");
     }
 }

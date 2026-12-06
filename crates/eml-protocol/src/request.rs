@@ -119,12 +119,15 @@ pub fn decode_request(
     if bytes.len() > MAX_REQUEST_BYTES {
         return Err(RequestDecodeError::TooLarge);
     }
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
     let Object(document): Object<RequestDocument> =
-        serde_json::from_slice(bytes).map_err(|error| RequestDecodeError::InvalidDocument {
-            line: error.line(),
-            column: error.column(),
-            reason: document_reason(&error),
+        serde_path_to_error::deserialize(&mut deserializer).map_err(|error| {
+            let path = error.path().to_string();
+            invalid_document(error.into_inner(), &path)
         })?;
+    deserializer
+        .end()
+        .map_err(|error| invalid_document(error, ""))?;
     if document.protocol != u64::from(crate::PROTOCOL_VERSION) {
         return Err(RequestDecodeError::UnsupportedProtocol);
     }
@@ -154,7 +157,32 @@ pub fn decode_request(
     Ok(request)
 }
 
-fn document_reason(error: &serde_json::Error) -> eml_core::vocabulary::RequestDocumentReason {
+fn invalid_document(error: serde_json::Error, path: &str) -> RequestDecodeError {
+    RequestDecodeError::InvalidDocument {
+        line: error.line(),
+        column: error.column(),
+        reason: document_reason(&error, path),
+    }
+}
+
+fn schema_field(path: &str) -> Option<&'static str> {
+    let field = path.split(['.', '[']).rfind(|part| !part.is_empty())?;
+    [
+        "dry_run",
+        "protocol",
+        "paths",
+        "output_directory",
+        "base64",
+        "encoding",
+    ]
+    .into_iter()
+    .find(|declared| *declared == field)
+}
+
+fn document_reason(
+    error: &serde_json::Error,
+    path: &str,
+) -> eml_core::vocabulary::RequestDocumentReason {
     use eml_core::vocabulary::RequestDocumentReason as Reason;
     let text = error.to_string();
     let message = text
@@ -172,12 +200,21 @@ fn document_reason(error: &serde_json::Error) -> eml_core::vocabulary::RequestDo
     {
         return Reason::duplicate_field(field);
     }
+    if let Some(field) = message
+        .strip_prefix("missing field `")
+        .and_then(|name| name.strip_suffix('`'))
+        && let Some(field) = schema_field(field)
+    {
+        return Reason::MissingField(field);
+    }
     if message.starts_with("trailing characters") {
         return Reason::TrailingCharacters;
     }
     match error.classify() {
         serde_json::error::Category::Eof => Reason::EndOfDocument,
-        serde_json::error::Category::Data => Reason::Type,
+        serde_json::error::Category::Data => {
+            schema_field(path).map_or(Reason::Type, Reason::FieldType)
+        }
         _ => Reason::Syntax,
     }
 }

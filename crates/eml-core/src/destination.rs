@@ -6,7 +6,7 @@ use crate::{
     collection::{RootKind, path_total},
     copy_basename,
     request::{native_bytes, validate_native_path},
-    selection::{SelectionError, append},
+    selection::{SelectionError, WorkingContext, append},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -193,7 +193,7 @@ pub fn plan_destinations<'a>(
     control: &RunControl,
 ) -> DestinationPlan<'a> {
     sources.items.sort_by_cached_key(|item| {
-        crate::collection::native_order_key(item.native_path().as_os_str())
+        crate::collection::DiscoveryName::new(item.native_path().as_os_str())
     });
     let path_bytes = sources.source_path_bytes();
     let records = sources
@@ -226,7 +226,7 @@ pub fn plan_destinations<'a>(
         result.state = DestinationPlanState::CollectionBlocked;
         return result;
     }
-    let ids = source_identities(&result.sources);
+    let source_entries = SourceReservations::new(&result.sources);
     let mut reservations: HashMap<DestinationKey, Vec<usize>> = HashMap::new();
     let mut blocked: HashMap<Identity, Vec<usize>> = HashMap::new();
     for index in 0..result.records.len() {
@@ -245,7 +245,13 @@ pub fn plan_destinations<'a>(
         };
         match planned {
             Ok(planned) => {
-                if !result.admit_destination(index, planned, &ids, &mut reservations, control) {
+                if !result.admit_destination(
+                    index,
+                    planned,
+                    &source_entries,
+                    &mut reservations,
+                    control,
+                ) {
                     break;
                 }
             }
@@ -322,7 +328,7 @@ impl DestinationPlan<'_> {
         &mut self,
         index: usize,
         planned: (DestinationInfo, PathBuf, Option<OperationFailure>),
-        ids: &HashSet<Identity>,
+        source_entries: &SourceReservations,
         reservations: &mut HashMap<DestinationKey, Vec<usize>>,
         control: &RunControl,
     ) -> bool {
@@ -345,7 +351,10 @@ impl DestinationPlan<'_> {
             ));
             return false;
         };
-        if is_source_alias(&self.sources, &info, ids, control) {
+        if source_entries.aliases(
+            self.sources.context.as_ref().expect("collected context"),
+            &info,
+        ) {
             failure = Some(OperationFailure::new(
                 ErrorCode::SourceDestinationAlias,
                 ErrorPhase::Admission,
@@ -807,35 +816,50 @@ fn inspect_mirrored_route(
     }
     Ok((current, prefix, missing))
 }
-fn is_source_alias(
-    sources: &CollectedSources<'_>,
-    info: &DestinationInfo,
-    ids: &HashSet<Identity>,
-    control: &RunControl,
-) -> bool {
-    if matches!(info.observation, DestinationObservation::Present(value) if ids.contains(&value.identity))
-    {
-        return true;
+struct SourceReservations {
+    identities: HashSet<Identity>,
+    paths: HashMap<bool, HashSet<OsString>>,
+    parent_names: HashMap<Identity, HashSet<OsString>>,
+}
+impl SourceReservations {
+    fn new(sources: &CollectedSources<'_>) -> Self {
+        let context = sources.context.as_ref().expect("collected context");
+        let mut paths: HashMap<bool, HashSet<OsString>> = HashMap::new();
+        let mut parent_names: HashMap<Identity, HashSet<OsString>> = HashMap::new();
+        for item in sources.items() {
+            let path = item.native_path();
+            paths
+                .entry(path.is_absolute())
+                .or_default()
+                .insert(context.key(path).as_os_str().to_owned());
+            if let CollectedObservation::File { parent, .. } = item.observation()
+                && let Some(name) = path.file_name()
+            {
+                parent_names
+                    .entry(*parent)
+                    .or_default()
+                    .insert(name.to_owned());
+            }
+        }
+        Self {
+            identities: source_identities(sources),
+            paths,
+            parent_names,
+        }
     }
-    let context = sources.context.as_ref().expect("collected context");
-    for item in sources.items() {
-        if control.is_stopped() {
-            return false;
-        }
-        if item.native_path().is_absolute() == info.native.is_absolute()
-            && context.same_spelling(item.native_path(), &info.native)
-        {
-            return true;
-        }
-        if info.all_parents_observed()
-            && let CollectedObservation::File { parent, .. } = item.observation()
-            && Some(*parent) == info.closest_parent()
-            && item.native_path().file_name() == Some(info.basename())
-        {
-            return true;
-        }
+
+    fn aliases(&self, context: &WorkingContext, info: &DestinationInfo) -> bool {
+        matches!(info.observation, DestinationObservation::Present(value) if self.identities.contains(&value.identity))
+            || self
+                .paths
+                .get(&info.native.is_absolute())
+                .is_some_and(|paths| paths.contains(context.key(&info.native).as_os_str()))
+            || (info.all_parents_observed()
+                && info
+                    .closest_parent()
+                    .and_then(|parent| self.parent_names.get(&parent))
+                    .is_some_and(|names| names.contains(info.basename())))
     }
-    false
 }
 
 pub(super) fn source_identities(sources: &CollectedSources<'_>) -> HashSet<Identity> {
@@ -926,7 +950,7 @@ impl DestinationPlan<'_> {
                 .context
                 .as_ref()
                 .expect("complete context")
-                .destination_directory(root)
+                .directory(root)
                 .map_err(destination_binding_failure)?,
         };
         if directory.identity() != expected_root {
@@ -1058,7 +1082,7 @@ mod execution_tests {
         .unwrap();
         let control = RunControl::default();
         let plan = plan_destinations(
-            crate::collect_sources(&request, &control).unwrap(),
+            crate::collection::collect(&request, &control, true).unwrap(),
             &control,
         );
         assert_eq!(
@@ -1100,7 +1124,7 @@ mod execution_tests {
             )
             .unwrap();
             let plan = plan_destinations(
-                crate::collect_sources(&request, &control).unwrap(),
+                crate::collection::collect(&request, &control, true).unwrap(),
                 &control,
             );
             let info = plan.records()[0].destination().unwrap();
@@ -1156,7 +1180,7 @@ mod execution_tests {
         assert_eq!(
             failure.error.explanation(),
             format!(
-                "The save folder {} changed while it was being checked. Choose it again and retry.",
+                "The save folder {} changed while it was being checked. Try again.",
                 crate::display::DisplayPath::new(base.requested_path())
             )
         );

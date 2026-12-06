@@ -533,15 +533,15 @@ fn encoded_word(tail: &[u8]) -> Option<(usize, String)> {
         _ => return None,
     };
     let charset = encoding_rs::Encoding::for_label(&tail[2..charset_end])?;
-    let (text, _, errors) = charset.decode(&bytes);
+    let (text, errors) = charset.decode_without_bom_handling(&bytes);
     if errors {
         None
     } else {
         Some((end + 2, text.into_owned()))
     }
 }
-fn decode_words(mut remaining: &[u8]) -> String {
-    let mut output = String::new();
+fn decode_words(mut remaining: &[u8]) -> Vec<u8> {
+    let mut output = Vec::new();
     let mut previous_word = false;
     while let Some((_, tail)) = remaining.split_first() {
         if previous_word {
@@ -553,56 +553,82 @@ fn decode_words(mut remaining: &[u8]) -> String {
             if whitespace > 0
                 && let Some((length, text)) = encoded_word(after_space)
             {
-                output.push_str(&text);
+                output.extend_from_slice(text.as_bytes());
                 remaining = &after_space[length..];
                 continue;
             }
         }
         if let Some((length, text)) = encoded_word(remaining) {
-            output.push_str(&text);
+            output.extend_from_slice(text.as_bytes());
             remaining = &remaining[length..];
             previous_word = true;
         } else {
             let next = memchr::memchr(b'=', tail).map_or(&[][..], |index| &tail[index..]);
-            output.push_str(&String::from_utf8_lossy(
-                &remaining[..remaining.len() - next.len()],
-            ));
+            output.extend_from_slice(&remaining[..remaining.len() - next.len()]);
             remaining = next;
             previous_word = false;
         }
     }
     output
 }
+fn decode_filename(bytes: &[u8], encoding: &'static encoding_rs::Encoding) -> crate::Filename {
+    use encoding_rs::DecoderResult;
+    let mut decoder = encoding.new_decoder_without_bom_handling();
+    let mut decoded = String::new();
+    let mut filename = crate::Filename::from(Vec::new());
+    let mut offset = 0;
+    loop {
+        decoded.reserve(
+            decoder
+                .max_utf8_buffer_length_without_replacement(bytes.len() - offset)
+                .expect("bounded MIME parameter"),
+        );
+        let (result, read) =
+            decoder.decode_to_string_without_replacement(&bytes[offset..], &mut decoded, true);
+        offset += read;
+        match result {
+            DecoderResult::InputEmpty => break,
+            DecoderResult::OutputFull => continue,
+            DecoderResult::Malformed(length, after) => {
+                filename.bytes.extend(decode_words(decoded.as_bytes()));
+                decoded.clear();
+                let end = offset - usize::from(after);
+                let start = filename.bytes.len();
+                filename
+                    .bytes
+                    .extend_from_slice(&bytes[end - usize::from(length)..end]);
+                filename.malformed.push(start..filename.bytes.len());
+            }
+        }
+    }
+    filename.bytes.extend(decode_words(decoded.as_bytes()));
+    filename
+}
+
 pub(crate) fn display_name(
     disposition: Option<&Structured>,
     content_type: &Structured,
-) -> Result<Option<String>, PreparationError> {
+) -> Result<Option<crate::Filename>, PreparationError> {
     let selected = if let Some(cd) = disposition {
         parameter_value(&cd.parameters, b"filename", false)?
     } else {
         None
     };
     let selected = match selected {
-        Some(value) => Some(value),
-        None => parameter_value(&content_type.parameters, b"name", false)?,
+        Some(value) if !value.bytes.is_empty() => Some(value),
+        _ => parameter_value(&content_type.parameters, b"name", false)?,
     };
     let Some(DecodedParameter { bytes, charset }) = selected else {
         return Ok(None);
     };
-    let bytes = if let Some(encoding) = charset
+    let filename = match charset
         .as_deref()
         .and_then(encoding_rs::Encoding::for_label)
     {
-        encoding.decode(&bytes).0.into_owned().into_bytes()
-    } else {
-        bytes
+        Some(encoding) => decode_filename(&bytes, encoding),
+        None => decode_words(&bytes).into(),
     };
-    let text: String = decode_words(&bytes)
-        .chars()
-        .filter(|c| !matches!(*c as u32, 0..=31 | 127..=159))
-        .take(255)
-        .collect();
-    Ok((!text.is_empty()).then_some(text))
+    Ok((!filename.as_bytes().is_empty()).then_some(filename))
 }
 
 #[test]

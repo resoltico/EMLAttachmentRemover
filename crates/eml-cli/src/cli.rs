@@ -4,7 +4,6 @@ use clap::{
     Parser, ValueEnum,
     error::{ContextKind, ContextValue, ErrorKind},
 };
-use eml_core::display::DisplayText;
 use eml_core::vocabulary::{self, InterfaceIo};
 use eml_core::{InvalidRequest, OutputLocation, RunControl, RunMode, RunRequest, RunResult};
 use eml_protocol::{JsonSink, MAX_REQUEST_BYTES, decode_request};
@@ -39,8 +38,8 @@ struct Arguments {
     #[arg(long,value_name="FILE|-",conflicts_with_all=["paths","output_directory","dry_run"])]
     request: Option<OsString>,
     /// EML files or folders to process. Use '--' before filenames starting with '-'.
-    #[arg(value_name = "PATH", required_unless_present = "request")]
-    paths: Vec<PathBuf>,
+    #[arg(value_name = "PATH", value_parser = clap::builder::OsStringValueParser::new())]
+    paths: Vec<OsString>,
 }
 #[derive(Debug)]
 enum InputError {
@@ -117,18 +116,7 @@ fn request_bytes(location: OsString, control: &RunControl) -> Result<Vec<u8>, In
     }
 }
 fn terminal(writer: &mut impl Write, text: &str) -> io::Result<()> {
-    for line in text.split_inclusive('\n') {
-        let newline = line.ends_with('\n');
-        let value = if newline {
-            &line[..line.len() - 1]
-        } else {
-            line
-        };
-        write!(writer, "{}", DisplayText::new(value))?;
-        if newline {
-            writer.write_all(b"\n")?;
-        }
-    }
+    writer.write_all(text.as_bytes())?;
     writer.flush()
 }
 fn diagnostic(text: &str, code: u8, control: &RunControl) -> u8 {
@@ -159,7 +147,9 @@ fn argument_error_text(mut error: clap::Error) -> String {
     let contexts: Vec<_> = error
         .context()
         .filter_map(|(kind, value)| {
-            if kind == ContextKind::Usage {
+            if kind == ContextKind::Usage
+                || (kind == ContextKind::InvalidArg && error.kind() == ErrorKind::InvalidValue)
+            {
                 return None;
             }
             let escape = |text: &str| eml_core::display::DisplayText::new(text).to_string();
@@ -294,7 +284,7 @@ pub(super) fn entry() -> u8 {
         }
     } else {
         RunRequest {
-            paths: arguments.paths,
+            paths: arguments.paths.into_iter().map(PathBuf::from).collect(),
             working_directory: working,
             output: arguments
                 .output_directory
@@ -317,14 +307,13 @@ pub(super) fn entry() -> u8 {
     };
     match result {
         Ok(outcome) => {
-            if matches!(arguments.format, Format::Human)
-                && let Some(error) = outcome.run_error()
-            {
-                let code = status(outcome.result());
-                diagnostic(&error.explanation(), code, &control)
-            } else {
-                status(outcome.result())
+            if outcome.delivery_failure().is_some() {
+                let total = outcome.total();
+                let done = total.saturating_sub(outcome.counts().not_processed());
+                let message = vocabulary::delivery_stopped(done, total);
+                let _ = writeln!(io::stderr().lock(), "{message}");
             }
+            status(outcome.result())
         }
         Err(error) => invalid_request(error, &control),
     }
@@ -348,8 +337,18 @@ mod tests {
             Arguments::try_parse_from(["tool", "--request", "-", "--format", "json"]).unwrap();
         assert!(matches!(args.format, Format::Json));
         assert_eq!(args.request, Some("-".into()));
-        assert!(Arguments::try_parse_from(["tool"]).is_err());
-        assert!(Arguments::try_parse_from(["tool", "--dry-run"]).is_err());
+        assert!(
+            Arguments::try_parse_from(["tool"])
+                .unwrap()
+                .paths
+                .is_empty()
+        );
+        assert!(
+            Arguments::try_parse_from(["tool", "--dry-run"])
+                .unwrap()
+                .paths
+                .is_empty()
+        );
         #[cfg(unix)]
         let native = {
             use std::os::unix::ffi::OsStringExt;
@@ -420,7 +419,7 @@ mod tests {
             ContextValue::Strings(vec!["first\nsecond".into()]),
         );
         let rendered = argument_error_text(error);
-        assert!(rendered.contains("first\\nsecond"), "{rendered:?}");
+        assert!(rendered.contains("first<U+000A>second"), "{rendered:?}");
         assert!(!rendered.contains("first\nsecond"));
     }
     #[test]

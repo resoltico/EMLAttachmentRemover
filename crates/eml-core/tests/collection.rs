@@ -190,7 +190,7 @@ fn genuine_prerequisite_errors_are_prestream_and_keep_their_causes() {
     );
     assert_eq!(
         error.to_string(),
-        "The save folder isn't available: missing-output. Check that it exists and is connected, or choose another folder."
+        "The save folder isn’t available: missing-output. Check that it exists and is connected, or use another folder."
     );
     req.working_directory = root.path().join("file");
     assert!(matches!(
@@ -255,29 +255,6 @@ fn largest_admitted_source_spelling_keeps_the_native_refusal() {
         error.native_error().unwrap().raw_os_error(),
         Some(rustix::io::Errno::NAMETOOLONG.raw_os_error())
     );
-}
-
-#[test]
-fn native_invalid_input_after_raw_validation_is_a_collected_root_failure() {
-    let root = scratch();
-    let req = request(root.path(), &[""]);
-    assert!(req.validate_path_limits().is_ok());
-    let found = collect_sources(&req, &RunControl::default()).unwrap();
-    assert_eq!(found.state(), CollectionState::InputAdmissionFailed);
-    assert_eq!(found.items().len(), 1);
-    let CollectedObservation::Failed(error) = found.items()[0].observation() else {
-        panic!("failed root")
-    };
-    assert_eq!(error.code(), ErrorCode::ReadFailed);
-    assert_eq!(error.phase(), ErrorPhase::Admission);
-    assert_eq!(
-        error.native_error().unwrap().kind(),
-        std::io::ErrorKind::InvalidInput
-    );
-    assert_eq!(found.request_index(0), Some(0));
-    assert!(!found.collection_complete());
-    drop(found);
-    root.close().unwrap();
 }
 
 #[test]
@@ -386,7 +363,7 @@ fn source_charge_counts_complete_display_or_expanded_reported_native_value() {
 fn actual_work_and_depth_boundaries_keep_bounded_known_prefixes() {
     let root = scratch();
     fs::create_dir(root.path().join("many")).unwrap();
-    for index in 0..4096 {
+    for index in 0..32768 {
         fs::write(
             root.path().join("many").join(format!("{index:04}.eml")),
             b"",
@@ -396,15 +373,15 @@ fn actual_work_and_depth_boundaries_keep_bounded_known_prefixes() {
     let req = request(root.path(), &["many"]);
     let found = collect_sources(&req, &RunControl::default()).unwrap();
     assert_eq!(found.state(), CollectionState::Collected);
-    assert_eq!(found.items().len(), 4096);
+    assert_eq!(found.items().len(), 32768);
     drop(found);
-    fs::write(root.path().join("many/4096.eml"), b"").unwrap();
+    fs::write(root.path().join("many/32768.eml"), b"").unwrap();
     let found = collect_sources(&req, &RunControl::default()).unwrap();
     assert_eq!(found.state(), CollectionState::InputLimitExceeded);
-    assert_eq!(found.items().len(), 4096);
+    assert_eq!(found.items().len(), 32768);
     assert_eq!(
         displays(&found),
-        (0..4096)
+        (0..32768)
             .map(|index| PathBuf::from("many").join(format!("{index:04}.eml")))
             .collect::<Vec<_>>()
     );

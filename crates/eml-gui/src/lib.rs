@@ -48,7 +48,12 @@ struct Active {
     stop_at: Option<u64>,
     estimate: state::ProgressEstimate,
 }
+struct SavedReport {
+    path: PathBuf,
+    generation: u64,
+}
 struct ExportJob {
+    generation: u64,
     path: PathBuf,
     task: JoinHandle<io::Result<()>>,
 }
@@ -87,6 +92,7 @@ impl Runtime {
 #[derive(Clone)]
 pub struct ReportExport {
     epoch: u64,
+    generation: u64,
     jsonl: Arc<[u8]>,
     token: Rc<()>,
 }
@@ -114,9 +120,10 @@ pub struct DesktopController {
     rows: RefCell<Vec<present::Row>>,
     model: Rc<VecModel<EmailRow>>,
     pending_save: RefCell<Option<ReportExport>>,
+    pending_ingress: RefCell<Option<Vec<PathBuf>>>,
     drops: RefCell<ingress::DropBatch>,
     notice: RefCell<Option<(Notice, u64)>>,
-    saved_report: RefCell<Option<PathBuf>>,
+    saved_report: RefCell<Option<SavedReport>>,
     open_jobs: RefCell<Vec<OpenJob>>,
     open_feedback_generation: Cell<u64>,
     panel_epoch: Cell<u64>,
@@ -183,6 +190,7 @@ impl DesktopController {
             }),
             rows: RefCell::default(),
             pending_save: RefCell::default(),
+            pending_ingress: RefCell::default(),
             drops: RefCell::default(),
             notice: RefCell::default(),
             saved_report: RefCell::default(),
@@ -537,9 +545,42 @@ impl DesktopController {
     }
     /// Native document events share the drop and panel admission rules.
     pub fn open_documents(&self, paths: Vec<PathBuf>) {
-        if let Err(error) = self.stage(paths) {
+        if let Err(error) = self.admit_ingress(paths) {
             self.message(&wording::request_error(&error));
         }
+    }
+    fn admit_ingress(&self, paths: Vec<PathBuf>) -> Result<(), RequestPathError> {
+        if self.pending_ingress.borrow().is_some() {
+            return Ok(());
+        }
+        let settled = matches!(
+            self.runtime.borrow().batch.state(),
+            State::Done | State::Stopped
+        );
+        if settled && self.inputs_enabled() && !paths.is_empty() && self.has_unsaved_report() {
+            RunRequest::from_absolute(
+                paths.clone(),
+                OutputLocation::BesideSource,
+                eml_core::RunMode::DryRun,
+            )?;
+            *self.pending_ingress.borrow_mut() = Some(paths);
+            self.refresh();
+            return Ok(());
+        }
+        self.stage(paths)
+    }
+    fn accept_ingress(&self) {
+        let paths = self.pending_ingress.borrow_mut().take();
+        if let Some(paths) = paths
+            && let Err(error) = self.stage(paths)
+        {
+            self.message(&wording::request_error(&error));
+            self.refresh();
+        }
+    }
+    fn cancel_ingress(&self) {
+        self.pending_ingress.borrow_mut().take();
+        self.refresh();
     }
     /// Native drop hover shares admission with all other sources.
     pub fn hover_drop(&self, hovered: bool) {
@@ -557,7 +598,7 @@ impl DesktopController {
                 if let Some(c) = weak.upgrade() {
                     let paths = c.drops.borrow_mut().commit();
                     if let Some(paths) = paths
-                        && let Err(e) = c.stage(paths)
+                        && let Err(e) = c.admit_ingress(paths)
                     {
                         c.message(&wording::request_error(&e));
                     }

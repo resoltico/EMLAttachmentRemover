@@ -75,7 +75,13 @@ fn threaded_core_retains_native_facts_and_independent_receipt_navigation() {
         .unwrap();
         let source = capture.items.iter().find(|i| i.source == paths[0]).unwrap();
         assert_eq!(source.source, paths[0]);
-        assert_eq!(source.removed[0].filename.as_deref(), Some("report.pdf"));
+        assert_eq!(
+            source.removed[0]
+                .filename
+                .as_ref()
+                .map(|name| name.as_bytes()),
+            Some(b"report.pdf".as_slice())
+        );
         assert_eq!(source.copy_size_reduction(), Some(515));
         assert!(source.facts.content_changed);
         let plain = capture.items.iter().find(|i| i.source == paths[1]).unwrap();
@@ -130,6 +136,8 @@ fn threaded_core_retains_native_facts_and_independent_receipt_navigation() {
 #[test]
 fn incomplete_counts_and_invalid_admission_keep_typed_causes() {
     let start = RunStart {
+        known: Default::default(),
+        skipped: Default::default(),
         run_error: None,
         output_unavailable: false,
         total: 3,
@@ -140,6 +148,7 @@ fn incomplete_counts_and_invalid_admission_keep_typed_causes() {
     assert_eq!(start.unreported_item_count(1, None, true), Some(2));
     assert_eq!(start.unreported_item_count(4, None, true), None);
     let e = eml_core::InvalidRequest::OutputDirectory {
+        link: false,
         path: std::path::PathBuf::from("/save"),
         error: io::Error::from_raw_os_error(13),
     }
@@ -162,6 +171,7 @@ fn create_scope_counts_unsettled_items_and_excludes_established_failures() {
     ];
     assert_eq!(vocabulary::create_scope(3, outcomes, None), Some(2));
     let unavailable = eml_core::InvalidRequest::OutputDirectory {
+        link: false,
         path: std::path::PathBuf::from("/unavailable"),
         error: io::ErrorKind::NotFound.into(),
     }
@@ -198,6 +208,8 @@ fn pending_copy_preview_blocks_on_a_real_empty_run_even_with_output_available() 
 fn copy_offer_uses_observed_preview_and_save_folder_facts() {
     use eml_core::{CopyAvailability as Availability, CopyPreview, RunStart};
     let start = RunStart {
+        known: Default::default(),
+        skipped: Default::default(),
         run_error: None,
         output_unavailable: false,
         dry_run: true,
@@ -225,6 +237,8 @@ fn copy_offer_uses_observed_preview_and_save_folder_facts() {
         Availability::Available
     );
     let unavailable = RunStart {
+        known: Default::default(),
+        skipped: Default::default(),
         output_unavailable: true,
         ..start.clone()
     };

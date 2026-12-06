@@ -1,0 +1,11 @@
+Content-Type: multipart/alternative; boundary=B
+
+--B
+
+body
+--B
+Content-Type: text/html
+Content-Disposition: inline; filename="alternate.html"
+
+<p>other</p>
+--B--

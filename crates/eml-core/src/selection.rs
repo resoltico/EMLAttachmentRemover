@@ -92,20 +92,13 @@ impl WorkingContext {
             Ok(BoundDirectory::open(&self.paths.resolve(expression)?)?)
         }
     }
-    pub(super) fn destination_directory(
+    pub(super) fn observe_unfollowed(
         &self,
         expression: &Path,
-    ) -> Result<BoundDirectory, SelectionError> {
-        #[cfg(unix)]
-        {
-            Ok(self.cwd.open_destination(expression)?)
-        }
-        #[cfg(windows)]
-        {
-            Ok(self
-                .cwd
-                .open_destination(&self.paths.resolve(expression)?)?)
-        }
+    ) -> Result<EntryObservation, SelectionError> {
+        let operand = self.operand(expression, Path::new(""))?;
+        let normalized: PathBuf = operand.components().collect();
+        Ok(self.cwd.observe_entry(&normalized)?)
     }
     pub(super) fn parent_identity(
         &self,

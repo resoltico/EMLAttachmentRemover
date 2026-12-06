@@ -115,7 +115,7 @@ error_codes! {
     DestinationCollision => "DESTINATION_COLLISION", [Admission, Existing, Publish], "Distinct inputs contend for one output.";
     DestinationExists => "DESTINATION_EXISTS", [Admission, Existing, Publish], "An existing entry cannot qualify as the requested copy.";
     SourceDestinationAlias => "SOURCE_DESTINATION_ALIAS", [Admission, Existing, Publish], "An output aliases a collected source.";
-    DestinationUnsupported => "DESTINATION_UNSUPPORTED", [Stage, Publish], "The required destination primitive is unsupported.";
+    DestinationUnsupported => "DESTINATION_UNSUPPORTED", [Admission, Stage, Publish], "The required destination primitive is unsupported.";
     BindFailed => "BIND_FAILED", [Admission, Read, Stage, Address], "A required native object or address binding failed.";
     StageFailed => "STAGE_FAILED", [Stage], "Owned private candidate resources could not be established.";
     WriteFailed => "WRITE_FAILED", [Write, Publish], "Candidate storage or publication failed.";
@@ -125,7 +125,7 @@ error_codes! {
     AddressUnverified => "ADDRESS_UNVERIFIED", [Address], "The requested address could not be qualified.";
     CleanupFailed => "CLEANUP_FAILED", [Cleanup], "Owned resource cleanup did not complete.";
     ExistingSyncFailed => "EXISTING_SYNC_FAILED", [Existing], "Existing-copy resynchronization failed.";
-    Interrupted => "INTERRUPTED", [Read, Prepare, Existing, Stage, Write, Sync, Address, Publish], "A started item stopped before its atomic publication edge.";
+    Interrupted => "INTERRUPTED", [Admission, Read, Prepare, Existing, Stage, Write, Sync, Address, Publish], "A started item stopped before its atomic publication edge.";
     OutputFailed => "OUTPUT_FAILED", [Delivery], "Frontend delivery failed and further work must stop.";
 }
 impl std::fmt::Display for ErrorCode {
@@ -141,7 +141,9 @@ impl ErrorCode {
         match error {
             PreparationError::Interrupted => Self::Interrupted,
             PreparationError::Refused { kind, .. } => match kind {
-                Refusal::Malformed | Refusal::NotEmail => Self::Malformed,
+                Refusal::Malformed | Refusal::HeaderSyntax { .. } | Refusal::NotEmail => {
+                    Self::Malformed
+                }
                 Refusal::MailboxFile => Self::MailboxFile,
                 Refusal::MessageTooLarge => Self::LimitExceeded,
                 Refusal::LimitExceeded => Self::LimitExceeded,

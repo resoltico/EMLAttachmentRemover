@@ -84,6 +84,9 @@ impl PreparedSource {
     pub(super) fn identity(&self) -> crate::fs::Identity {
         self.source.initial_signature().identity
     }
+    pub(super) fn bound_file(&self) -> &BoundFile {
+        &self.source
+    }
     /// Immutable output bytes and metadata from the existing pure preparer.
     pub fn message(&self) -> &PreparedMessage {
         &self.message

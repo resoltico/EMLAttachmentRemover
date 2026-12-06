@@ -64,6 +64,7 @@ fn preparation_classification_is_exhaustive_and_preserves_domain_diagnostics() {
             kind,
             section: Some("2.1".into()),
             detail: "Independent source refusal",
+            forwarded: Some("2".into()),
         };
         let before = error.clone();
         assert_eq!(ErrorCode::from_preparation(&error), expected);
@@ -82,14 +83,13 @@ fn source_publish_and_interruption_phase_boundaries_are_distinct() {
     assert!(!ErrorCode::ReadFailed.allows_phase(ErrorPhase::Publish));
     assert!(!ErrorCode::SourceNotRegular.allows_phase(ErrorPhase::Publish));
     for phase in [
-        ErrorPhase::Admission,
         ErrorPhase::Collection,
         ErrorPhase::Cleanup,
         ErrorPhase::Delivery,
     ] {
         assert!(!ErrorCode::Interrupted.allows_phase(phase));
     }
-    assert_eq!(ErrorCode::Interrupted.allowed_phases().len(), 8);
+    assert_eq!(ErrorCode::Interrupted.allowed_phases().len(), 9);
     assert!(ErrorCode::Interrupted.allows_phase(ErrorPhase::Publish));
     assert!(!ErrorCode::OutputFailed.allows_phase(ErrorPhase::Prepare));
     assert!(ErrorCode::OutputFailed.allows_phase(ErrorPhase::Delivery));
@@ -105,7 +105,7 @@ fn wire_names_are_unique_exact_and_do_not_invent_unknown_codes() {
     assert!(
         eml_core::vocabulary::Outcome::Failed(ErrorCode::Malformed)
             .explanation()
-            .contains("export")
+            .contains("MIME")
     );
 }
 

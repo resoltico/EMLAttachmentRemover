@@ -2,6 +2,9 @@
 use super::*;
 impl DesktopController {
     pub(super) fn locked(&self) -> bool {
+        self.quit_pending() || self.pending_ingress.borrow().is_some()
+    }
+    pub(super) fn quit_pending(&self) -> bool {
         let r = self.runtime.borrow();
         r.quit || r.quitting
     }
@@ -65,10 +68,10 @@ impl DesktopController {
     }
     /// Only settled streams can be captured, with one pending save lifetime.
     pub fn can_save_report(&self) -> bool {
-        !self.locked()
+        !self.quit_pending()
             && self.pending_save.borrow().is_none()
             && self.runtime.borrow().export.is_none()
-            && self.settled_bytes().is_some()
+            && self.settled_report().is_some()
     }
 }
 

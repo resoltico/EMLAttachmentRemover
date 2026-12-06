@@ -42,6 +42,10 @@ export component BatchPane inherits Rectangle {
             emails.ensure-row-visible(root.selected-index, ScrollBehavior.instant);
         }
     }
+    private property <bool> filtered: root.view.filtered;
+    changed filtered => {
+        if root.selected-index < 0 { emails.content-y = 0px; } else { root.reveal-selected(); }
+    }
     changed selected-index => { root.reveal-selected(); }
     private property <length> list-height: emails.visible-height;
     changed list-height => { root.reveal-selected(); }
@@ -58,7 +62,7 @@ export component BatchPane inherits Rectangle {
                 }
                 HorizontalBox { height: Theme.control-height; padding: 0px; spacing: Theme.space-2;
                     Label { text: root.view.summary; color: Theme.muted; overflow: elide; horizontal-stretch: 1; }
-                    if root.view.problems != "": Chip { text: root.view.filtered ? root.words.showing-problems : root.view.problems; selected: root.view.filtered; clicked => { root.filter(); } }
+                    if root.view.problems != "": Chip { text: root.view.problems; selected: root.view.filtered; clicked => { root.filter(); } }
                 }
                 if root.view.banner != "" && root.view.banner != root.view.footer-notice: Label { text: "⚠ " + root.view.banner; color: Theme.warn; wrap: word-wrap; }
                 if root.diagnostics != "": TextButton { text: root.show-diagnostics ? root.words.hide-details : root.words.details; expandable: true; expanded: root.show-diagnostics; clicked => { root.show-diagnostics = !root.show-diagnostics; } }
@@ -98,7 +102,7 @@ export component BatchPane inherits Rectangle {
                     height: root.row-height; background: row.selected ? Theme.accent-soft : Theme.surface;
                     border-radius: Theme.radius-control;
                     if index < root.rows.length - 1: Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.border; opacity: 0.4; }
-                    accessible-role: list-item; accessible-label: row.name + ", " + row.status;
+                    accessible-role: list-item; accessible-label: row.accessible-label;
                     accessible-description: row.description;
                     accessible-item-selectable: true; accessible-item-selected: row.selected;
                     accessible-action-default => { list-focus.focus(); root.select(row.key); }

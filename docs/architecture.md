@@ -60,11 +60,13 @@ canonical-spelling proofs on macOS and Windows can coalesce leaf aliases.
 Explicit files take precedence; the deepest selected root owns a walked file.
 The reported total stays paired with collection completeness; incomplete checking
 does not by itself establish a read failure or an empty selection.
-Selected directory aliases can be followed; links encountered during a walk are
-excluded. Destination links and reparse edges are refused.
+Explicitly selected source and output directories can resolve their own final
+links. Links encountered during a walk or below an output root are refused or
+skipped under the applicable discovery or destination rule. Discovery orders
+native names numerically and records skipped counts by reason.
 
 A request admits 4,096 input paths and 4 MiB of native input path bytes. Collection
-bounds work at 4,096 files/failures, 100,000 visited entries, 64 directory levels
+bounds work at 32,768 files/failures, 100,000 visited entries, 64 directory levels
 and 8 MiB of charged reported paths. A source is bounded by 256 MiB. MIME limits
 also bound entity count, nesting, headers, parameters and metadata; see
 [the source constants](../crates/eml-message/src/lib.rs) and [MIME policy](mime.md).
@@ -247,14 +249,18 @@ wording. There is no stderr capture or subprocess protocol reducer in the GUI.
 Mailbox admission and multipart preamble/epilogue framing belong to
 [the MIME policy](mime.md#mailbox-and-multipart-framing).
 
-Read-only runs may collect and prepare sources while the save folder is
-unavailable. Core reports that fact before item observations and on settlement.
+The app’s read-only preview can prepare sources when its configured save folder
+is missing. Core reports that fact before item observations and on settlement.
+The CLI requires a bindable output in both modes. The app also refuses an
+existing but unbindable output before item observations.
 Destination paths are spelling-only predictions with an assumed 255-unit name
 limit, no root witness and no write capability. They still pass the same path
 budget and lexical collision checks. Create always binds the real output folder
 and refuses an unavailable one before processing or writing. Reconnecting a
 folder requires a fresh check; choosing it again or choosing Next to originals
-starts one. Typed core failures own shared explanations, including native write
+starts one. Create probes private no-replace publication in the explicitly bound
+output root, or in each distinct beside-source parent before preparing any
+message for that parent. Probe failures retain their cleanup receipt. Typed core failures own shared explanations, including native write
 causes and damaged-versus-headerless messages. Counts deliberately use no grouping.
 
 Request-document diagnostics name short fields only; oversized or control-bearing

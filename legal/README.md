@@ -6,7 +6,8 @@ desktop graph. Generate notices for the single target included in each archive;
 ARM and Intel macOS distributions are separate.
 App notice generation uses Git to verify the reviewed graphic blob IDs.
 The output includes the selected compiler's complete Rust standard-library
-copyright HTML from its sysroot. `legal/about.toml` selects accepted licenses;
+copyright HTML from its sysroot. `legal/about.toml` selects accepted licenses. `legal/about-windows.toml`
+adds clarifications for the Windows CLI dependencies;
 `deny.toml` checks workspace dependency policy, including development inputs.
 
 The [Slint graphics notice](slint/graphics-notices.txt) records the reviewed Slint

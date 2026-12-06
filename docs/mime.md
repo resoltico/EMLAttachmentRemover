@@ -15,7 +15,13 @@ copy. A header appearing after an invalid first line does not rescue the input.
 
 Subject-only, extension-field-only and Content-Type-only exports are supported,
 including empty bodies and headers ending at EOF. CRLF, LF, CR and a single outer
-Unix `From ` envelope are accepted. Ordinary MIME parts can still omit fields;
+Unix `From ` envelope are accepted. A message root may begin with a UTF-8 BOM,
+an envelope, or a BOM immediately followed by an envelope. The prefix stays byte
+for byte, including at the root of an identity-encoded forwarded message.
+Refusals inside a retained forwarded message identify its enclosing part. The
+item error reports the failing MIME section when available and uses the
+enclosing forwarded part otherwise.
+Ordinary MIME parts can still omit fields;
 removable attachments and discarded related resources remain opaque. Body bytes,
 including binary and non-UTF-8 bytes, are preserved rather than validated.
 
@@ -30,8 +36,10 @@ exports are supported. MIME body parts have distinct header requirements; see
 
 Preparation creates body-only copies. All retained text/plain and
 text/html representations remain in source order, including empty bodies and
-their original encoded payload bytes. A filename does not decide whether a part
-is body content.
+their original encoded payload bytes. A non-root text/plain or text/html leaf carrying a nonempty filename is removed
+as an attachment. The filename comes from Content-Disposition `filename` or
+Content-Type `name`, including RFC 2231 forms. A message root keeps its existing
+role. Preparation refuses a message when no supported body remains.
 
 An ordinary non-root entity with a present non-inline disposition, including a valid
 extension token such as `x-unknown`, is removed whole before
@@ -70,7 +78,8 @@ malware or safe-rendering assessment.
 
 ## Mailbox and multipart framing
 
-An input beginning with a `From ` envelope is refused as `MAILBOX_FILE` if it
+An outer or embedded message with a `From ` envelope, including one preceded
+by a BOM, is refused as `MAILBOX_FILE` if it
 contains another `From ` line immediately after a blank line and immediately
 before a header field. Refusal happens before writing a copy. A single outer
 `From ` envelope is retained. This rule distinguishes mailbox containers from

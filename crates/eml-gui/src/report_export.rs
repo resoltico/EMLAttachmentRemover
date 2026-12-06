@@ -7,20 +7,29 @@ impl ReportExport {
     }
 }
 impl DesktopController {
-    pub(super) fn settled_bytes(&self) -> Option<Arc<[u8]>> {
+    pub(super) fn settled_report(&self) -> Option<(u64, Arc<[u8]>)> {
         let runtime = self.runtime.borrow();
-        let completion = runtime
+        let slot = runtime
             .batch
             .create
             .as_ref()
-            .or(runtime.batch.check.as_ref())?
-            .completion
-            .as_ref()?;
-        match &completion.capture {
-            worker::ReportCapture::Complete(bytes) => Some(bytes.clone()),
+            .or(runtime.batch.check.as_ref())?;
+        match &slot.completion.as_ref()?.capture {
+            worker::ReportCapture::Complete(bytes) => Some((slot.generation, bytes.clone())),
             worker::ReportCapture::Failed | worker::ReportCapture::Unavailable => None,
         }
     }
+
+    pub(super) fn has_unsaved_report(&self) -> bool {
+        self.settled_report().is_some_and(|(generation, _)| {
+            !self
+                .saved_report
+                .borrow()
+                .as_ref()
+                .is_some_and(|saved| saved.generation == generation)
+        })
+    }
+
     /// Most recently selected report folder, separate from the copy location.
     pub fn report_directory(&self) -> PathBuf {
         self.runtime
@@ -34,9 +43,11 @@ impl DesktopController {
         if !self.can_save_report() {
             return None;
         }
+        let (generation, jsonl) = self.settled_report()?;
         let source = ReportExport {
             epoch: self.panel_epoch(),
-            jsonl: self.settled_bytes()?,
+            generation,
+            jsonl,
             token: Rc::new(()),
         };
         *self.pending_save.borrow_mut() = Some(source.clone());
@@ -67,7 +78,7 @@ impl DesktopController {
         if !self.owns_export_panel(&source) {
             return;
         }
-        if self.locked() || source.epoch != self.panel_epoch() {
+        if self.quit_pending() || source.epoch != self.panel_epoch() {
             self.cancel_export(&source);
             return;
         }
@@ -84,11 +95,18 @@ impl DesktopController {
             let _ = r.preferences.set_report_folder(parent.to_owned());
         }
         let target = path.clone();
+        let generation = source.generation;
         match std::thread::Builder::new()
             .name("report-export".into())
             .spawn(move || export_report(&path, &source.jsonl))
         {
-            Ok(task) => r.export = Some(ExportJob { path: target, task }),
+            Ok(task) => {
+                r.export = Some(ExportJob {
+                    path: target,
+                    task,
+                    generation,
+                })
+            }
             Err(error) => self.message(&eml_core::vocabulary::interface_io_error(
                 eml_core::vocabulary::InterfaceIo::SaveReport,
                 &error,
@@ -106,8 +124,17 @@ impl DesktopController {
         drop(r);
         match job.task.join() {
             Ok(Ok(())) => {
-                *self.saved_report.borrow_mut() = Some(job.path);
+                let current = self
+                    .settled_report()
+                    .is_some_and(|(generation, _)| generation == job.generation);
+                *self.saved_report.borrow_mut() = Some(SavedReport {
+                    path: job.path,
+                    generation: job.generation,
+                });
                 self.set_notice(Notice::ReportSaved);
+                if current {
+                    self.accept_ingress();
+                }
             }
             Ok(Err(error)) => self.message(&eml_core::vocabulary::interface_io_error(
                 eml_core::vocabulary::InterfaceIo::SaveReport,
@@ -118,7 +145,10 @@ impl DesktopController {
     }
     /// Native path of the most recent successful report save.
     pub fn saved_report_path(&self) -> Option<PathBuf> {
-        self.saved_report.borrow().clone()
+        self.saved_report
+            .borrow()
+            .as_ref()
+            .map(|saved| saved.path.clone())
     }
 }
 
@@ -163,3 +193,7 @@ fn report_writer_refuses_an_absolute_target_without_a_parent() {
         io::ErrorKind::InvalidInput
     );
 }
+
+#[cfg(test)]
+#[path = "../tests/worker/report_export.rs"]
+mod tests;

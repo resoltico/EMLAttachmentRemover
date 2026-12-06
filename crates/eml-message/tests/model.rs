@@ -88,6 +88,7 @@ fn models() -> BoxedStrategy<Model> {
 }
 struct Rendered {
     wire: Vec<u8>,
+    prefix: Vec<u8>,
     fields: Vec<(&'static str, Vec<u8>)>,
     separator: Vec<u8>,
     media: &'static str,
@@ -212,7 +213,11 @@ fn render(
             }
         }
     };
-    let mut wire = Vec::new();
+    let mut prefix = Vec::new();
+    if root && model.stale {
+        prefix.extend(b"\xef\xbb\xbf");
+    }
+    let mut wire = prefix.clone();
     for (_, field) in &fields {
         wire.extend(field);
     }
@@ -220,6 +225,7 @@ fn render(
     wire.extend(&body);
     Rendered {
         wire,
+        prefix,
         fields,
         separator: ending.to_vec(),
         media,
@@ -308,8 +314,13 @@ fn removal(node: &Rendered, reason: RemovalReason) -> Expected {
         stripped: BTreeSet::new(),
     }
 }
+fn named_text(node: &Rendered) -> bool {
+    !node.root
+        && matches!(node.media, "text/plain" | "text/html")
+        && !matches!(node.disposition, Disposition::Absent)
+}
 fn expected(node: &Rendered, enclosed: bool) -> Result<Expected, Refusal> {
-    if node.disposition.is_attachment() && !node.root {
+    if named_text(node) || (node.disposition.is_attachment() && !node.root) {
         return Ok(removal(node, RemovalReason::Attachment));
     }
     if ["multipart/signed", "application/pkcs7-mime"].contains(&node.media) {
@@ -356,11 +367,12 @@ fn expected(node: &Rendered, enclosed: bool) -> Result<Expected, Refusal> {
         } => {
             body.extend(prefix);
             for (index, (opening, child, framing)) in frames.iter().enumerate() {
-                let result = if selected.is_some_and(|selected| selected != index) {
-                    removal(child, RemovalReason::RelatedResource)
-                } else {
-                    expected(child, true)?
-                };
+                let result =
+                    if selected.is_some_and(|selected| selected != index) && !named_text(child) {
+                        removal(child, RemovalReason::RelatedResource)
+                    } else {
+                        expected(child, true)?
+                    };
                 removals.extend(result.removals);
                 stripped.extend(result.stripped);
                 if let Some(copy) = result.copy {
@@ -399,7 +411,7 @@ fn expected(node: &Rendered, enclosed: bool) -> Result<Expected, Refusal> {
             stripped: BTreeSet::new(),
         });
     }
-    let mut copy = Vec::new();
+    let mut copy = node.prefix.clone();
     for (name, wire) in &node.fields {
         let common = ["Content-Length", "Lines", "Content-MD5"].contains(name);
         let root_only = [

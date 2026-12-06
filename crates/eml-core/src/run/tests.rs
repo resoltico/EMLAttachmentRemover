@@ -107,6 +107,7 @@ fn preparation_failure_keeps_the_native_mime_section() {
             PreparationError::Refused {
                 kind: crate::Refusal::Protected,
                 section: section.map(str::to_owned),
+                forwarded: None,
                 detail: "Protected test entity",
             },
         ));
@@ -270,7 +271,10 @@ fn only_an_unknown_effect_can_be_confirmed_by_an_observed_candidate_identity() {
         mode: RunMode::Create,
     };
     let control = RunControl::default();
-    let plan = plan_destinations(collect_sources(&request, &control).unwrap(), &control);
+    let plan = plan_destinations(
+        crate::collect_sources(&request, &control).unwrap(),
+        &control,
+    );
     let frame = plan.read_parent(0, &control).unwrap();
     let binding = crate::binding::DestinationBinding::acquire(
         &plan,
@@ -325,7 +329,10 @@ fn existing_copy_address_is_checked_again_after_comparison() {
     )
     .unwrap();
     let control = RunControl::default();
-    let plan = plan_destinations(collect_sources(&request, &control).unwrap(), &control);
+    let plan = plan_destinations(
+        crate::collect_sources(&request, &control).unwrap(),
+        &control,
+    );
     let frame = plan.read_parent(0, &control).unwrap();
     let binding = crate::binding::DestinationBinding::acquire(
         &plan,

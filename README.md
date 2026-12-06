@@ -113,11 +113,14 @@ Ready                    message.eml → message.no-attachments.eml · 1 attachm
 
 Copies use `<stem>.no-attachments.eml`. Explicit files go directly into the chosen
 existing output folder; selected folders mirror their root names and relative
-layout. Without `--output-dir`, copies stay beside their sources. Names that exceed
+layout. A named output folder may be a symbolic link to a folder. The tool binds
+the resolved directory at admission and refuses links beneath it. Both check and
+create refuse an unbindable output folder before reporting any items. Without
+`--output-dir`, copies stay beside their sources. Names that exceed
 native component limits are shortened. Conflicts are refused without retry names.
 Identical existing copies are verified and synchronized; differing files stay intact.
-Directory walks skip hidden entries and generated copies. Explicit selections are
-still checked. Overlapping input/output trees and source/destination aliases are refused.
+Directory walks visit names in numeric order and report counts for skipped hidden
+entries, links, generated copies and non-EML files. Explicit selections are checked. Overlapping input/output trees and source/destination aliases are refused.
 
 `--dry-run` checks sources and destinations without writes. A later Create repeats
 admission and verification. `--request FILE|-` accepts an EOF-terminated protocol-2
@@ -166,6 +169,9 @@ using the create run when available and the check run otherwise. Saving requires
 a complete capture. A complete stream can record an interrupted run or
 incomplete collection, so a stopped run can be saved when its capture is complete.
 The native panel owns Replace approval; failed writes preserve prior targets.
+A save covers the specific check, stopped, or completed report it captured.
+After Create or Continue produces a new report, opening another batch asks
+before discarding that report if it has not been saved.
 The brief success notice offers **Show**. Reports stay in memory until the batch
 changes or the app exits; an outstanding save keeps its captured bytes until it
 settles. Save a report before starting another batch if you need it later.
@@ -184,7 +190,7 @@ existing default mail application.
 ## Limits and filesystem behavior
 
 A source may contain at most 256 MiB. Requests admit 4,096 explicit paths and 4 MiB
-of native input path bytes. Collection admits 4,096 work items, 100,000 visited
+of native input path bytes. Collection admits 32,768 work items, 100,000 visited
 entries, 64 directory levels and 8 MiB of charged reported paths. Split large
 selections or shorten paths when refused. These bounds govern inputs and reports;
 peak memory also includes prepared copies and retained reports.
@@ -192,7 +198,13 @@ peak memory also includes prepared copies and retained reports.
 Sources are read-only. Copies are written to a fresh staging file, verified,
 synchronized, then published without replacing an existing destination. Filesystem
 synchronization and requested-address observations are reported separately from
-publication. Ordinary owned folders are the supported environment; see the
+publication. Create checks that the output supports safe publication before
+preparing emails. For FAT32, exFAT or another drive that refuses no-overwrite
+publication, save copies to a supported drive and transfer them afterward.
+
+On Unix, a new copy inherits the source file’s read and write permission bits.
+Mirrored directories are created with mode 0777 subject to the process umask.
+An existing identical copy keeps its permissions. Ordinary owned folders are the supported environment; see the
 [threat model](docs/threat-model.md) for guarantees and excluded actors.
 
 ## Develop and redistribute

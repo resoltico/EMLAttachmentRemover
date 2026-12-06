@@ -101,7 +101,7 @@ fn raw_dot_and_parent_components_count_without_normalization() {
 #[test]
 fn cwd_must_be_absolute_but_paths_are_not_resolved_or_rewritten() {
     let before = std::env::current_dir().unwrap();
-    let mut input = request(vec![PathBuf::from("a/link/../letter.eml"), PathBuf::new()]);
+    let mut input = request(vec![PathBuf::from("a/link/../letter.eml")]);
     input.output = OutputLocation::Directory(PathBuf::from("absent/output"));
     input.mode = RunMode::DryRun;
     let original = input.clone();
@@ -113,12 +113,15 @@ fn cwd_must_be_absolute_but_paths_are_not_resolved_or_rewritten() {
         input.validate_path_limits(),
         Err(RequestPathError::WorkingDirectoryNotAbsolute)
     );
-    assert_eq!(request(vec![]).validate_path_limits(), Ok(()));
+    assert_eq!(
+        request(vec![]).validate_path_limits(),
+        Err(RequestPathError::NoPaths)
+    );
 }
 
 #[test]
 fn output_and_captured_cwd_receive_their_own_path_checks() {
-    let mut input = request(vec![]);
+    let mut input = request(vec![PathBuf::from("mail.eml")]);
     input.output = OutputLocation::Directory(PathBuf::from("a\0b"));
     assert_eq!(
         input.validate_path_limits(),
@@ -258,7 +261,7 @@ fn windows_unpaired_units_prefixes_and_both_separators_are_native() {
 fn request_path_diagnostics_explain_location_cause_and_action() {
     assert_eq!(
         RequestPathError::TooManyInputs.to_string(),
-        "Too many input paths. Add at most 4096 files or folders at once."
+        "Too many input paths. At most 4096 paths are supported at once."
     );
     for (violation, expected) in [
         (PathViolation::EmbeddedNul, "contains a NUL character"),
@@ -292,7 +295,7 @@ fn absolute_frontend_constructor_owns_admission_without_io() {
     assert_eq!(request.mode, RunMode::DryRun);
     assert_eq!(
         RunRequest::from_absolute(vec![], OutputLocation::BesideSource, RunMode::DryRun),
-        Err(RequestPathError::AbsoluteSelectionRequired)
+        Err(RequestPathError::NoPaths)
     );
     assert_eq!(
         RunRequest::from_absolute(

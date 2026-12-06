@@ -22,6 +22,14 @@ struct Start<'a> {
     dry_run: bool,
     total: usize,
     collection_complete: bool,
+    skipped: SkippedFields,
+}
+#[derive(Serialize)]
+struct SkippedFields {
+    hidden: usize,
+    link: usize,
+    generated_copy: usize,
+    other_extension: usize,
 }
 #[derive(Serialize)]
 struct Summary<'a> {
@@ -30,7 +38,7 @@ struct Summary<'a> {
     counts: CountFields,
     interrupted: bool,
     collection_complete: bool,
-    run_error: Option<ErrorFields<'a>>,
+    run_error: Option<RunErrorFields<'a>>,
     result: ResultValue,
 }
 #[derive(Serialize)]
@@ -58,6 +66,12 @@ struct ErrorFields<'a> {
     phase: &'static str,
     detail: Cow<'a, str>,
     section: Option<&'a str>,
+}
+#[derive(Serialize)]
+struct RunErrorFields<'a> {
+    #[serde(flatten)]
+    error: ErrorFields<'a>,
+    cleanup: Option<CleanupFields>,
 }
 fn error<'a>(value: &'a OperationFailure, section: Option<&'a str>) -> ErrorFields<'a> {
     let suffix = value
@@ -279,7 +293,7 @@ fn existing(value: &ExistingObservation) -> ExistingFields {
 struct RemovedFields<'a> {
     section: &'a str,
     content_type: &'a str,
-    filename: Option<&'a str>,
+    filename: Option<Cow<'a, str>>,
     bytes: u64,
     reason: &'static str,
 }
@@ -288,7 +302,10 @@ impl<'a> From<&'a RemovedPart> for RemovedFields<'a> {
         Self {
             section: &value.section,
             content_type: &value.content_type,
-            filename: value.filename.as_deref(),
+            filename: value
+                .filename
+                .as_ref()
+                .map(eml_core::Filename::to_string_lossy),
             bytes: value.bytes,
             reason: value.reason.as_str(),
         }
@@ -385,6 +402,12 @@ fn start(value: &RunStart) -> Start<'static> {
         dry_run: value.dry_run,
         total: value.total,
         collection_complete: value.collection_complete,
+        skipped: SkippedFields {
+            hidden: value.skipped.hidden,
+            link: value.skipped.link,
+            generated_copy: value.skipped.generated_copy,
+            other_extension: value.skipped.other_extension,
+        },
     }
 }
 fn summary(value: &RunOutcome) -> Summary<'_> {
@@ -393,7 +416,10 @@ fn summary(value: &RunOutcome) -> Summary<'_> {
         counts: value.counts().into(),
         interrupted: value.interrupted(),
         collection_complete: value.collection_complete(),
-        run_error: value.run_error().map(|value| error(value, None)),
+        run_error: value.run_error().map(|value| RunErrorFields {
+            error: error(value, None),
+            cleanup: value.cleanup().map(cleanup),
+        }),
         result: value.result().into(),
     }
 }
@@ -470,7 +496,7 @@ mod tests {
                 .map(|_| RemovedFields {
                     section,
                     content_type: media,
-                    filename: Some(filename),
+                    filename: Some(Cow::Borrowed(filename)),
                     bytes: 268_435_456,
                     reason: "related_resource",
                 })

@@ -37,6 +37,8 @@ impl DesktopController {
             .ui
             .window()
             .set_minimized(true));
+        bind!(on_accept_ingress, |c: &Rc<Self>| c.accept_ingress());
+        bind!(on_cancel_ingress, |c: &Rc<Self>| c.cancel_ingress());
         bind!(on_cancel_quit, |c: &Rc<Self>| c.cancel_quit());
         bind!(on_stop_and_quit, |c: &Rc<Self>| c.stop_and_quit());
         bind!(on_quit_now, |c: &Rc<Self>| c.quit_now());

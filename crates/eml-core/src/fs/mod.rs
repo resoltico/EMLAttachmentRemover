@@ -144,13 +144,6 @@ impl BoundDirectory {
     pub fn open_selected(&self, expression: &Path) -> io::Result<Self> {
         Self::bind(expression.to_owned(), Some(self), true)
     }
-    /// Open a selected destination without following its final directory link.
-    pub fn open_destination(&self, expression: &Path) -> io::Result<Self> {
-        // Preserve native components while removing a terminal separator that
-        // could otherwise make O_NOFOLLOW apply beyond the selected link.
-        let operation: PathBuf = expression.components().collect();
-        Self::bind(operation, Some(self), false)
-    }
     /// Open an ordinary child directory without following its final link.
     pub fn open_child(&self, name: &OsStr) -> io::Result<Self> {
         component(name)?;
@@ -255,6 +248,15 @@ impl BoundDirectory {
     pub fn stage_bytes(
         &self,
         bytes: &[u8],
+        checkpoint: impl FnMut() -> io::Result<()>,
+    ) -> Result<ReadyCandidate, StageFailure> {
+        self.stage_copy(bytes, None, checkpoint)
+    }
+
+    pub(crate) fn stage_copy(
+        &self,
+        bytes: &[u8],
+        source: Option<&BoundFile>,
         mut checkpoint: impl FnMut() -> io::Result<()>,
     ) -> Result<ReadyCandidate, StageFailure> {
         let uncreated = |error| StageFailure {
@@ -304,6 +306,14 @@ impl BoundDirectory {
             if file.read(&mut buffer[..1])? != 0 {
                 return Err(io::Error::other("Unexpected staging bytes"));
             }
+            #[cfg(unix)]
+            if let Some(source) = source {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = source.file.metadata()?.permissions().mode();
+                file.set_permissions(std::fs::Permissions::from_mode(mode & 0o666))?;
+            }
+            #[cfg(windows)]
+            let _ = source;
             operation = StageOperation::Sync;
             checkpoint()?;
             let result = file.sync_all();
@@ -337,6 +347,39 @@ impl BoundDirectory {
             initial,
             sync: sync.expect("File was synchronized"),
         })
+    }
+
+    /// Exercise the ordinary no-replace primitive with a private file and address.
+    pub(crate) fn probe_publication(
+        &self,
+        checkpoint: impl FnMut() -> io::Result<()>,
+    ) -> Result<(), (io::Error, CleanupReceipt)> {
+        let name =
+            random_name().map_err(|error| (error, cleanup_state(CleanupState::NotNeeded)))?;
+        let ready = self
+            .stage_bytes(&[], checkpoint)
+            .map_err(|failure| (failure.error, failure.cleanup))?;
+        let attempt = ready.publish(&name);
+        let target = match attempt.state {
+            PublicationState::Published | PublicationState::Unknown => {
+                remove_owned(self, &name, Some(attempt.candidate.identity()), false)
+            }
+            PublicationState::NotPublished => cleanup_state(CleanupState::NotNeeded),
+        };
+        let original = attempt.candidate.cleanup();
+        let cleanup = if !original.succeeded() || target.state == CleanupState::NotNeeded {
+            original
+        } else {
+            target
+        };
+        match attempt.error {
+            Some(error) => Err((error, cleanup)),
+            None if !cleanup.succeeded() => Err((
+                io::Error::other("Private publication probe cleanup failed"),
+                cleanup,
+            )),
+            None => Ok(()),
+        }
     }
 }
 /// Streaming native directory names.
@@ -490,19 +533,25 @@ impl ReadyCandidate {
     }
     /// Attempt atomic publication exactly once, without replacing an existing name.
     pub fn publish(self, name: &OsStr) -> PublishAttempt {
+        self.publish_with(name, backend::publish)
+    }
+
+    fn publish_with(
+        self,
+        name: &OsStr,
+        publish: impl FnOnce(&backend::Directory, &OsStr, &OsStr) -> io::Result<()>,
+    ) -> PublishAttempt {
         let result = component(name)
             .and_then(|()| self.check_binding())
-            .and_then(|()| backend::publish(&self.directory.inner, &self.name, name));
+            .and_then(|()| publish(&self.directory.inner, &self.name, name));
         let error = result.err();
-        let state = if error.is_none() || self.check_final_identity(name).unwrap_or(false) {
-            PublicationState::Published
-        } else if error
-            .as_ref()
-            .is_some_and(|e| e.kind() == io::ErrorKind::AlreadyExists)
-        {
-            PublicationState::NotPublished
-        } else {
-            PublicationState::Unknown
+        let state = match error {
+            None => PublicationState::Published,
+            Some(_) => match self.check_final_identity(name) {
+                Ok(true) => PublicationState::Published,
+                Ok(false) => PublicationState::NotPublished,
+                Err(_) => PublicationState::Unknown,
+            },
         };
         PublishAttempt {
             candidate: PublicationCandidate(self),
@@ -545,9 +594,12 @@ impl PublishAttempt {
     }
     /// The filesystem does not implement a required publication primitive.
     pub fn is_unsupported(&self) -> bool {
-        self.error
-            .as_ref()
-            .is_some_and(|e| e.kind() == io::ErrorKind::Unsupported)
+        self.error.as_ref().is_some_and(|e| {
+            matches!(
+                e.kind(),
+                io::ErrorKind::Unsupported | io::ErrorKind::CrossesDevices
+            )
+        })
     }
 }
 /// A candidate after its single publication attempt.
@@ -633,6 +685,28 @@ fn sync_receipt(result: &io::Result<()>) -> SyncReceipt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_refusal_is_definite_when_final_observation_succeeds() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = BoundDirectory::open(root.path()).unwrap();
+        for winner in [false, true] {
+            let name = OsStr::new("copy.eml");
+            if winner {
+                std::fs::write(root.path().join(name), b"other").unwrap();
+            }
+            let stage = directory.stage_bytes(b"candidate", || Ok(())).unwrap();
+            let attempt =
+                stage.publish_with(name, |_, _, _| Err(io::ErrorKind::Unsupported.into()));
+            assert_eq!(attempt.state, PublicationState::NotPublished);
+            assert!(attempt.is_unsupported());
+            assert!(attempt.candidate.cleanup().succeeded());
+            assert_eq!(
+                std::fs::read_dir(root.path()).unwrap().count(),
+                usize::from(winner)
+            );
+        }
+    }
 
     #[test]
     fn held_directory_must_match_its_recorded_identity() {

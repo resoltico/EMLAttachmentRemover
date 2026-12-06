@@ -37,6 +37,8 @@ impl Write for Writer {
 }
 pub(super) fn start() -> RunStart {
     RunStart {
+        known: Default::default(),
+        skipped: Default::default(),
         run_error: None,
         output_unavailable: false,
         dry_run: true,

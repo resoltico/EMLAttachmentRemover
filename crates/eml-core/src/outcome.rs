@@ -370,9 +370,23 @@ pub struct ReportPath<'a> {
     /// Original request-derived expression for human display.
     pub display: &'a Path,
 }
+/// A known work position and its reported source.
+#[derive(Clone, Debug)]
+pub struct KnownSource {
+    /// Zero-based index shared with terminal item events.
+    pub index: usize,
+    /// Source as admitted for native processing.
+    pub native: std::path::PathBuf,
+    /// Request-derived source spelling for human display.
+    pub display: std::path::PathBuf,
+}
 /// Discovery complete; emitted before terminal item events.
 #[derive(Clone, Debug)]
 pub struct RunStart {
+    /// Work list for in-process consumers.
+    pub known: std::sync::Arc<[KnownSource]>,
+    /// Entries excluded during discovery.
+    pub skipped: crate::SkippedEntries,
     /// Whole-run admission/collection code already established before item work.
     pub run_error: Option<OperationFailure>,
     /// Core observed that the explicit save folder could not be opened.
@@ -501,6 +515,11 @@ pub enum Event<'a> {
 pub trait EventSink {
     /// Deliver the whole typed event or return the actual output failure.
     fn emit(&mut self, event: Event<'_>) -> io::Result<()>;
+
+    /// Notify an in-process consumer when work begins on a known create position.
+    fn copying(&mut self, _index: usize) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

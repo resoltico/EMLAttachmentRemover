@@ -13,8 +13,4 @@ Content-Transfer-Encoding: 7bit
 Hello Bob,
 see attached.
 
---m1
-Content-Type: text/plain; name="notes.txt"
-
-notes
 --m1--

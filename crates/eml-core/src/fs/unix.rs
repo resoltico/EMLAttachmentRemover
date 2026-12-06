@@ -148,7 +148,7 @@ pub(super) fn sync_existing(file: &File, _: &Directory, _: &OsStr, _: Identity) 
     file.sync_all()
 }
 pub(super) fn create_directory(directory: &Directory, name: &OsStr) -> io::Result<()> {
-    Ok(fs::mkdirat(&directory.0, name, Mode::from_raw_mode(0o700))?)
+    Ok(fs::mkdirat(&directory.0, name, Mode::from_raw_mode(0o777))?)
 }
 pub(super) fn create_file(directory: &Directory, name: &OsStr) -> io::Result<File> {
     Ok(File::from(fs::openat(

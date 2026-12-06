@@ -162,22 +162,22 @@ impl Consequence {
     pub const fn text(self) -> &'static str {
         match self {
             Self::Published => {
-                "The copy was written, but saving it to disk couldn't be confirmed. Check the copy before running again."
+                "The copy was written, but saving it to disk couldn’t be confirmed. Check the copy before running again."
             }
             Self::PublicationUnknown => {
                 "A copy may have been written. Check the destination before running again."
             }
             Self::NoPublication => "No new copy was written.",
             Self::ExistingUnqualified => {
-                "A matching copy already exists, but its save to disk couldn't be confirmed."
+                "A matching copy already exists, but its save to disk couldn’t be confirmed."
             }
-            Self::AddressUnqualified => "The destination folder couldn't be confirmed.",
-            Self::DurabilityUnqualified => "Saving to disk couldn't be confirmed.",
+            Self::AddressUnqualified => "The destination folder couldn’t be confirmed.",
+            Self::DurabilityUnqualified => "Saving to disk couldn’t be confirmed.",
             Self::ResidualCleanup => {
                 "A temporary file was left behind. Its name is in the details."
             }
             Self::UnknownCleanup => {
-                "Removing a temporary file couldn't be confirmed. See the details."
+                "Removing a temporary file couldn’t be confirmed. See the details."
             }
             Self::CleanupCompletedWithError => {
                 "A temporary file was removed, but the system reported an error. See the details."
@@ -749,7 +749,7 @@ fn failure(code: crate::ErrorCode) -> (&'static str, &'static str) {
         ),
         Malformed => (
             "Damaged email",
-            "This file isn't a valid email. It may be empty or not an email at all; if it came from your mail app, export it again.",
+            "This email’s MIME structure is damaged or incomplete, so it can’t be copied safely.",
         ),
         NoBody => (
             "No text to keep",
@@ -761,7 +761,7 @@ fn failure(code: crate::ErrorCode) -> (&'static str, &'static str) {
         ),
         UnsupportedMime => (
             "Unsupported format",
-            "This email uses a structure the app doesn’t support.",
+            "This email uses an unsupported structure.",
         ),
         LimitExceeded => (
             "Too large or complex",
@@ -773,7 +773,7 @@ fn failure(code: crate::ErrorCode) -> (&'static str, &'static str) {
         ),
         SourceNotRegular => (
             "Not a file",
-            "This isn’t a regular file. Add the email file itself.",
+            "This isn’t a regular file. Only email files can be processed.",
         ),
         SourceChanged => (
             "Changed while reading",
@@ -781,11 +781,11 @@ fn failure(code: crate::ErrorCode) -> (&'static str, &'static str) {
         ),
         DestinationExists => (
             "Name already taken",
-            "A different file already has the copy’s name. Move it or choose another save folder.",
+            "An existing entry already uses the copy’s name. Move or rename that entry, or use another save folder.",
         ),
         DestinationCollision => (
             "Duplicate copy name",
-            "Two emails would get the same copy name. Choose a save folder, or keep copies next to the originals.",
+            "Another email in this batch would get the same copy name. Save the copies beside their originals or in a different folder.",
         ),
         SourceDestinationAlias => (
             "Would overwrite original",
@@ -793,7 +793,7 @@ fn failure(code: crate::ErrorCode) -> (&'static str, &'static str) {
         ),
         DestinationUnsupported => (
             "Folder not supported",
-            "The save folder doesn’t support safe copying. Choose another folder.",
+            "This drive can’t save copies safely because it doesn’t support no-overwrite renames. Save the copies to another drive, then copy them across.",
         ),
         StageFailed | WriteFailed => (
             "Couldn’t save copy",
@@ -801,12 +801,9 @@ fn failure(code: crate::ErrorCode) -> (&'static str, &'static str) {
         ),
         Internal => (
             "Couldn’t copy",
-            "An internal check failed, so no copy was made. Include the technical details in a bug report.",
+            "An internal check failed, so no copy was made. Please report it with the code and detail shown.",
         ),
-        _ => (
-            "Couldn’t copy",
-            "No copy was made. Check the technical details for more information.",
-        ),
+        _ => ("Couldn’t copy", "No copy was made."),
     }
 }
 /// Format decimal storage units consistently.
@@ -834,23 +831,146 @@ impl RunFailure {
     pub fn explanation(self) -> &'static str {
         use crate::ErrorCode::*;
         match self.0 {
-            NoInputs => "No .eml files were found in what you added. Add other files or folders.",
+            NoInputs => "No .eml files were found in the selected files and folders.",
             InputLimitExceeded => {
-                "The selection exceeds the supported limits. Add fewer files or split large folders."
+                "The selected paths are too long in total. Select fewer files or folders."
             }
             OutputOverlap => {
-                "The save folder is inside a folder you added. Choose a different save folder."
+                "The save folder is inside a selected folder. Use a save folder outside the selected folders."
             }
             InputAdmissionFailed => {
-                "Some items you added can’t be opened. Check that they still exist, then try again."
+                "Some selected files or folders can’t be opened. Check that they still exist."
             }
             OutputFailed => {
-                "The copy process stopped while reporting results. Keep the technical details and try again."
+                "Results could not be reported, so processing stopped. Keep the code and detail shown and try again."
             }
             _ => Outcome::Failed(self.0).explanation(),
         }
     }
 }
+pub(super) fn operation_explanation(
+    failure: &crate::OperationFailure,
+    context: &crate::failure::FailureContext,
+) -> String {
+    use crate::{
+        ErrorCode, ErrorPhase, Refusal, display::DisplayPath, failure::FailureContext as Context,
+    };
+    match context {
+        Context::SaveFolder(path) if failure.code() == ErrorCode::OutputOverlap => {
+            let path = DisplayPath::new(path);
+            format!(
+                "The save folder is inside a selected folder: {path}. Use a save folder outside the selected folders."
+            )
+        }
+        Context::SaveFolder(path) if failure.code() == ErrorCode::AddressChanged => {
+            let path = DisplayPath::new(path);
+            format!("The save folder {path} changed while it was being checked. Try again.")
+        }
+        Context::SaveFolder(path) | Context::SaveFolderLink(path) => {
+            if failure
+                .native_error()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotADirectory)
+            {
+                output_not_directory(path, matches!(context, Context::SaveFolderLink(_)))
+            } else {
+                output_folder_unavailable(path)
+            }
+        }
+        Context::WorkingFolder(path) => working_folder_unavailable(path),
+        Context::Message(Refusal::HeaderSyntax { line }, Some(section)) => {
+            format!(
+                "Line {line} of the forwarded message’s headers in part {section} isn’t a valid header, so this email can’t be copied safely."
+            )
+        }
+        Context::Message(Refusal::NotEmail | Refusal::Malformed, Some(section)) => {
+            format!(
+                "The forwarded message in part {section} is damaged or incomplete, so this email can’t be copied safely."
+            )
+        }
+        Context::Message(Refusal::MailboxFile, Some(section)) => {
+            format!(
+                "The forwarded message in part {section} contains several mailbox messages, so this email can’t be copied safely."
+            )
+        }
+        Context::Message(_, Some(section)) => {
+            let remedy = Outcome::Failed(failure.code()).explanation();
+            format!("The refusal concerns the forwarded message in part {section}. {remedy}")
+        }
+        Context::Message(Refusal::HeaderSyntax { line }, _) => {
+            format!(
+                "Line {line} of this email’s headers isn’t a valid header, so it can’t be copied safely."
+            )
+        }
+        Context::Message(Refusal::NotEmail, _) => {
+            "This file isn’t an email. It may be empty or a different kind of file.".into()
+        }
+        Context::Message(Refusal::Malformed, _) => {
+            "This email’s MIME structure is damaged or incomplete, so it can’t be copied safely."
+                .into()
+        }
+        Context::Message(Refusal::MessageTooLarge, _) => {
+            let limit = format_bytes(crate::MAX_MESSAGE_BYTES as u64);
+            format!("This email is larger than the {limit} limit.")
+        }
+        Context::Message(Refusal::LimitExceeded, _) => Outcome::Failed(ErrorCode::LimitExceeded)
+            .explanation()
+            .into(),
+        Context::DepthLimit => {
+            let limit = crate::MAX_WALK_DEPTH;
+            format!("Folders are nested more than {limit} levels deep. Process a shallower folder.")
+        }
+        Context::SelectionLimit => {
+            let limit = format_count(crate::MAX_COLLECTED_ITEMS);
+            format!("More than {limit} emails. Process the folder in parts.")
+        }
+        _ => {
+            if (matches!(
+                failure.code(),
+                ErrorCode::WriteFailed | ErrorCode::StageFailed
+            ) || failure.phase() == ErrorPhase::Stage)
+                && let Some(sentence) = failure.native_error().and_then(write_cause)
+            {
+                return sentence.into();
+            }
+            if let Some(error) = failure
+                .native_error()
+                .and_then(|error| error.get_ref())
+                .and_then(|error| error.downcast_ref::<crate::RequestPathError>())
+            {
+                return error.to_string();
+            }
+            RunFailure(failure.code()).explanation().into()
+        }
+    }
+}
+
+pub(super) fn operation_label(
+    code: crate::ErrorCode,
+    context: &crate::failure::FailureContext,
+) -> &'static str {
+    use crate::{Refusal, failure::FailureContext as Context};
+    match context {
+        Context::Message(Refusal::NotEmail, None) => "Not an email",
+        Context::Message(
+            Refusal::NotEmail | Refusal::Malformed | Refusal::HeaderSyntax { .. },
+            _,
+        ) => "Damaged email",
+        _ => Outcome::Failed(code).label(),
+    }
+}
+
+pub(super) fn working_folder_unavailable(path: &std::path::Path) -> String {
+    let path = crate::display::DisplayPath::new(path);
+    format!("The working folder isn’t available: {path}. Use an existing folder and try again.")
+}
+
+pub(super) fn limit_headline(context: &crate::failure::FailureContext) -> String {
+    match context {
+        crate::failure::FailureContext::DepthLimit => "Selection too deep".into(),
+        _ => "Selection too large".into(),
+    }
+}
+
 /// Human part kind; the MIME policy remains owned by message preparation.
 pub fn part_kind(reason: crate::RemovalReason, content_type: &str) -> &'static str {
     match reason {
@@ -871,17 +991,14 @@ pub fn part_kind(reason: crate::RemovalReason, content_type: &str) -> &'static s
     }
 }
 /// An unnamed part is named by its kind, never its raw MIME type.
-pub fn part_name<'a>(
-    filename: Option<&'a str>,
-    reason: crate::RemovalReason,
-    content_type: &str,
-) -> &'a str {
-    filename
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| {
-            let kind = part_kind(reason, content_type);
-            if kind.is_empty() { "Attachment" } else { kind }
-        })
+pub fn part_name(part: &crate::RemovedPart) -> crate::display::DisplayText<'_> {
+    part.filename.as_ref().map_or_else(
+        || {
+            let kind = part_kind(part.reason, &part.content_type);
+            crate::display::DisplayText::new(if kind.is_empty() { "Attachment" } else { kind })
+        },
+        crate::display::DisplayText::filename,
+    )
 }
 /// Aggregate of human outcomes; no report or UI dependency.
 #[derive(Clone, Debug, Default)]
@@ -901,7 +1018,7 @@ impl BatchTotals {
     /// Aggregate accepted outcomes, metadata and remaining work without item events.
     /// Row-only projections pass zero; remaining work must not also appear as rows.
     pub fn from(
-        items: impl IntoIterator<Item = (Option<Outcome>, usize, Option<(u64, u64)>)>,
+        items: impl IntoIterator<Item = (Option<Outcome>, usize, Option<u64>)>,
         unprocessed: usize,
     ) -> Self {
         let mut totals = Self::default();
@@ -916,9 +1033,7 @@ impl BatchTotals {
             }
             if matches!(outcome, Outcome::Ready | Outcome::CopySaved) {
                 totals.attachments += parts;
-                if let Some((source, copy)) = bytes {
-                    totals.bytes_removed += source.saturating_sub(copy);
-                }
+                totals.bytes_removed += bytes.unwrap_or_default();
             }
         }
         totals.emails += unprocessed;
@@ -987,74 +1102,52 @@ impl BatchTotals {
     }
     /// Shared verdict and nonzero supporting facts for a settled batch.
     pub fn headline(&self, mode: HeadlineMode) -> Headline {
+        let checking = matches!(mode, HeadlineMode::Check { .. });
         let mut parts = Vec::new();
-        let verdict = match mode {
-            HeadlineMode::Check { total } => {
-                if self.attachments > 0 {
-                    parts.push(attachment_count(self.attachments));
-                    if self.bytes_removed > 0 {
-                        parts.push(self.removal_summary(true));
-                    }
-                } else {
-                    let n = self.count(Outcome::NothingToRemove);
-                    if n > 0 {
-                        parts.push(Outcome::NothingToRemove.count_label(n));
-                    }
-                }
-                let n = self.count(Outcome::WillVerify);
-                if n > 0 {
-                    parts.push(Outcome::WillVerify.count_label(n));
-                }
-                total.map_or_else(|| "Emails not checked".into(), email_count)
+        for (outcome, count) in [
+            (Outcome::CopySaved, self.saved()),
+            (Outcome::CopiedAsIs, self.count(Outcome::CopiedAsIs)),
+            (Outcome::AlreadyExists, self.count(Outcome::AlreadyExists)),
+            (
+                Outcome::NothingToRemove,
+                self.count(Outcome::NothingToRemove),
+            ),
+            (Outcome::WillVerify, self.count(Outcome::WillVerify)),
+        ] {
+            if count > 0 {
+                parts.push(outcome.count_label(count));
             }
-            HeadlineMode::Stopped => {
-                for (outcome, n) in [
-                    (Outcome::CopySaved, self.saved()),
-                    (Outcome::NotProcessed, self.count(Outcome::NotProcessed)),
-                ] {
-                    if n > 0 {
-                        parts.push(outcome.count_label(n));
-                    }
-                }
-                "Stopped".into()
-            }
-            HeadlineMode::Done { incomplete_create } => {
-                if self.bytes_removed > 0 {
-                    parts.push(self.removal_summary(false));
-                }
-                for outcome in [Outcome::CopiedAsIs, Outcome::AlreadyExists] {
-                    let n = self.count(outcome);
-                    let counted_in_verdict = outcome == Outcome::AlreadyExists
-                        && self.saved() == 0
-                        && !self.has_attention()
-                        && !incomplete_create;
-                    if n > 0 && !counted_in_verdict {
-                        parts.push(outcome.count_label(n));
-                    }
-                }
-                let saved = self.saved();
-                if saved == 0 && (self.has_attention() || incomplete_create) {
-                    "Results need attention".into()
-                } else if saved == 0 && self.count(Outcome::AlreadyExists) > 0 {
-                    let n = self.count(Outcome::AlreadyExists);
-                    format!(
-                        "{} {} already {}",
-                        format_count(n),
-                        if n == 1 { "copy" } else { "copies" },
-                        if n == 1 { "exists" } else { "exist" }
-                    )
-                } else {
-                    if saved == 0 {
-                        "No copies saved".into()
-                    } else {
-                        Outcome::CopySaved.count_label(saved)
-                    }
-                }
-            }
-        };
+        }
+        if checking && self.attachments > 0 {
+            parts.push(attachment_count(self.attachments));
+        }
+        if self.bytes_removed > 0 {
+            parts.push(self.removal_summary(checking));
+        }
+        let remaining = self.count(Outcome::NotProcessed);
+        if remaining > 0 {
+            parts.push(Outcome::NotProcessed.count_label(remaining));
+        }
         if self.problems > 0 {
             parts.push(self.problem_label());
         }
+        let verdict = match mode {
+            HeadlineMode::Check { total } => {
+                total.map_or_else(|| "Emails not checked".into(), email_count)
+            }
+            HeadlineMode::Stopped => "Stopped".into(),
+            HeadlineMode::Done {
+                incomplete_create: true,
+            } => "Processing incomplete".into(),
+            HeadlineMode::Done { .. }
+                if self.saved() == 0
+                    && self.count(Outcome::AlreadyExists) == 0
+                    && !self.has_attention() =>
+            {
+                "No copies saved".into()
+            }
+            HeadlineMode::Done { .. } => "Finished".into(),
+        };
         Headline { verdict, parts }
     }
 }
@@ -1171,40 +1264,44 @@ pub fn results_cover_inventory(
         && error.is_none_or(|code| code == crate::ErrorCode::NoInputs)
 }
 
+pub(super) fn output_not_directory(path: &std::path::Path, link: bool) -> String {
+    let path = crate::display::DisplayPath::new(path);
+    if link {
+        format!("{path} is a link to something that isn’t a folder. Use a folder for the copies.")
+    } else {
+        format!("{path} isn’t a folder. Use a folder for the copies.")
+    }
+}
+
 /// Canonical save-folder recovery wording for both front ends.
 pub fn output_folder_unavailable(path: &std::path::Path) -> String {
     let path = crate::display::DisplayPath::new(path);
     format!(
-        "The save folder isn't available: {path}. Check that it exists and is connected, or choose another folder."
+        "The save folder isn’t available: {path}. Check that it exists and is connected, or use another folder."
     )
 }
 /// Known native write causes; unknown causes retain generic core guidance.
 pub fn write_cause(error: &std::io::Error) -> Option<&'static str> {
     let code = error.raw_os_error()?;
     #[cfg(unix)]
-    {
+    let (full, read_only, denied) = {
         use rustix::io::Errno;
-        if [Errno::NOSPC.raw_os_error(), Errno::DQUOT.raw_os_error()].contains(&code) {
-            return Some("The save folder's disk is full.");
-        }
-        if code == Errno::ROFS.raw_os_error() {
-            return Some("The save folder is on a read-only disk.");
-        }
-        if [Errno::ACCESS.raw_os_error(), Errno::PERM.raw_os_error()].contains(&code) {
-            return Some("You don't have permission to save in this folder.");
-        }
-    }
+        (
+            [Errno::NOSPC.raw_os_error(), Errno::DQUOT.raw_os_error()].contains(&code),
+            code == Errno::ROFS.raw_os_error(),
+            [Errno::ACCESS.raw_os_error(), Errno::PERM.raw_os_error()].contains(&code),
+        )
+    };
     #[cfg(windows)]
-    {
-        if [39, 112, 1295].contains(&code) {
-            return Some("The save folder's disk is full.");
-        }
-        if code == 19 {
-            return Some("The save folder is on a read-only disk.");
-        }
-        if code == 5 {
-            return Some("You don't have permission to save in this folder.");
-        }
+    let (full, read_only, denied) = ([39, 112, 1295].contains(&code), code == 19, code == 5);
+    if full {
+        return Some("The save folder’s disk is full.");
+    }
+    if read_only {
+        return Some("The save folder is on a read-only disk.");
+    }
+    if denied {
+        return Some("You don’t have permission to save in this folder.");
     }
     None
 }
@@ -1228,6 +1325,10 @@ pub enum RequestDocumentReason {
     Syntax,
     /// The JSON value has an incompatible type/shape.
     Type,
+    /// A declared schema field has an incompatible value.
+    FieldType(&'static str),
+    /// A declared schema field is missing.
+    MissingField(&'static str),
 }
 /// One safe authored request-document diagnostic, with no raw JSON values.
 pub fn request_document_error(
@@ -1253,6 +1354,9 @@ pub fn request_document_error(
         RequestDocumentReason::EndOfDocument => "unexpected end of document (EOF)".into(),
         RequestDocumentReason::Syntax => "invalid JSON syntax".into(),
         RequestDocumentReason::Type => "invalid document type".into(),
+        RequestDocumentReason::FieldType("dry_run") => "dry_run must be true or false".into(),
+        RequestDocumentReason::FieldType(field) => format!("{field} has an invalid value type"),
+        RequestDocumentReason::MissingField(field) => format!("{field} is required"),
     };
     format!(
         "Invalid request document at line {}, column {}: {reason}",
@@ -1283,18 +1387,18 @@ pub fn interface_io_error(operation: InterfaceIo, error: &std::io::Error) -> Str
     }
     let sentence = match operation {
         InterfaceIo::ReadRequest => {
-            "The request document couldn't be read. Check its path and permissions."
+            "The request document couldn’t be read. Check its path and permissions."
         }
-        InterfaceIo::StartRequest => "The request reader couldn't be started. Try again.",
+        InterfaceIo::StartRequest => "The request reader couldn’t be started. Try again.",
         InterfaceIo::WorkingFolder => {
-            "The working folder isn't available. Choose an existing folder and try again."
+            "The working folder isn’t available. Use an existing folder and try again."
         }
         InterfaceIo::SaveReport => {
             "The report couldn’t be saved. Check the save folder and try again."
         }
         InterfaceIo::OpenPath => "The open request couldn’t be sent. Try again.",
         InterfaceIo::SaveSettings => {
-            "The app couldn't save its settings. Check the settings folder's permissions."
+            "The app couldn’t save its settings. Check the settings folder’s permissions."
         }
     };
     error.raw_os_error().map_or_else(
@@ -1310,7 +1414,7 @@ pub fn interface_io_error(operation: InterfaceIo, error: &std::io::Error) -> Str
 /// Request-reader capacity failure.
 pub const REQUEST_DOCUMENT_TOO_LARGE: &str = "Request document exceeds 8 MiB";
 /// Stop handling could not be established.
-pub const STOP_HANDLER_UNAVAILABLE: &str = "Stop requests couldn't be enabled. Try again.";
+pub const STOP_HANDLER_UNAVAILABLE: &str = "Stop requests couldn’t be enabled. Try again.";
 /// The request reader disappeared without a complete document.
 pub const REQUEST_READER_ENDED: &str =
     "The request reader stopped before the document was complete.";
@@ -1377,25 +1481,9 @@ pub fn create_scope(
 /// Repeat an interrupted removal for the same selection.
 pub const CONTINUE_COPY: &str = "Continue";
 /// Capability action label shared with counts and eligibility meaning.
-pub fn remove_attachments_label(scope: Option<usize>) -> String {
-    scope.map_or_else(
-        || "Remove Attachments".into(),
-        |n| format!("Remove Attachments ({})", format_count(n)),
-    )
+pub fn remove_attachments_label() -> &'static str {
+    "Remove Attachments"
 }
-/// Active state of the problems filter.
-pub const SHOWING_PROBLEMS: &str = "Showing problems";
-/// Shared filtered-result context.
-pub fn showing_results(shown: usize, total: usize, parts: &str) -> String {
-    format!(
-        "Showing {} of {}{}{}",
-        format_count(shown),
-        format_count(total),
-        if parts.is_empty() { "" } else { " · " },
-        parts
-    )
-}
-
 /// A complete operation report could not be captured.
 pub const REPORT_CAPTURE_FAILED: &str =
     "The processing report could not be captured. Save Report is unavailable for this run.";
@@ -1438,3 +1526,114 @@ pub const SHOW_REPORT_FAILED: &str = "Couldn’t show the saved report.";
 pub const WEBSITE_FAILED: &str = "Couldn’t open the project website.";
 /// Native open/reveal advisory.
 pub const LICENSES_FAILED: &str = "Couldn’t open bundled third-party notices.";
+
+/// Summary of skipped discovery entries, absent when all counts are zero.
+pub fn skipped_summary(skipped: crate::SkippedEntries) -> Option<String> {
+    let count = skipped.hidden + skipped.link + skipped.generated_copy + skipped.other_extension;
+    if count == 0 {
+        return None;
+    }
+    let parts: Vec<_> = [
+        (skipped.hidden, "hidden", "hidden"),
+        (skipped.link, "link", "links"),
+        (skipped.generated_copy, "existing copy", "existing copies"),
+        (skipped.other_extension, "not .eml", "not .eml"),
+    ]
+    .into_iter()
+    .filter(|(count, _, _)| *count != 0)
+    .map(|(count, singular, plural)| {
+        format!(
+            "{} {}",
+            format_count(count),
+            if count == 1 { singular } else { plural }
+        )
+    })
+    .collect();
+    Some(format!(
+        "Skipped {}: {}",
+        format_count(count),
+        parts.join(", ")
+    ))
+}
+
+/// A closed or failed output stream stops work after terminal observations.
+pub fn delivery_stopped(done: usize, total: usize) -> String {
+    format!(
+        "Output could not be written, so processing stopped after {} of {} emails.",
+        format_count(done),
+        format_count(total)
+    )
+}
+
+pub(super) fn request_path(
+    path: crate::RequestPath,
+    f: &mut std::fmt::Formatter<'_>,
+) -> std::fmt::Result {
+    match path {
+        crate::RequestPath::Input(index) => write!(f, "Input path {}", index.saturating_add(1)),
+        crate::RequestPath::OutputDirectory => f.write_str("Save folder path"),
+        crate::RequestPath::WorkingDirectory => f.write_str("Working directory path"),
+    }
+}
+
+pub(super) fn request_path_error(
+    error: crate::RequestPathError,
+    f: &mut std::fmt::Formatter<'_>,
+) -> std::fmt::Result {
+    use crate::{
+        MAX_INPUT_PATH_BYTES, MAX_INPUT_PATHS, MAX_PATH_COMPONENTS, MAX_PATH_UNITS, PathViolation,
+        RequestPathError,
+    };
+    match error {
+        RequestPathError::NoPaths => f.write_str("The request has no paths."),
+        RequestPathError::AbsoluteSelectionRequired => f.write_str("Input paths must be absolute."),
+        RequestPathError::AbsoluteDestinationRequired => {
+            f.write_str("The save folder path must be absolute.")
+        }
+        RequestPathError::TooManyInputs => write!(
+            f,
+            "Too many input paths. At most {MAX_INPUT_PATHS} paths are supported at once."
+        ),
+        RequestPathError::InputPathsTooLarge => write!(
+            f,
+            "Input paths exceed {MAX_INPUT_PATH_BYTES} native bytes in total."
+        ),
+        RequestPathError::InvalidPath { path, violation } => match violation {
+            PathViolation::Empty => write!(f, "{path} is empty."),
+            PathViolation::EmbeddedNul => write!(f, "{path} contains a NUL character."),
+            PathViolation::TooManyUnits => {
+                write!(f, "{path} exceeds {MAX_PATH_UNITS} native path units.")
+            }
+            PathViolation::TooManyComponents => {
+                write!(f, "{path} exceeds {MAX_PATH_COMPONENTS} path components.")
+            }
+        },
+        RequestPathError::WorkingDirectoryNotAbsolute => {
+            f.write_str("The captured working directory must be absolute.")
+        }
+    }
+}
+
+/// Describes the count of emails to copy after checking completes.
+pub fn emails_to_copy(count: usize) -> String {
+    format!("{} will be copied", email_count(count))
+}
+
+pub(super) const DELIVERY_DETAIL: &str = "Result delivery did not complete.";
+
+pub(super) fn report_cleanup_explanation(
+    primary: &std::io::Error,
+    path: &std::path::Path,
+    cleanup: &std::io::Error,
+) -> String {
+    let primary = interface_io_error(InterfaceIo::SaveReport, primary);
+    let path = crate::display::DisplayPath::new(path);
+    let cleanup = cleanup.raw_os_error().map_or_else(String::new, |code| {
+        let diagnostic = crate::NativeDiagnostic::OsCode(code);
+        format!(" [Cleanup: {diagnostic}]")
+    });
+    format!("{primary} The private report staging file could not be removed: {path}.{cleanup}")
+}
+
+/// Item omitted because the core refused the run.
+pub const NOT_PROCESSED_REFUSAL: &str = "The run was refused before this email was processed.";

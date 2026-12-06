@@ -115,6 +115,15 @@ record! { /// Qualification of a previously existing copy.
 record! { /// Bounded diagnostic facts without message payloads.
     ErrorRecord {code:String,#[serde(with="phase")] phase:eml_core::ErrorPhase,detail:String,section:Nullable<String>}
 }
+record! { /// Run-level diagnostic with a private publication probe receipt when applicable.
+    RunErrorRecord {
+        code:String,
+        #[serde(with="phase")] phase:eml_core::ErrorPhase,
+        detail:String,
+        section:Nullable<String>,
+        cleanup:Nullable<CleanupRecord>
+    }
+}
 record! { /// Metadata for one removed entity; not the entity's contents.
     RemovedRecord {section:String,content_type:String,filename:Nullable<String>,bytes:u64,#[serde(with="reason")] reason:eml_core::RemovalReason}
 }
@@ -127,8 +136,11 @@ vocabulary! { /// Read-only plan which never qualifies an existing copy.
 record! { /// One terminal item observation; index may have gaps.
     ItemRecord {index:u32,source:ReportPathRecord,status:ItemStatus,destination:Nullable<ReportPathRecord>,source_bytes:Nullable<u64>,copy_bytes:Nullable<u64>,removed:Vec<RemovedRecord>,stripped_fields:Vec<String>,plan:Nullable<Plan>,publication:PublicationRecord,existing_observation:Nullable<ExistingRecord>,error:Nullable<ErrorRecord>}
 }
+record! { /// Directory entries excluded from work.
+    SkippedRecord {hidden:u32,link:u32,generated_copy:u32,other_extension:u32}
+}
 record! { /// Start facts emitted after core collection/admission.
-    StartRecord {#[serde(deserialize_with = "protocol_version")] protocol:u32,program:String,version:String,dry_run:bool,total:u32,collection_complete:bool}
+    StartRecord {#[serde(deserialize_with = "protocol_version")] protocol:u32,program:String,version:String,dry_run:bool,total:u32,collection_complete:bool,skipped:SkippedRecord}
 }
 record! { /// Summary counts checked against accepted item observations.
     CountRecord {created:u32,up_to_date:u32,planned:u32,failed:u32,not_processed:u32}
@@ -146,7 +158,7 @@ impl From<eml_core::RunResult> for ResultValue {
     }
 }
 record! { /// One final summary, reflecting the run state at emission.
-    SummaryRecord {counts:CountRecord,interrupted:bool,collection_complete:bool,run_error:Nullable<ErrorRecord>,result:ResultValue}
+    SummaryRecord {counts:CountRecord,interrupted:bool,collection_complete:bool,run_error:Nullable<RunErrorRecord>,result:ResultValue}
 }
 /// Current protocol events. Unknown event kinds are refused; additive object
 /// fields may be ignored. No old protocol or compatibility decoder exists.

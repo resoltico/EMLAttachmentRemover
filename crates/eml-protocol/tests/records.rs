@@ -88,7 +88,7 @@ fn every_known_field_is_required_across_all_scenarios_including_present_nullable
         }
     }
     assert_eq!(
-        scenarios, 24,
+        scenarios, 25,
         "Every shared hand-authored scenario must be discovered"
     );
 }
@@ -156,4 +156,25 @@ fn protocol_one_and_invalid_summary_results_are_refused() {
     assert!(decode_record(&encode(&summary)).is_err());
     let valid = encode(&records[2]);
     assert!(decode_record(&valid[..valid.len() - 1]).is_err());
+}
+
+#[test]
+fn explicit_probe_refusal_keeps_run_level_cleanup() {
+    let fixture = include_str!("../../../tests/contract/protocol/publication-probe-refusal.jsonl");
+    let summary = fixture.lines().nth(1).unwrap();
+    let EventRecord::Summary(record) = decode_record(summary.as_bytes()).unwrap() else {
+        panic!("Expected a summary");
+    };
+    let error = record.run_error.value().unwrap();
+    assert_eq!(error.code, "DESTINATION_UNSUPPORTED");
+    assert_eq!(
+        error.cleanup.value().unwrap().state,
+        eml_protocol::records::Cleanup::Complete
+    );
+    let mut invalid: serde_json::Value = serde_json::from_str(summary).unwrap();
+    invalid["run_error"]["cleanup"]
+        .as_object_mut()
+        .unwrap()
+        .remove("state");
+    assert!(decode_record(&serde_json::to_vec(&invalid).unwrap()).is_err());
 }

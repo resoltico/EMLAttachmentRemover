@@ -1,0 +1,14 @@
+Subject: Forwarded
+Content-Type: multipart/mixed; boundary=B
+
+--B
+
+body
+--B
+Content-Type: message/rfc822
+
+From owner Tue May 10 11:28:07 2005
+Subject: Export
+
+body
+--B--

@@ -28,22 +28,25 @@ fn physical_header_names_use_ftext_and_the_first_colon() {
         );
         let mut wire = vec![byte];
         wire.extend_from_slice(b": value:with:colons\r\nnot a field\r\n");
-        refusal(&wire, Refusal::Malformed);
+        refusal(&wire, Refusal::HeaderSyntax { line: 2 });
     }
     for byte in [0, b' ', b'\t', 0x7f, 0x80, 0xff] {
         let mut wire = vec![b'X', byte, b'Y'];
         wire.extend_from_slice(b": value\r\nnot a field\r\n");
         refusal(&wire, Refusal::NotEmail);
     }
-    refusal(b"X:Y: still a value\r\nnot a field\r\n", Refusal::Malformed);
+    refusal(
+        b"X:Y: still a value\r\nnot a field\r\n",
+        Refusal::HeaderSyntax { line: 2 },
+    );
     let wire = b":not a field\r\nContent-Type: multipart/signed\r\n";
     refusal(wire, Refusal::NotEmail);
 }
 #[test]
-fn unix_from_is_only_an_outer_envelope_with_a_following_field() {
+fn message_root_envelopes_require_a_following_field() {
     refusal(
         b"From owner\r\nSubject: valid field\r\nnot a field\r\n",
-        Refusal::Malformed,
+        Refusal::HeaderSyntax { line: 2 },
     );
     for wire in [
         b"From owner\r\nnot a field\r\nContent-Type: multipart/signed\r\n".as_slice(),
@@ -62,7 +65,7 @@ fn unix_from_is_only_an_outer_envelope_with_a_following_field() {
     let mut forward = b"Content-Type: message/rfc822\r\n\r\n".to_vec();
     forward.extend_from_slice(body);
     let wire = mixed(&[&forward]);
-    refusal(&wire, Refusal::NotEmail);
+    refusal(&wire, Refusal::Protected);
 }
 #[test]
 fn nested_boundary_prefixes_are_distinct_but_reuse_and_premature_outer_edges_refuse() {

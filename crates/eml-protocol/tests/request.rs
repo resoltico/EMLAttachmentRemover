@@ -32,7 +32,7 @@ fn wrong_dry_run_type_is_not_invalid_json_syntax() {
         matches!(
             error,
             RequestDecodeError::InvalidDocument {
-                reason: eml_core::vocabulary::RequestDocumentReason::Type,
+                reason: eml_core::vocabulary::RequestDocumentReason::FieldType("dry_run"),
                 ..
             }
         ),
@@ -83,10 +83,12 @@ fn hand_authored_request_preserves_native_paths_and_explicit_options() {
     );
     assert_eq!(result.mode, RunMode::DryRun);
     assert_eq!(result.working_directory, root());
-    let empty = decode_request(EMPTY.as_bytes(), root()).unwrap();
-    assert!(empty.paths.is_empty());
-    assert_eq!(empty.output, OutputLocation::BesideSource);
-    assert_eq!(empty.mode, RunMode::Create);
+    assert_eq!(
+        decode_request(EMPTY.as_bytes(), root()),
+        Err(RequestDecodeError::InvalidRequest(
+            RequestPathError::NoPaths
+        ))
+    );
 }
 
 #[test]
@@ -246,10 +248,13 @@ fn base64_requires_canonical_padding_alphabet_and_trailing_bits() {
         [PathBuf::from("f")]
     );
     assert_eq!(
-        decode_request(document(&native("")).as_bytes(), root())
-            .unwrap()
-            .paths,
-        [PathBuf::new()]
+        decode_request(document(&native("")).as_bytes(), root()),
+        Err(RequestDecodeError::InvalidRequest(
+            RequestPathError::InvalidPath {
+                path: RequestPath::Input(0),
+                violation: PathViolation::Empty,
+            }
+        ))
     );
 }
 
@@ -281,7 +286,7 @@ fn native_encoding_must_match_host_for_inputs_and_output() {
 
 #[test]
 fn exact_document_byte_bound_includes_whitespace_and_precedes_parse() {
-    let mut input = EMPTY.as_bytes().to_vec();
+    let mut input = document(&native(&encode_ascii("mail.eml"))).into_bytes();
     input.resize(MAX_REQUEST_BYTES, b' ');
     assert!(decode_request(&input, root()).is_ok());
     input.push(b' ');
@@ -326,13 +331,14 @@ fn malformed_utf8_trailing_data_and_excessive_nesting_fail() {
     invalid_document(format!("{EMPTY}{EMPTY}").as_bytes());
     invalid_document(format!("{EMPTY}x").as_bytes());
     invalid_document(document(&format!("{}{}", "[".repeat(256), "]".repeat(256))).as_bytes());
-    assert!(decode_request(format!(" \n\t{EMPTY}\r\n ").as_bytes(), root()).is_ok());
+    let valid = document(&native(&encode_ascii("mail.eml")));
+    assert!(decode_request(format!(" \n\t{valid}\r\n ").as_bytes(), root()).is_ok());
 }
 
 #[test]
 fn decoded_values_are_subject_to_core_limits_before_use() {
-    let empty_path = native("");
-    let paths = vec![empty_path; MAX_INPUT_PATHS].join(",");
+    let path = native(&encode_ascii("m"));
+    let paths = vec![path; MAX_INPUT_PATHS].join(",");
     let input = EMPTY.replace("\"paths\":[]", &format!("\"paths\":[{paths}]"));
     assert_eq!(
         decode_request(input.as_bytes(), root())
@@ -371,7 +377,10 @@ fn decoded_values_are_subject_to_core_limits_before_use() {
         ))
     );
     assert_eq!(
-        decode_request(EMPTY.as_bytes(), PathBuf::from("relative")),
+        decode_request(
+            document(&native(&encode_ascii("mail.eml"))).as_bytes(),
+            PathBuf::from("relative")
+        ),
         Err(RequestDecodeError::InvalidRequest(
             RequestPathError::WorkingDirectoryNotAbsolute
         ))

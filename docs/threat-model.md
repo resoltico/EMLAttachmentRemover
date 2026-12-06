@@ -19,7 +19,8 @@ email-copy outputs and complete-copy publication within that environment.
   tested Linux EINVAL link/unlink fallback. Windows uses MoveFileExW without
   replacement or copy fallback and FlushFileBuffers. A synchronization failure
   after publication still reports the published copy.
-- Destination edges refuse links/reparse points. Unix uses held directory
+- An explicitly named output root resolves its final link at admission.
+  Destination edges beneath that root refuse links/reparse points. Unix uses held directory
   descriptors and no-follow relative operations. Windows uses reparse-aware opens,
   held file IDs and requested-directory address checks before path-based child
   operations. Mirrored directories refuse existing non-directory edges.

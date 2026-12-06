@@ -15,7 +15,6 @@ fn non_messages_cannot_acquire_an_implicit_plain_text_root() {
         b"X\0Y: value\n\nbody",
         b" Subject: orphan\n\nbody",
         b"From owner\n\nbody",
-        b"\xef\xbb\xbfSubject: BOM\n\nbody",
     ] {
         assert!(
             matches!(
@@ -41,6 +40,8 @@ fn minimal_exports_are_exact_and_repeatable_without_full_rfc_validation() {
         b"X-Private: value\r\n\r\nbody",
         b"Content-Type: text/html\n\n<p>body</p>",
         b"From owner\rSubject: export\r\rbody",
+        b"\xef\xbb\xbfSubject: BOM\n\nbody",
+        b"\xef\xbb\xbfFrom owner\rSubject: export\r\rbody",
         b"Subject: bytes\n\n\0\xff",
         "Subject: Sveiki\r\n\r\nLabdien, pasaule! 🌍".as_bytes(),
     ] {
