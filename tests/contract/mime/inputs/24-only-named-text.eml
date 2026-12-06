@@ -1,0 +1,7 @@
+Content-Type: multipart/mixed; boundary=B
+
+--B
+Content-Type: text/plain; name="only.txt"
+
+only
+--B--

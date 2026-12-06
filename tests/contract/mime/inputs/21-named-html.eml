@@ -1,0 +1,10 @@
+Content-Type: multipart/mixed; boundary=B
+
+--B
+
+body
+--B
+Content-Type: text/html; name="invoice.html"
+
+<p>example</p>
+--B--

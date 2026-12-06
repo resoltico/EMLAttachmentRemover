@@ -81,6 +81,41 @@ impl SettledItem {
             .filter(|p| qualified && p.is_absolute())
     }
 }
+impl crate::KnownSource {
+    /// An inventory placeholder with no observed message, effect or failure.
+    pub fn unobserved(&self) -> SettledItem {
+        SettledItem {
+            index: self.index,
+            source: self.native.clone(),
+            destination: None,
+            facts: OutcomeFacts {
+                result: vocabulary::ResultKind::Failed,
+                plan: None,
+                publication: vocabulary::Publication::NotPublished,
+                address: crate::AddressState::NotChecked,
+                candidate_identity_known: false,
+                final_readback: None,
+                file_sync: None,
+                namespace_sync: crate::NamespaceObservation::unattempted(),
+                cleanup: crate::CleanupReceipt {
+                    state: crate::CleanupState::NotNeeded,
+                    residual_name: None,
+                    native_code: None,
+                },
+                existing: None,
+                error: None,
+                related_resources: false,
+                content_changed: false,
+            },
+            removed: Vec::new(),
+            source_bytes: None,
+            copy_bytes: None,
+            failure: None,
+            section: None,
+        }
+    }
+}
+
 impl RunStart {
     /// Human inventory or refusal label, without claiming a partial prefix is complete.
     pub fn inventory_label(&self) -> String {
@@ -112,7 +147,8 @@ impl RunOutcome {
                 (
                     Some(i.outcome()),
                     i.removed.len(),
-                    i.source_bytes.zip(i.copy_bytes),
+                    i.source_bytes
+                        .map(|_| i.removed.iter().map(|part| part.bytes).sum()),
                 )
             }),
             self.counts().not_processed(),

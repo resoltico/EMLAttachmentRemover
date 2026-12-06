@@ -40,7 +40,7 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                         return;
                     }
                     self.result.examined += 1;
-                    names.push(name);
+                    names.push((DiscoveryName::new(&name), name));
                 }
                 Err(error) => {
                     self.discovery_error(root, suffix, "Directory enumeration failed", error);
@@ -48,8 +48,8 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                 }
             }
         }
-        names.sort_by(native_order);
-        for name in names {
+        names.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+        for (_, name) in names {
             if !self.checkpoint() {
                 return;
             }
@@ -95,6 +95,13 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
         if matches!(name.as_encoded_bytes(), b"." | b"..") {
             return;
         }
+        if eligible {
+            if name.as_encoded_bytes().starts_with(b".") {
+                self.result.skipped.hidden += 1;
+            } else if ascii_suffix(&name, COPY_SUFFIX.as_bytes()) {
+                self.result.skipped.generated_copy += 1;
+            }
+        }
         let child_eligible = eligible && !skipped(&name);
         if !child_eligible && self.result.output.is_none() {
             return;
@@ -125,7 +132,9 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                 depth,
                 observed.identity,
             ),
-            EntryKind::Symlink | EntryKind::Reparse => {}
+            EntryKind::Symlink | EntryKind::Reparse if child_eligible => {
+                self.result.skipped.link += 1;
+            }
             EntryKind::File if child_eligible && eml_name(&name) => self.push(
                 root,
                 child_suffix,
@@ -145,6 +154,9 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                     "Discovered input is not an ordinary file",
                 )),
             ),
+            EntryKind::File | EntryKind::Special if child_eligible => {
+                self.result.skipped.other_extension += 1;
+            }
             _ => {}
         }
     }
@@ -164,6 +176,11 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
         }
         if depth == MAX_WALK_DEPTH {
             self.limit("Directory nesting exceeds the walk bound");
+            self.result
+                .error
+                .as_mut()
+                .expect("depth limit failure")
+                .mark_depth_limit();
             return;
         }
         match directory.open_child(child_suffix.file_name().expect("discovered child name")) {

@@ -42,12 +42,17 @@ fn handoff_attachment_extension_and_inline_have_independent_exact_bytes() {
         let part = &result.removed()[0];
         assert_eq!(part.section, "2");
         assert_eq!(part.reason, RemovalReason::Attachment);
-        assert_eq!(part.filename.as_deref(), Some("secret.txt"));
+        assert_eq!(
+            part.filename.as_ref().map(|name| name.as_bytes()),
+            Some(b"secret.txt".as_slice())
+        );
         assert_eq!(part.bytes, if bytes.len() == 229 { 107 } else { 106 });
         assert!(result.stripped_fields().is_empty());
     }
     let inline = include_bytes!("../../../tests/contract/mime/dispositions/disposition_inline.eml");
-    assert_eq!(prepared(inline).as_bytes(), inline);
+    let result = prepared(inline);
+    assert_eq!(result.as_bytes(), expected);
+    assert_eq!(result.removed()[0].reason, RemovalReason::Attachment);
 }
 #[test]
 fn extension_grammar_and_whole_container_opacity_do_not_interpret_interiors() {
@@ -85,7 +90,7 @@ fn extension_grammar_and_whole_container_opacity_do_not_interpret_interiors() {
             Some("2"),
         );
     }
-    for value in ["inline", "inline; filename=part.bin"] {
+    for value in ["inline", "inline; filename=\"\""] {
         let wire = mixed(&format!("Content-Disposition: {value}\r\n\r\ntext"));
         assert_eq!(prepared(&wire).as_bytes(), wire);
     }

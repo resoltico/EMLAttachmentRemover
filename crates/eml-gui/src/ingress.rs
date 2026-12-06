@@ -138,7 +138,7 @@ pub fn install_native(
                 if let Some(paths) = paths {
                     if kind == 2 {
                         c.set_destination(paths.into_iter().next());
-                    } else if let Err(e) = c.stage(paths) {
+                    } else if let Err(e) = c.admit_ingress(paths) {
                         c.message(&crate::wording::request_error(&e));
                     }
                 }

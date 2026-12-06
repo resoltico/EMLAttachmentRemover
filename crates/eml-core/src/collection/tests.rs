@@ -32,7 +32,7 @@ fn forced_hash_collision_does_not_merge_distinct_paths_or_hardlink_spellings() {
     req.paths = ["a.eml", "./a.eml", "b.eml", "a.eml", "hard.eml"]
         .map(PathBuf::from)
         .to_vec();
-    let found = collect_with_hash(&req, &RunControl::default(), |_| 0).unwrap();
+    let found = collect_with_hash(&req, &RunControl::default(), false, |_| 0).unwrap();
     assert_eq!(found.state(), CollectionState::Collected);
     #[cfg(unix)]
     let expected = ["./a.eml", "b.eml", "hard.eml"].map(PathBuf::from).to_vec();
@@ -73,7 +73,7 @@ fn stop_during_real_discovery_retains_only_committed_work_and_no_output() {
     let control = RunControl::default();
     // Private hash injection chooses a deterministic semantic checkpoint;
     // all selection/enumeration/metadata operations remain actual filesystem I/O.
-    let found = collect_with_hash(&req, &control, |path| {
+    let found = collect_with_hash(&req, &control, false, |path| {
         if Path::new(path).file_name() == Some(OsStr::new("b.eml")) {
             control.request_stop();
         }
@@ -113,7 +113,7 @@ fn actual_uninspectable_entry_blocks_explicit_output_without_fabricating_root_fa
             },
         );
         let removed = std::sync::atomic::AtomicBool::new(false);
-        let found = collect_with_hash(&req, &RunControl::default(), |path| {
+        let found = collect_with_hash(&req, &RunControl::default(), false, |path| {
             if Path::new(path).file_name() == Some(OsStr::new("a.eml"))
                 && !removed.swap(true, std::sync::atomic::Ordering::Relaxed)
             {
@@ -156,26 +156,6 @@ fn actual_uninspectable_entry_blocks_explicit_output_without_fabricating_root_fa
     }
 }
 #[test]
-fn repeated_unadmitted_inputs_do_not_gain_an_operational_dedupe_key() {
-    let root = scratch();
-    let mut req = request(root.path(), OutputLocation::BesideSource);
-    req.paths = vec![PathBuf::new(), PathBuf::new()];
-    let found = collect_with_hash(&req, &RunControl::default(), |_| 0).unwrap();
-    assert_eq!(found.state(), CollectionState::InputAdmissionFailed);
-    assert_eq!(found.items().len(), 2);
-    for (index, item) in found.items().iter().enumerate() {
-        assert_eq!(found.request_index(index), Some(index));
-        assert!(matches!(
-            item.observation(),
-            CollectedObservation::Failed(_)
-        ));
-        assert!(item.native_path().as_os_str().is_empty());
-    }
-    drop(found);
-    root.close().unwrap();
-}
-
-#[test]
 fn a_reopened_source_root_with_another_identity_is_not_walked() {
     let root = scratch();
     for (name, child) in [
@@ -190,7 +170,7 @@ fn a_reopened_source_root_with_another_identity_is_not_walked() {
     let mut req = request(root.path(), OutputLocation::BesideSource);
     req.paths = ["first.eml", "source", "later"].map(PathBuf::from).to_vec();
     let first_observations = std::cell::Cell::new(0);
-    let found = collect_with_hash(&req, &RunControl::default(), |path| {
+    let found = collect_with_hash(&req, &RunControl::default(), false, |path| {
         if Path::new(path).file_name() == Some(OsStr::new("first.eml")) {
             let count = first_observations.get() + 1;
             first_observations.set(count);
@@ -232,7 +212,7 @@ fn late_explicit_root_failure_is_not_hidden_by_an_earlier_walked_file() {
     let mut req = request(root.path(), OutputLocation::BesideSource);
     req.paths.push(PathBuf::from("source/z.eml"));
     let changed = std::sync::atomic::AtomicBool::new(false);
-    let found = collect_with_hash(&req, &RunControl::default(), |path| {
+    let found = collect_with_hash(&req, &RunControl::default(), false, |path| {
         if Path::new(path).file_name() == Some(OsStr::new("a.eml"))
             && !changed.swap(true, std::sync::atomic::Ordering::Relaxed)
         {
@@ -302,7 +282,7 @@ fn held_relative_and_replaced_absolute_cwd_names_are_not_deduplicated() {
         let mut req = request(&working, OutputLocation::BesideSource);
         req.paths = vec![PathBuf::from("a.eml"), working.join("a.eml")];
         let changed = std::sync::atomic::AtomicBool::new(false);
-        let found = collect_with_hash(&req, &RunControl::default(), |_| {
+        let found = collect_with_hash(&req, &RunControl::default(), false, |_| {
             if !changed.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 std::fs::rename(&working, &moved).unwrap();
                 std::fs::create_dir(&working).unwrap();
@@ -355,11 +335,11 @@ fn cross_anchor_directory_routes_walk_independently_then_compare_leaf_bindings()
     std::fs::create_dir(root.path().join("source")).unwrap();
     std::fs::write(root.path().join("source/a.eml"), b"owned").unwrap();
     let mut req = request(root.path(), OutputLocation::BesideSource);
-    let first = collect_with_hash(&req, &RunControl::default(), |_| 0).unwrap();
+    let first = collect_with_hash(&req, &RunControl::default(), false, |_| 0).unwrap();
     let examined_once = first.examined_entries();
     drop(first);
     req.paths.push(root.path().join("source"));
-    let found = collect_with_hash(&req, &RunControl::default(), |_| 0).unwrap();
+    let found = collect_with_hash(&req, &RunControl::default(), false, |_| 0).unwrap();
     assert_eq!(found.state(), CollectionState::Collected);
     assert_eq!(found.roots.len(), 2);
     assert_eq!(found.examined_entries(), 2 * examined_once);
@@ -386,7 +366,7 @@ fn duplicate_walked_file_prefers_the_nearer_selected_directory() {
     for paths in [["source", "source/nested"], ["source/nested", "source"]] {
         let mut req = request(root.path(), OutputLocation::BesideSource);
         req.paths = paths.map(PathBuf::from).to_vec();
-        let found = collect_with_hash(&req, &RunControl::default(), |_| 0).unwrap();
+        let found = collect_with_hash(&req, &RunControl::default(), false, |_| 0).unwrap();
         assert!(found.collection_complete());
         assert_eq!(found.items().len(), 1);
         let selected = found.request_index(0).unwrap();
@@ -404,7 +384,7 @@ fn colliding_hashes_do_not_evict_a_source_before_its_next_observation() {
     }
     let mut req = request(root.path(), OutputLocation::BesideSource);
     req.paths = vec!["a.eml".into(), "b.eml".into(), root.path().join("a.eml")];
-    let found = collect_with_hash(&req, &RunControl::default(), |_| 0).unwrap();
+    let found = collect_with_hash(&req, &RunControl::default(), false, |_| 0).unwrap();
     assert!(found.collection_complete());
     assert_eq!(found.items().len(), 2);
     assert_eq!(found.request_index(0), Some(2));
@@ -419,7 +399,7 @@ fn changed_signature_for_one_parent_and_basename_keeps_the_original_version_and_
     let mut req = request(root.path(), OutputLocation::BesideSource);
     req.paths = vec!["source/a.eml".into(), "source".into()];
     let changed = std::cell::Cell::new(false);
-    let found = collect_with_hash(&req, &RunControl::default(), |path| {
+    let found = collect_with_hash(&req, &RunControl::default(), false, |path| {
         if Path::new(path).file_name() == Some(OsStr::new("source")) && !changed.replace(true) {
             std::fs::write(root.path().join("source/a.eml"), b"replacement").unwrap();
         }

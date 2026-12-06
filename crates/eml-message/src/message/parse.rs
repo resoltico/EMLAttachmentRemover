@@ -41,17 +41,40 @@ struct Parser<'a, 'c> {
     parameters: usize,
 }
 impl Parser<'_, '_> {
+    fn mailbox_root(&self) -> Option<Option<String>> {
+        self.frames
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, frame)| {
+                let node = &self.message.nodes[frame.id];
+                let prefix = &self.message.input[node.envelope.clone()];
+                let prefix = prefix.strip_prefix(b"\xef\xbb\xbf").unwrap_or(prefix);
+                if !node.root || !prefix.starts_with(b"From ") {
+                    return None;
+                }
+                Some(
+                    index.checked_sub(1).and_then(|parent| {
+                        self.message.nodes[self.frames[parent].id].section.clone()
+                    }),
+                )
+            })
+    }
+
     fn matched(&self, span: Span) -> Result<Option<(usize, bool)>, PreparationError> {
         self.active.matches(&self.message.input[span], self.control)
     }
     fn headers(
         &mut self,
         start: usize,
-        envelope_allowed: bool,
         root: bool,
     ) -> Result<(Vec<Field>, Span, Span), PreparationError> {
         let mut envelope = start..start;
-        if envelope_allowed
+        if root {
+            self.cursor.skip_bom();
+            envelope.end = self.cursor.offset;
+        }
+        if root
             && let Some(first) = self.cursor.peek(self.control)?
             && self.message.input[first.content.clone()].starts_with(b"From ")
             && let Some(next) = self.cursor.peek_following(self.control)?
@@ -63,8 +86,10 @@ impl Parser<'_, '_> {
         let header_start = self.cursor.offset;
         let mut fields: Vec<Field> = Vec::new();
         let mut bytes_used = 0usize;
+        let mut line_number = 0;
         while let Some(current) = self.cursor.peek(self.control)? {
             self.control.checkpoint()?;
+            line_number += 1;
             if self.matched(current.content.clone())?.is_some() {
                 break;
             }
@@ -101,8 +126,12 @@ impl Parser<'_, '_> {
                 previous.value.extend_from_slice(bytes);
                 previous.span.end = end;
             } else {
-                let colon =
-                    colon.ok_or_else(|| malformed("Invalid line after MIME headers began"))?;
+                let colon = colon.ok_or_else(|| {
+                    crate::error(
+                        Refusal::HeaderSyntax { line: line_number },
+                        "Invalid line after MIME headers began",
+                    )
+                })?;
                 if fields.len() >= 4096 || self.fields >= 65_536 {
                     return Err(limit());
                 }
@@ -124,7 +153,6 @@ impl Parser<'_, '_> {
         depth: usize,
         source_section: Option<String>,
         root: bool,
-        envelope_allowed: bool,
         default: &str,
     ) -> Result<usize, PreparationError> {
         let location = source_section.clone();
@@ -137,7 +165,7 @@ impl Parser<'_, '_> {
             crate::work_bounds::record(crate::work_bounds::Work::Node, 1, self.control)?;
             let start = self.cursor.offset;
             let (fields, separator, envelope) = self
-                .headers(start, envelope_allowed, root)
+                .headers(start, root)
                 .map_err(|e| located(e, source_section.clone()))?;
             // A message root must establish header syntax. Ordinary MIME parts
             // can omit fields; their default media type comes from the container.
@@ -221,7 +249,7 @@ impl Parser<'_, '_> {
             }
             let prefix = self.message.nodes[id].section.clone();
             let child = self
-                .shallow(depth + 1, prefix.clone(), true, false, "text/plain")
+                .shallow(depth + 1, prefix.clone(), true, "text/plain")
                 .map_err(|e| located(e, prefix.clone()))?;
             if !self.message.nodes[child].media.starts_with("multipart/") {
                 self.message.nodes[child].section = Some(section(prefix.as_deref(), 1));
@@ -411,7 +439,7 @@ impl Parser<'_, '_> {
             number,
         ));
         let child = self
-            .shallow(depth + 1, source_section.clone(), false, false, default)
+            .shallow(depth + 1, source_section.clone(), false, default)
             .map_err(|e| located(e, source_section))?;
         let Body::Multipart(multi) = &mut self.frames[owner].body else {
             unreachable!()
@@ -452,25 +480,6 @@ pub(crate) fn parse<'a>(
     input: &'a [u8],
     control: &RunControl,
 ) -> Result<Message<'a>, PreparationError> {
-    if input.starts_with(b"From ") {
-        let mut cursor = PhysicalCursor::new(input);
-        let mut blank = false;
-        while let Some(line) = cursor.peek(control)? {
-            let bytes = &input[line.content.clone()];
-            if blank
-                && bytes.starts_with(b"From ")
-                && let Some(next) = cursor.peek_following(control)?
-                && field_colon(&input[next.content], control)?.is_some()
-            {
-                return Err(crate::error(
-                    Refusal::MailboxFile,
-                    "Input contains several mailbox messages",
-                ));
-            }
-            blank = bytes.is_empty();
-            cursor.consume();
-        }
-    }
     let mut parser = Parser {
         message: Message {
             input,
@@ -484,10 +493,28 @@ pub(crate) fn parse<'a>(
         header_bytes: 0,
         parameters: 0,
     };
-    let root = parser.shallow(1, None, true, true, "text/plain")?;
+    let root = parser.shallow(1, None, true, "text/plain")?;
     parser.push(root, 1, false)?;
     while let Some(line) = parser.cursor.peek(control)? {
         control.checkpoint()?;
+        let start = line.content.start;
+        if input[line.content.clone()].starts_with(b"From ") {
+            let previous = previous_terminator(input, start, 0);
+            let blank = previous != start && previous_terminator(input, previous, 0) != previous;
+            if blank
+                && let Some(section) = parser.mailbox_root()
+                && let Some(next) = parser.cursor.peek_following(control)?
+                && field_colon(&input[next.content], control)?.is_some()
+            {
+                return Err(located(
+                    crate::error(
+                        Refusal::MailboxFile,
+                        "Input contains several mailbox messages",
+                    ),
+                    section,
+                ));
+            }
+        }
         let delimiter = parser.matched(line.content.clone())?;
         parser.cursor.consume();
         if let Some((owner, closing)) = delimiter {

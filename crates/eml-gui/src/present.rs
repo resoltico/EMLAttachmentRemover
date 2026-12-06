@@ -13,6 +13,7 @@ use std::{collections::HashMap, path::PathBuf};
 pub(crate) enum RowStatus {
     Settled(Outcome),
     Waiting,
+    Copying,
     Missing,
     StartFailed,
 }
@@ -21,6 +22,7 @@ impl RowStatus {
         match self {
             Self::Settled(o) => o.label(),
             Self::Waiting => words::WAITING,
+            Self::Copying => words::COPYING,
             Self::Missing => words::MISSING,
             Self::StartFailed => words::START_FAILED,
         }
@@ -29,6 +31,7 @@ impl RowStatus {
         match self {
             Self::Settled(o) => o.explanation(),
             Self::Waiting => words::WAITING_DETAIL,
+            Self::Copying => words::COPYING_DETAIL,
             Self::Missing => words::MISSING_DETAIL,
             Self::StartFailed => words::LAUNCH_FAILED,
         }
@@ -36,7 +39,7 @@ impl RowStatus {
     pub(crate) fn severity(self) -> Severity {
         match self {
             Self::Settled(o) => o.severity(),
-            Self::Waiting => Severity::Pending,
+            Self::Waiting | Self::Copying => Severity::Pending,
             Self::Missing => Severity::Neutral,
             Self::StartFailed => Severity::Failure,
         }
@@ -184,7 +187,14 @@ pub(super) fn rows(batch: &Batch) -> Vec<Row> {
             if batch.state() == State::Removing {
                 return RowStatus::Waiting;
             }
-            if batch.state() == State::Stopped {
+            let refused = slot.report.as_ref().is_some_and(|handle| {
+                handle.with_report(|report| {
+                    report
+                        .summary()
+                        .is_some_and(|summary| summary.run_error().is_some())
+                })
+            });
+            if batch.state() == State::Stopped || refused {
                 return RowStatus::Settled(Outcome::NotProcessed);
             }
             if slot.launch_error {
@@ -205,7 +215,7 @@ pub(super) fn rows(batch: &Batch) -> Vec<Row> {
                 RowStatus::Settled(Outcome::Unknown)
             }
         });
-    let mut rows = HashMap::new();
+    let mut rows: HashMap<PathBuf, Row> = HashMap::new();
     for (kind, handle, previous) in [
         (
             Kind::Check,
@@ -223,6 +233,46 @@ pub(super) fn rows(batch: &Batch) -> Vec<Row> {
             continue;
         };
         handle.with_report(|report| {
+            if !previous && let Some(start) = report.start() {
+                for source in start.known.iter() {
+                    let key = source.native.clone();
+                    let status = if kind == Kind::Create {
+                        if batch.state() == State::Removing && report.copying == Some(source.index)
+                        {
+                            RowStatus::Copying
+                        } else {
+                            absent_create_status.unwrap_or(RowStatus::Waiting)
+                        }
+                    } else if report
+                        .summary()
+                        .is_some_and(|summary| summary.run_error().is_some())
+                    {
+                        RowStatus::Settled(Outcome::NotProcessed)
+                    } else {
+                        RowStatus::Waiting
+                    };
+                    if let Some(row) = rows.get_mut(&key) {
+                        if kind == Kind::Create
+                            && row.kind == Kind::Check
+                            && (status == RowStatus::Settled(Outcome::NotProcessed)
+                                || !row.item.outcome().severity().is_problem())
+                        {
+                            row.status = status;
+                        }
+                    } else {
+                        rows.insert(
+                            key.clone(),
+                            Row {
+                                key,
+                                item: source.unobserved(),
+                                kind,
+                                status,
+                                copy: None,
+                            },
+                        );
+                    }
+                }
+            }
             for (index, item) in report.items().iter().enumerate() {
                 let Some(key) = report.source_path(index) else {
                     continue;
@@ -244,11 +294,20 @@ pub(super) fn rows(batch: &Batch) -> Vec<Row> {
                 if previous && !matches!(batch.state(), State::Removing) {
                     continue;
                 }
+                let mut item = item.clone();
+                if let Some(previous_row) = rows.get(&key)
+                    && kind == Kind::Create
+                    && item.source_bytes.is_none()
+                {
+                    item.source_bytes = previous_row.item.source_bytes;
+                    item.copy_bytes = previous_row.item.copy_bytes;
+                    item.removed.clone_from(&previous_row.item.removed);
+                }
                 rows.insert(
                     key.clone(),
                     Row {
                         key,
-                        item: item.clone(),
+                        item,
                         kind,
                         status,
                         copy: (kind == Kind::Create)
@@ -364,9 +423,7 @@ impl crate::DesktopController {
                     row.item.removed.len(),
                     row.item
                         .source_bytes
-                        .as_ref()
-                        .copied()
-                        .zip(row.item.copy_bytes.as_ref().copied()),
+                        .map(|_| row.item.removed.iter().map(|part| part.bytes).sum()),
                 )
             }),
             0,
@@ -386,16 +443,31 @@ impl crate::DesktopController {
                     .with_report(crate::worker::RunReport::settled_totals)
             })
             .flatten();
-        let header = wording::header(
+        let skipped = r
+            .batch
+            .create
+            .as_ref()
+            .or(r.batch.check.as_ref())
+            .and_then(|s| s.report.as_ref())
+            .and_then(|h| h.with_report(|report| report.start().map(|s| s.skipped)))
+            .and_then(eml_core::vocabulary::skipped_summary);
+        let mut header = wording::header(
             &r.batch,
             &totals,
             inventory,
             stopped_totals.as_ref(),
+            done,
             run_failure(&r.batch).as_ref(),
             rows.iter()
                 .filter(|r| r.status == RowStatus::Missing)
                 .count(),
         );
+        if let Some(skipped) = skipped {
+            if !header.summary.is_empty() {
+                header.summary.push_str(" · ");
+            }
+            header.summary.push_str(&skipped);
+        }
         let visible: Vec<_> = rows
             .iter()
             .filter(|row| !r.batch.problems_only || row.problem())
@@ -413,7 +485,6 @@ impl crate::DesktopController {
                     .item
                     .removed
                     .iter()
-                    .filter(|_| !(row.status.severity() == Severity::Failure))
                     .take(2)
                     .map(wording::attachment_name)
                     .collect();
@@ -432,10 +503,18 @@ impl crate::DesktopController {
                 let size_text = row.size_text();
                 let description = wording::row_description(
                     &folder,
-                    (!(row.status.severity() == Severity::Failure))
-                        .then_some(row.item.removed.len()),
+                    row.item.source_bytes.map(|_| row.item.removed.len()),
                     &size_text,
                 );
+                let attachments = if row.item.source_bytes.is_none() {
+                    wording::UNKNOWN_ATTACHMENTS.into()
+                } else if row.item.removed.is_empty() {
+                    wording::NO_ATTACHMENTS_CHIP.into()
+                } else {
+                    eml_core::vocabulary::attachment_count(row.item.removed.len())
+                };
+                let accessible_label =
+                    wording::row_accessible_label(&name, row.label(), &attachments);
                 EmailRow {
                     source_size: row
                         .item
@@ -455,6 +534,7 @@ impl crate::DesktopController {
                         && row.item.source_bytes.as_ref().is_some()
                         && row.item.copy_bytes.as_ref().is_some(),
                     description: description.into(),
+                    accessible_label: accessible_label.into(),
                     has_chips: !names.is_empty(),
                     key: row_key(&row.key).into(),
                     name: name.into(),
@@ -466,22 +546,9 @@ impl crate::DesktopController {
                         .into(),
                     folder_suffix: folder.rsplit('/').next().unwrap_or(&folder).into(),
                     folder: folder.into(),
-                    chip1: names
-                        .first()
-                        .cloned()
-                        .unwrap_or_else(|| {
-                            if row.status.severity() == Severity::Failure {
-                                "—"
-                            } else {
-                                wording::NO_ATTACHMENTS_CHIP
-                            }
-                            .into()
-                        })
-                        .into(),
+                    chip1: names.first().cloned().unwrap_or(attachments).into(),
                     chip2: names.get(1).cloned().unwrap_or_default().into(),
-                    more: if !(row.status.severity() == Severity::Failure)
-                        && row.item.removed.len() > 2
-                    {
+                    more: if row.item.removed.len() > 2 {
                         format!("+{}", row.item.removed.len() - 2)
                     } else {
                         String::new()
@@ -594,14 +661,7 @@ impl crate::DesktopController {
             primary: if state == State::Stopped {
                 eml_core::vocabulary::CONTINUE_COPY.into()
             } else {
-                eml_core::vocabulary::remove_attachments_label(inventory.and_then(|(total, _)| {
-                    eml_core::vocabulary::create_scope(
-                        total as usize,
-                        rows.iter().map(|r| r.item.outcome()),
-                        run_failure(&r.batch).as_ref(),
-                    )
-                }))
-                .into()
+                eml_core::vocabulary::remove_attachments_label().into()
             },
             footer_notice: {
                 let unavailable = folder_notice(&r.batch);
@@ -661,6 +721,7 @@ impl crate::DesktopController {
                 .into(),
             filtered: r.batch.problems_only,
             quit: r.quit,
+            confirm_ingress: self.pending_ingress.borrow().is_some() && !r.quit,
             quit_committed: r.quitting,
             export_running: r.export.is_some(),
             stopping,

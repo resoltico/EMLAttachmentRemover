@@ -7,7 +7,10 @@ fn metadata(parameters: &str) -> Option<String> {
     let result = prepare_message(wire.as_bytes(), &RunControl::default()).unwrap();
     assert_eq!(result.removed().len(), 1);
     assert_eq!(result.removed()[0].reason, RemovalReason::Attachment);
-    result.removed()[0].filename.clone()
+    result.removed()[0]
+        .filename
+        .as_ref()
+        .map(|name| name.to_string_lossy().into_owned())
 }
 #[test]
 fn declared_display_charsets_and_encoded_words() {
@@ -52,11 +55,11 @@ fn display_forms_follow_first_occurrence_without_duplicate_fallback() {
 fn display_controls_and_scalar_limit() {
     assert_eq!(
         metadata("filename=\"a\0b\u{0085}c\u{007f}.pdf\""),
-        Some("abc.pdf".into())
+        Some("a\0b\u{0085}c\u{007f}.pdf".into())
     );
     let symbols = "😀".repeat(256);
     let name = metadata(&format!("filename=\"{symbols}\"")).unwrap();
-    assert_eq!(name, "😀".repeat(255));
+    assert_eq!(name, symbols);
     assert_eq!(
         metadata("filename=\"quote\\\"back\\\\slash.pdf\""),
         Some("quote\"back\\slash.pdf".into())
@@ -68,7 +71,7 @@ fn display_comments_and_malformed_encoded_prefixes_are_bounded() {
     assert_eq!(metadata("filename=a(comment)b.pdf"), Some("a b.pdf".into()));
     let malformed = "=?a?B?x".repeat(16_000);
     let result = metadata(&format!("filename=\"{malformed}\"")).unwrap();
-    assert_eq!(result, malformed.chars().take(255).collect::<String>());
+    assert_eq!(result, malformed);
 }
 #[test]
 fn adjacent_encoded_words_suppress_only_interword_lws() {
@@ -100,11 +103,9 @@ fn invalid_encoded_word_syntax_remains_literal() {
         "=?UTF-8?Q?=XX?=",
         &overlong,
     ] {
-        // Display sanitation removes HT even in an otherwise preserved invalid word.
-        let expected = value.replace('\t', "");
         assert_eq!(
             metadata(&format!("filename=\"{value}\"")).as_deref(),
-            Some(expected.as_str())
+            Some(value)
         );
     }
 }
@@ -125,7 +126,7 @@ fn encoded_word_exact_75_byte_boundary_and_empty_b_word() {
 fn invalid_charset_tokens_stay_literal_and_preserve_neighboring_lws() {
     for (value, expected) in [
         ("=? UTF-8?Q?x?=", "=? UTF-8?Q?x?="),
-        ("=?UTF-8\t?Q?x?=", "=?UTF-8?Q?x?="),
+        ("=?UTF-8\t?Q?x?=", "=?UTF-8\t?Q?x?="),
         ("=??Q?x?=", "=??Q?x?="),
         ("=?UTF-8?Q?a?= =? UTF-8?Q?x?=", "a =? UTF-8?Q?x?="),
     ] {

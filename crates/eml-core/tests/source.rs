@@ -59,8 +59,11 @@ fn actual_source_prepares_independent_golden_and_keeps_the_original_file_held() 
     assert_eq!(prepared.source_length(), INPUT.len() as u64);
     assert_eq!(prepared.message().removed().len(), 1);
     assert_eq!(
-        prepared.message().removed()[0].filename.as_deref(),
-        Some("report.pdf")
+        prepared.message().removed()[0]
+            .filename
+            .as_ref()
+            .map(|name| name.as_bytes()),
+        Some(b"report.pdf".as_slice())
     );
     prepared.revalidate().unwrap();
     assert_eq!(fs::read(&path).unwrap(), INPUT);

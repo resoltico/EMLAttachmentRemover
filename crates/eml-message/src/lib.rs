@@ -44,6 +44,11 @@ impl RunControl {
 pub enum Refusal {
     /// Required MIME syntax or structure is ambiguous or damaged.
     Malformed,
+    /// A physical line in the header block is invalid.
+    HeaderSyntax {
+        /// One-based line number within the header block.
+        line: usize,
+    },
     /// The root did not establish email header syntax.
     NotEmail,
     /// A mailbox envelope contains several messages.
@@ -137,6 +142,31 @@ impl std::fmt::Display for RemovalReason {
         f.write_str(self.as_str())
     }
 }
+/// Decoded filename bytes. Undecodable bytes stay available for human display.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Filename(Vec<u8>);
+impl Filename {
+    /// Borrow the decoded UTF-8 and any undecodable bytes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// The Unicode projection used by the protocol.
+    pub fn to_string_lossy(&self) -> std::borrow::Cow<'_, str> {
+        String::from_utf8_lossy(&self.0)
+    }
+}
+impl From<&str> for Filename {
+    fn from(value: &str) -> Self {
+        Self(value.as_bytes().to_vec())
+    }
+}
+impl From<Vec<u8>> for Filename {
+    fn from(value: Vec<u8>) -> Self {
+        Self(value)
+    }
+}
+
 /// Bounded display metadata describing one source decision, not a destination path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemovedPart {
@@ -144,8 +174,8 @@ pub struct RemovedPart {
     pub section: String,
     /// Lowercase MIME media type.
     pub content_type: String,
-    /// Sanitized display name, never used for filesystem operations.
-    pub filename: Option<String>,
+    /// Decoded filename, never used for filesystem operations.
+    pub filename: Option<Filename>,
     /// Entity-content bytes, excluding multipart delimiter and framing.
     pub bytes: u64,
     /// Exactly one policy reason.

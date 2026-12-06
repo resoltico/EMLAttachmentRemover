@@ -13,6 +13,7 @@ pub(super) fn header(
     totals: &BatchTotals,
     inventory: Option<(u32, bool)>,
     stopped_totals: Option<&BatchTotals>,
+    checked: usize,
     failure: Option<&eml_core::OperationFailure>,
     missing: usize,
 ) -> Header {
@@ -21,7 +22,11 @@ pub(super) fn header(
     let pill = if problems == 0 {
         String::new()
     } else {
-        totals.problem_label()
+        if batch.problems_only {
+            "Show all emails".into()
+        } else {
+            "Show problems only".into()
+        }
     };
     let incomplete_create = batch
         .create
@@ -49,7 +54,7 @@ pub(super) fn header(
                     vec![
                         format!(
                             "{} of {} checked",
-                            eml_core::vocabulary::format_count(totals.emails),
+                            eml_core::vocabulary::format_count(checked),
                             eml_core::vocabulary::format_count(n as usize)
                         ),
                         "nothing is written yet".into(),
@@ -66,7 +71,23 @@ pub(super) fn header(
                 },
                 failure,
             );
-            (h.verdict, h.parts)
+            let mut parts = h.parts;
+            if let Some(count) = total
+                .and_then(|total| {
+                    eml_core::vocabulary::create_scope(
+                        total as usize,
+                        totals
+                            .counts
+                            .iter()
+                            .flat_map(|(outcome, count)| std::iter::repeat_n(*outcome, *count)),
+                        failure,
+                    )
+                })
+                .filter(|count| *count > 0)
+            {
+                parts.insert(0, eml_core::vocabulary::emails_to_copy(count));
+            }
+            (h.verdict, parts)
         }
         State::Removing => (
             "Removing attachments…".into(),
@@ -91,11 +112,7 @@ pub(super) fn header(
     };
     Header {
         title,
-        summary: if batch.problems_only {
-            eml_core::vocabulary::showing_results(problems, totals.emails, &parts.join(" · "))
-        } else {
-            parts.join(" · ")
-        },
+        summary: parts.join(" · "),
         problems: pill,
     }
 }
@@ -118,7 +135,9 @@ pub(super) fn estimate(seconds: Option<u64>) -> String {
 
 pub(super) fn controls() -> crate::AppWords {
     crate::AppWords {
-        showing_problems: eml_core::vocabulary::SHOWING_PROBLEMS.into(),
+        new_batch_title: "Start a new batch?".into(),
+        new_batch_body: "The current results and report will be cleared.".into(),
+        start_new_batch: "Start New Batch".into(),
         about_title: format!("About {product}", product = eml_core::product::DISPLAY_NAME).into(),
         version_prefix: "Version ".into(),
         select_all: "Select All".into(),
@@ -184,7 +203,7 @@ pub(super) const NEXT_TO: &str = "Next to originals";
 pub(super) const ABSOLUTE_REPORT: &str = "Choose an absolute report path.";
 #[cfg(feature = "native")]
 pub(super) const LAUNCH_HELP: &str = "\
-Usage: EMLAttachmentRemover [PATH ...]
+Usage: EMLAttachmentRemover [PATH …]
 
 Starts the desktop app and opens each PATH.
 
@@ -194,8 +213,8 @@ Options:
 ";
 
 pub(super) const SETTINGS_UNREADABLE: &str =
-    "Saved settings couldn't be read. Choose a save option to replace them.";
-pub(super) const SETTINGS_UNSAVED: &str = "Settings couldn't be saved. Your choices apply for this session. Choose a save option to try again.";
+    "Saved settings couldn’t be read. Choose a save option to replace them.";
+pub(super) const SETTINGS_UNSAVED: &str = "Settings couldn’t be saved. Your choices apply for this session. Choose a save option to try again.";
 pub(super) fn footer(state: State) -> String {
     match state {
         State::Stopped => "Continue checks existing copies and saves the remaining copies.".into(),
@@ -238,12 +257,7 @@ pub(super) fn row_description(folder: &str, count: Option<usize>, size: &str) ->
 pub(super) const OPENING: &str = "Opening…";
 
 pub(super) fn attachment_name(part: &eml_core::RemovedPart) -> String {
-    eml_core::display::DisplayText::new(eml_core::vocabulary::part_name(
-        part.filename.as_deref(),
-        part.reason,
-        &part.content_type,
-    ))
-    .to_string()
+    eml_core::vocabulary::part_name(part).to_string()
 }
 pub(super) const WAITING: &str = "Waiting";
 pub(super) const WAITING_DETAIL: &str = "Waiting to be copied.";
@@ -314,14 +328,31 @@ pub(super) fn failure_details(error: &eml_core::OperationFailure) -> String {
         .native_diagnostic()
         .map(|n| format!(" ({n})"))
         .unwrap_or_default();
-    format!(
+    let mut details = format!(
         "{}: {}\n{}: {}\n{}: {detail}{native}\n",
         fields::CODE,
         error.code(),
         fields::PHASE,
         error.phase(),
         fields::DETAIL
-    )
+    );
+    if let Some(cleanup) = error.cleanup() {
+        use std::fmt::Write as _;
+        let _ = writeln!(
+            details,
+            "{}: {}",
+            fields::CLEANUP,
+            eml_core::vocabulary::cleanup_label(cleanup.state)
+        );
+        if let Some(code) = cleanup.native_code {
+            let _ = writeln!(details, "{}: {code}", fields::NATIVE_CODE);
+        }
+        if let Some(name) = &cleanup.residual_name {
+            let path = eml_core::display::DisplayPath::new(std::path::Path::new(name));
+            let _ = writeln!(details, "{}: {path}", fields::RESIDUAL_RESOURCE);
+        }
+    }
+    details
 }
 
 /// The project notice owns the copyright statement; the UI only selects it.
@@ -348,4 +379,12 @@ fn estimate_wording_covers_unknown_subminute_and_rounded_minutes() {
 #[test]
 fn suggested_report_name_keeps_the_supplied_date_and_jsonl_suffix() {
     assert_eq!(report_filename("2026-01-02"), "EML emails 2026-01-02.jsonl");
+}
+
+pub(super) const COPYING: &str = "Copying…";
+pub(super) const COPYING_DETAIL: &str = "Processing this email.";
+pub(super) const UNKNOWN_ATTACHMENTS: &str = "—";
+
+pub(super) fn row_accessible_label(name: &str, status: &str, attachments: &str) -> String {
+    format!("{name}, {status}, {attachments}")
 }

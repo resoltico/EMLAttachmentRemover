@@ -1,0 +1,11 @@
+Content-Type: multipart/mixed; boundary=B
+
+--B
+
+body
+--B
+Content-Type: text/plain
+Content-Disposition: inline; filename*=UTF-8''caf%C3%A9.txt
+
+notes
+--B--

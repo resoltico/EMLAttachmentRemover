@@ -9,7 +9,7 @@ use eml_protocol::{BoundedEventBuffer, MAX_LINE_BYTES};
 use std::io::{self, Write};
 const LABEL_WIDTH: usize = 24;
 const PATH_COLUMN: usize = LABEL_WIDTH + 1;
-type HumanItem = (Outcome, usize, Option<(u64, u64)>);
+type HumanItem = (Outcome, usize, Option<u64>);
 pub(crate) struct HumanSink<W> {
     writer: W,
     failed: bool,
@@ -70,7 +70,7 @@ impl<W: Write> EventSink for HumanSink<W> {
                     self.items.push((
                         Outcome::from(facts.as_ref().unwrap(), parts),
                         parts,
-                        data.map(|d| (d.source_bytes, d.copy_bytes)),
+                        data.map(|d| d.removed.iter().map(|part| part.bytes).sum()),
                     ));
                 }
                 Event::Summary(_) => {}
@@ -120,6 +120,15 @@ fn write_cleanup(writer: &mut impl Write, cleanup: &eml_core::CleanupReceipt) ->
     }
     writeln!(writer, "]")
 }
+fn inventory_refusal(error: Option<&eml_core::OperationFailure>) -> bool {
+    error.is_some_and(|failure| {
+        matches!(
+            failure.code(),
+            eml_core::ErrorCode::OutputOverlap | eml_core::ErrorCode::InputLimitExceeded
+        )
+    })
+}
+
 fn write_human(
     writer: &mut impl Write,
     event: &Event<'_>,
@@ -128,23 +137,33 @@ fn write_human(
     checking: bool,
 ) -> io::Result<()> {
     match event {
-        Event::Start(value) => writeln!(
-            writer,
-            "{} {} — {}{}{}",
-            env!("CARGO_PKG_NAME"),
-            eml_core::product::VERSION_WITH_REVISION.as_str(),
-            value.inventory_label(),
-            if value.dry_run {
-                " · check only, nothing is written"
-            } else {
-                ""
-            },
-            if value.collection_complete {
+        Event::Start(value) => {
+            let inventory = if inventory_refusal(value.run_error.as_ref()) {
                 String::new()
             } else {
-                format!(" · {}", eml_core::vocabulary::COLLECTION_INCOMPLETE_NOTICE)
+                format!(" — {}", eml_core::vocabulary::email_count(value.total))
+            };
+            writeln!(
+                writer,
+                "{} {}{inventory}{}{}",
+                env!("CARGO_PKG_NAME"),
+                eml_core::product::VERSION_WITH_REVISION.as_str(),
+                if value.dry_run {
+                    " · check only, nothing is written"
+                } else {
+                    ""
+                },
+                if value.collection_complete || value.run_error.is_some() {
+                    String::new()
+                } else {
+                    format!(" · {}", eml_core::vocabulary::COLLECTION_INCOMPLETE_NOTICE)
+                }
+            )?;
+            if let Some(summary) = eml_core::vocabulary::skipped_summary(value.skipped) {
+                writeln!(writer, "{summary}")?;
             }
-        ),
+            Ok(())
+        }
         Event::Item(value) => write_item(writer, value),
         Event::Summary(value) => {
             let counts = value.counts();
@@ -179,25 +198,29 @@ fn write_human(
                 value.run_error(),
             );
             let mut summary = headline.verdict;
-            if !headline.parts.is_empty() {
+            if !headline.parts.is_empty() && !inventory_refusal(value.run_error()) {
                 summary += " · ";
                 summary += &headline.parts.join(" · ");
             }
-            writeln!(
-                writer,
-                "{}. Exit {}{}",
-                summary,
-                crate::cli::status(value.result()),
-                if value.interrupted() {
-                    "; interrupted"
-                } else {
-                    ""
-                }
-            )?;
-            if let Some(error) = value.run_error().filter(|e| {
-                e.code() != eml_core::ErrorCode::InputAdmissionFailed || items.is_empty()
-            }) {
+            if let Some(error) = value.run_error() {
+                writeln!(writer, "{summary}. {}", error.explanation())?;
                 write_error(writer, error)?;
+                if let Some(cleanup) = error.cleanup() {
+                    write_cleanup(writer, cleanup)?;
+                }
+                writeln!(writer, "Exit {}", crate::cli::status(value.result()))?;
+            } else {
+                writeln!(
+                    writer,
+                    "{}. Exit {}{}",
+                    summary,
+                    crate::cli::status(value.result()),
+                    if value.interrupted() {
+                        "; interrupted"
+                    } else {
+                        ""
+                    }
+                )?;
             }
             Ok(())
         }
@@ -212,8 +235,16 @@ fn write_item(writer: &mut impl Write, value: &eml_core::ItemEvent<'_>) -> io::R
         _ => None,
     };
     write_label(writer, outcome.label_for(failure), value.source.display)?;
-    if outcome.severity() != Severity::Failure
-        && data.is_some_and(|d| !d.removed.is_empty())
+    let conflict = failure.is_some_and(|error| {
+        matches!(
+            error.code(),
+            eml_core::ErrorCode::DestinationExists
+                | eml_core::ErrorCode::DestinationCollision
+                | eml_core::ErrorCode::SourceDestinationAlias
+        )
+    });
+    if (conflict
+        || (outcome.severity() != Severity::Failure && data.is_some_and(|d| !d.removed.is_empty())))
         && let Some(path) = value.destination
     {
         write!(
@@ -238,19 +269,10 @@ fn write_item(writer: &mut impl Write, value: &eml_core::ItemEvent<'_>) -> io::R
     writeln!(writer)?;
     if let Some(data) = data {
         for part in data.removed {
-            let name = eml_core::vocabulary::part_name(
-                part.filename.as_deref(),
-                part.reason,
-                &part.content_type,
-            );
+            let name = eml_core::vocabulary::part_name(part);
             let kind = eml_core::vocabulary::part_kind(part.reason, &part.content_type);
-            write!(
-                writer,
-                "{:PATH_COLUMN$}{}",
-                "",
-                eml_core::display::DisplayText::new(name)
-            )?;
-            if !kind.is_empty() && kind != name {
+            write!(writer, "{:PATH_COLUMN$}{name}", "")?;
+            if !kind.is_empty() && part.filename.is_some() {
                 write!(writer, " ({kind})")?;
             }
             writeln!(writer, " · {}", format_bytes(part.bytes))?;
@@ -448,7 +470,7 @@ mod tests {
         let text = String::from_utf8(sink.human.into_inner()).unwrap();
         assert_eq!(
             text.lines().last().unwrap(),
-            "Stopped · 2 copies saved · 1 not processed. Exit 130; interrupted"
+            "Stopped · 2 copies saved · 1 copied as is · 507 B removed · 1 not processed. Exit 130; interrupted"
         );
     }
     fn root() -> tempfile::TempDir {
@@ -465,27 +487,17 @@ mod tests {
         }
     }
     #[test]
-    fn unavailable_save_folder_is_reported_after_preview_items() {
+    fn unavailable_save_folder_is_refused_before_preview_items() {
         let root = root();
         fs::write(root.path().join("a.eml"), b"Subject: Mail\r\n\r\nBody\r\n").unwrap();
         let mut req = request(root.path(), RunMode::DryRun);
         req.output = OutputLocation::Directory("missing".into());
         let mut sink = HumanSink::new(Vec::new());
-        let outcome = run(&req, &RunControl::default(), &mut sink).unwrap();
-        assert_eq!(
-            outcome.run_error().unwrap().code(),
-            eml_core::ErrorCode::BindFailed
-        );
-        assert_eq!(sink.items.len(), 1);
-        let text = String::from_utf8(sink.into_inner()).unwrap();
-        assert!(
-            text.lines()
-                .last()
-                .unwrap()
-                .trim_start()
-                .starts_with("[Code: BIND_FAILED"),
-            "{text}"
-        );
+        assert!(matches!(
+            run(&req, &RunControl::default(), &mut sink),
+            Err(eml_core::InvalidRequest::OutputDirectory { .. })
+        ));
+        assert!(sink.into_inner().is_empty());
     }
     #[test]
     fn human_output_escapes_unsafe_filename_units_and_reports_real_failure_effect() {
@@ -503,7 +515,8 @@ mod tests {
         assert!(!text.contains('\u{2028}'));
         assert!(!text.contains("No new copy was"));
         assert!(
-            text.contains("No copies saved · 1 can’t be copied. Exit 1"),
+            text.contains("No copies saved · 1 not processed · 1 can’t be copied.")
+                && text.lines().last() == Some("Exit 1"),
             "{text}"
         );
         assert_eq!(
@@ -540,7 +553,7 @@ mod cleanup_tests {
         write_cleanup(&mut output, &receipt).unwrap();
         assert_eq!(
             String::from_utf8(output).unwrap(),
-            "                         [Cleanup: Residual · Native code: 13 · Residual resource: .emlattachmentremover-\\u{202e}.tmp]\n"
+            "                         [Cleanup: Residual · Native code: 13 · Residual resource: .emlattachmentremover-<U+202E>.tmp]\n"
         );
     }
 }

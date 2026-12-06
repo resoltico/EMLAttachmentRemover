@@ -1,2 +1,2 @@
-{"type":"start","protocol":2,"program":"emlattachmentremover","version":"@VERSION@","dry_run":true,"total":4096,"collection_complete":false}
-{"type":"summary","counts":{"created":0,"up_to_date":0,"planned":0,"failed":0,"not_processed":4096},"interrupted":false,"collection_complete":false,"run_error":{"code":"INPUT_LIMIT_EXCEEDED","phase":"collection","detail":"Collected work exceeds the item bound","section":null},"result":"failure"}
+{"type":"start","protocol":2,"program":"emlattachmentremover","version":"@VERSION@","dry_run":true,"total":32768,"collection_complete":false,"skipped":{"hidden":0,"link":0,"generated_copy":0,"other_extension":0}}
+{"type":"summary","counts":{"created":0,"up_to_date":0,"planned":0,"failed":0,"not_processed":32768},"interrupted":false,"collection_complete":false,"run_error":{"code":"INPUT_LIMIT_EXCEEDED","phase":"collection","detail":"Collected work exceeds the item bound","section":null,"cleanup":null},"result":"failure"}

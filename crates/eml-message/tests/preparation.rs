@@ -25,7 +25,7 @@ fn removed(
     RemovedPart {
         section: section.into(),
         content_type: media.into(),
-        filename: filename.map(str::to_owned),
+        filename: filename.map(Into::into),
         bytes,
         reason,
     }
@@ -169,11 +169,17 @@ fn attachment_only_has_no_body() {
     ));
 }
 #[test]
-fn named_text_without_attachment_disposition_is_body() {
+fn named_text_without_attachment_disposition_is_removed() {
     check(
         fixture!("inputs", "10-text-file-without-disposition"),
         fixture!("golden", "10-text-file-without-disposition"),
-        vec![],
+        vec![removed(
+            "2",
+            "text/plain",
+            Some("notes.txt"),
+            51,
+            Reason::Attachment,
+        )],
     );
 }
 #[test]
@@ -289,7 +295,11 @@ fn malformed_control_headers_refuse_without_headerless_fallback() {
     for input in [
         b"Subject: starts\r\nnot a field\r\n\r\nbody".as_slice(),
         b"Subject: starts\r\nContent-Type : text/plain\r\n\r\nbody",
-        b"Content-Type: text/plain\r\nContent-Type: text/plain\r\n\r\nbody",
+    ] {
+        refusal(input, Refusal::HeaderSyntax { line: 2 });
+    }
+    for input in [
+        b"Content-Type: text/plain\r\nContent-Type: text/plain\r\n\r\nbody".as_slice(),
         b"Content-Disposition: attachment (unterminated\r\n\r\nbody",
         b"Content-Type: text/plain junk\r\n\r\nbody",
         b"Content-Disposition: attachment (comment)junk\r\n\r\nbody",
@@ -356,4 +366,111 @@ fn cooperative_preparation_control_is_per_run() {
         PreparationError::Interrupted
     );
     assert!(prepare_message(b"Subject: body\n\nbody", &RunControl::default()).is_ok());
+}
+
+#[test]
+fn field_named_text_and_prefixed_roots() {
+    check(
+        fixture!("inputs", "20-named-plain"),
+        fixture!("golden", "20-named-plain"),
+        vec![removed(
+            "2",
+            "text/plain",
+            Some("sample.bin"),
+            86,
+            Reason::Attachment,
+        )],
+    );
+    check(
+        fixture!("inputs", "21-named-html"),
+        fixture!("golden", "21-named-html"),
+        vec![removed(
+            "2",
+            "text/html",
+            Some("invoice.html"),
+            62,
+            Reason::Attachment,
+        )],
+    );
+    check(
+        fixture!("inputs", "22-extended-filename"),
+        fixture!("golden", "22-extended-filename"),
+        vec![removed(
+            "2",
+            "text/plain",
+            Some("café.txt"),
+            94,
+            Reason::Attachment,
+        )],
+    );
+    check(
+        fixture!("inputs", "23-named-alternative"),
+        fixture!("golden", "23-named-alternative"),
+        vec![removed(
+            "2",
+            "text/html",
+            Some("alternate.html"),
+            95,
+            Reason::Attachment,
+        )],
+    );
+    check(
+        fixture!("inputs", "17-leading-bom"),
+        fixture!("golden", "17-leading-bom"),
+        vec![removed(
+            "2",
+            "application/pdf",
+            Some("report.pdf"),
+            159,
+            Reason::Attachment,
+        )],
+    );
+    check(
+        fixture!("inputs", "25-root-named-text"),
+        fixture!("inputs", "25-root-named-text"),
+        vec![],
+    );
+    check(
+        fixture!("inputs", "26-bom-and-envelope"),
+        fixture!("inputs", "26-bom-and-envelope"),
+        vec![],
+    );
+    check(
+        fixture!("inputs", "27-forwarded-envelope"),
+        fixture!("inputs", "27-forwarded-envelope"),
+        vec![],
+    );
+    check(
+        fixture!("inputs", "28-forwarded-bom"),
+        fixture!("inputs", "28-forwarded-bom"),
+        vec![],
+    );
+    for (name, input, kind, section) in [
+        (
+            "only named",
+            fixture!("inputs", "24-only-named-text"),
+            Refusal::NoBody,
+            None,
+        ),
+        (
+            "forwarded mailbox",
+            fixture!("inputs", "29-forwarded-mailbox"),
+            Refusal::MailboxFile,
+            Some("2"),
+        ),
+    ] {
+        let Err(PreparationError::Refused {
+            kind: observed,
+            section: observed_section,
+            ..
+        }) = prepare_message(input, &RunControl::default())
+        else {
+            panic!("{name} should be refused");
+        };
+        assert_eq!(
+            (observed, observed_section.as_deref()),
+            (kind, section),
+            "{name}"
+        );
+    }
 }

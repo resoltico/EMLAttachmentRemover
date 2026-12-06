@@ -229,17 +229,19 @@ pub(crate) fn write(app: bool, target: &str, out: &Path) -> Result<()> {
     let slint_notice = app.then(reviewed_slint_notice).transpose()?;
     tool("cargo-about", "cargo_about")?;
     let package = if app { "eml-gui" } else { "eml-cli" };
+    let mut config = tempfile::Builder::new()
+        .suffix(".toml")
+        .tempfile_in(out.parent().ok_or("Notice output has no parent")?)?;
+    config.write_all(&fs::read("legal/about.toml")?)?;
+    if target.ends_with("-windows-msvc") {
+        config.write_all(&fs::read("legal/about-windows.toml")?)?;
+    }
+    config.flush()?;
     let mut command = Command::new("cargo");
     command
-        .args([
-            "about",
-            "generate",
-            "--fail",
-            "--locked",
-            "--config",
-            "legal/about.toml",
-            "--manifest-path",
-        ])
+        .args(["about", "generate", "--fail", "--locked", "--config"])
+        .arg(config.path())
+        .arg("--manifest-path")
         .arg(format!("crates/{package}/Cargo.toml"));
     command.args(["--target", target]);
     if app {
@@ -250,8 +252,17 @@ pub(crate) fn write(app: bool, target: &str, out: &Path) -> Result<()> {
         ]);
     }
     command.arg("legal/about.hbs");
-    // Keep cargo-about's diagnostics visible, including incomplete license sources.
-    let result = command.stderr(std::process::Stdio::inherit()).output()?;
+    let result = command.output()?;
+    std::io::stderr().lock().write_all(&result.stderr)?;
+    if String::from_utf8_lossy(&result.stderr)
+        .lines()
+        .any(|line| line.contains("not present in the graph"))
+    {
+        return Err(
+            "cargo-about found a clarification for a crate outside this product’s dependency graph"
+                .into(),
+        );
+    }
     if !result.status.success() {
         return Err(format!("cargo-about failed: {}", result.status).into());
     }

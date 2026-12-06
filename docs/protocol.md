@@ -25,19 +25,24 @@ encodings are refused. Display strings never supply operational paths.
 Core validates native path bounds before I/O; the CLI also checks prerequisites
 before starting a stream. At most 4,096 explicit paths and 4 MiB of native input
 path bytes are admitted. Each expression is bounded by 32,768 native units and
-256 components. See [architecture](architecture.md) for collection limits.
+256 components. A request requires at least one path, and path expressions must
+be nonempty. See [architecture](architecture.md) for collection limits.
 
 ## Events
 
 | Type | Required fields after `type` |
 |---|---|
-| `start` | `protocol`, `program`, `version`, `dry_run`, `total`, `collection_complete` |
+| `start` | `protocol`, `program`, `version`, `dry_run`, `total`, `collection_complete`, `skipped` |
 | `item` | `index`, `source`, `status`, `destination`, `source_bytes`, `copy_bytes`, `removed`, `stripped_fields`, `plan`, `publication`, `existing_observation`, `error` |
 | `summary` | `counts`, `interrupted`, `collection_complete`, `run_error`, `result` |
 
 `program` is `emlattachmentremover`. `version` is the workspace release version;
 human headers and CLI/GUI `--version` also include the full source revision when supplied.
 Counts contain `created`, `up_to_date`, `planned`, `failed`, `not_processed`.
+The `start.skipped` object records `hidden`, `link`, `generated_copy`, and
+`other_extension` counts. A run-level publication probe failure includes
+`run_error.cleanup` in the same shape as an item cleanup receipt. Other
+run-level errors include `cleanup: null`.
 Unobserved nullable fields are present as explicit null. Nested records and enums
 are defined in [records.rs](../crates/eml-protocol/src/records.rs), with independent
 [contract fixtures](../tests/contract/protocol). Consumers can ignore additive
@@ -61,10 +66,13 @@ Each JSON line includes one LF and is bounded by 64 MiB; total framed run storag
 stays below 256 MiB. Only byte 0x0A delimits records. U+0085/U+2028/U+2029 can occur
 inside JSON strings. Native output paths carry both lossy display text and
 lossless native encoding. Retain the native value for operations. Human output
-escapes terminal controls and bidi controls. Shared human path rendering exposes
+escapes Unicode Cc, Cf, Zl and Zp scalars as `<U+XXXX>`. Shared human path rendering exposes
 invalid Unix bytes as `<0xFF>` and unpaired UTF-16 units as `<U+D800>`; literal
 `<` is doubled. This supplies readable native-unit distinctions rather than
-shell quoting. The JSON display field remains lossy; its native encoding is lossless.
+shell quoting. The JSON path display field remains lossy; its native encoding is
+lossless. A removal’s `filename` is the decoded name and may contain any Unicode
+scalar value, including controls. Undecodable bytes use Unicode replacement in
+JSON and retain their byte values in human output.
 
 A missing summary, partial final line or malformed record leaves an incomplete
 stream. Retain accepted earlier records and publication observations. A failure
@@ -81,8 +89,11 @@ setup failures exit 1. The summary's `result` is `success`, `failure` or
 `interrupted` and describes the operation at summary emission. Interruption
 takes precedence. A stdout write or flush can fail during summary delivery, so
 consumers of the CLI must also check its process status.
-Pre-stream failures have diagnostics on stderr and no event stream. Writes and
-flushes are checked; delivery failure stops further events.
+Pre-stream failures have diagnostics on stderr and no event stream. Check and
+Create both refuse an unbindable output directory before streaming. Output
+overlap, empty discovery and publication probe refusals are reported in-stream.
+Writes and flushes are checked. Delivery failure stops further events and
+reports the processed item count on stderr when possible.
 
 The first interrupt requests cooperative stop; a second forces process exit 130.
 OS calls may outlast cooperative stop, and signals can coalesce. Forced exit can
@@ -118,7 +129,7 @@ allowed values; individual records carry the observed result and phase.
 | DESTINATION_COLLISION | admission/existing/publish |
 | DESTINATION_EXISTS | admission/existing/publish |
 | SOURCE_DESTINATION_ALIAS | admission/existing/publish |
-| DESTINATION_UNSUPPORTED | stage/publish |
+| DESTINATION_UNSUPPORTED | admission/stage/publish |
 | BIND_FAILED | admission/read/stage/address |
 | STAGE_FAILED | stage |
 | WRITE_FAILED | write/publish |
@@ -128,7 +139,7 @@ allowed values; individual records carry the observed result and phase.
 | ADDRESS_UNVERIFIED | address |
 | CLEANUP_FAILED | cleanup |
 | EXISTING_SYNC_FAILED | existing |
-| INTERRUPTED | read/prepare/existing/stage/write/sync/address/publish |
+| INTERRUPTED | admission/read/prepare/existing/stage/write/sync/address/publish |
 | OUTPUT_FAILED | delivery |
 <!-- error-vocabulary:end -->
 

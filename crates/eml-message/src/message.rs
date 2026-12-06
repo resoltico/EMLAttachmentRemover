@@ -46,7 +46,7 @@ pub(crate) struct Node {
     pub fields: Vec<Field>,
     pub media: String,
     pub disposition: Option<String>,
-    pub filename: Option<String>,
+    pub filename: Option<crate::Filename>,
     pub encoding: Option<String>,
     pub kind: Kind,
     pub root: bool,

@@ -506,7 +506,7 @@ fn attachment_labels_name_unnamed_parts_by_kind() {
         let part = RemovedPart {
             section: "2".into(),
             content_type: content_type.into(),
-            filename: Some(String::new()),
+            filename: None,
             bytes: 100,
             reason,
         };

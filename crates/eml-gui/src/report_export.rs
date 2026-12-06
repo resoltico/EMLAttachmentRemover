@@ -67,7 +67,7 @@ impl DesktopController {
         if !self.owns_export_panel(&source) {
             return;
         }
-        if self.locked() || source.epoch != self.panel_epoch() {
+        if self.quit_pending() || source.epoch != self.panel_epoch() {
             self.cancel_export(&source);
             return;
         }
@@ -108,6 +108,7 @@ impl DesktopController {
             Ok(Ok(())) => {
                 *self.saved_report.borrow_mut() = Some(job.path);
                 self.set_notice(Notice::ReportSaved);
+                self.accept_ingress();
             }
             Ok(Err(error)) => self.message(&eml_core::vocabulary::interface_io_error(
                 eml_core::vocabulary::InterfaceIo::SaveReport,

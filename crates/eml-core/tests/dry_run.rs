@@ -348,16 +348,15 @@ fn mode_and_output_admission_errors_precede_events_and_processing() {
     ));
     fs::write(root.path().join("a.eml"), b"Subject: Mail\r\n\r\nBody\r\n").unwrap();
     req = request(root.path(), &["a.eml"], Some("nonexistent"));
-    let result = dry_run(&req, &RunControl::default(), &mut sink).unwrap();
-    assert_eq!(result.run_error().unwrap().code(), ErrorCode::BindFailed);
-    assert_eq!(sink.items.len(), 1);
-    assert!(sink.summary.is_some());
+    for mode in [RunMode::DryRun, RunMode::Create] {
+        req.mode = mode;
+        assert!(matches!(
+            eml_core::run(&req, &RunControl::default(), &mut sink),
+            Err(InvalidRequest::OutputDirectory { .. })
+        ));
+        assert!(sink.start.is_none() && sink.items.is_empty() && sink.summary.is_none());
+    }
     assert!(!root.path().join("nonexistent").exists());
-    req.mode = RunMode::Create;
-    assert!(matches!(
-        eml_core::run(&req, &RunControl::default(), &mut Sink::default()),
-        Err(InvalidRequest::OutputDirectory { .. })
-    ));
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
     root.close().unwrap();
 }
@@ -366,7 +365,7 @@ fn no_inputs_and_output_overlap_are_run_errors_without_fabricated_items() {
     let root = root();
     let mut sink = Sink::default();
     let outcome = dry_run(
-        &request(root.path(), &[], None),
+        &request(root.path(), &["."], None),
         &RunControl::default(),
         &mut sink,
     )
@@ -401,7 +400,7 @@ fn no_inputs_and_output_overlap_are_run_errors_without_fabricated_items() {
 fn collection_limit_emits_no_items_and_never_processes_a_truncated_subset() {
     let root = root();
     fs::create_dir(root.path().join("Inbox")).unwrap();
-    for index in 0..4097 {
+    for index in 0..32769 {
         fs::write(
             root.path().join(format!("Inbox/{index:04}.eml")),
             b"owned non-MIME sentinel",
@@ -420,12 +419,12 @@ fn collection_limit_emits_no_items_and_never_processes_a_truncated_subset() {
         ErrorCode::InputLimitExceeded
     );
     assert!(!outcome.collection_complete());
-    assert_eq!(outcome.total(), 4096);
-    assert_eq!(outcome.counts().not_processed(), 4096);
+    assert_eq!(outcome.total(), 32768);
+    assert_eq!(outcome.counts().not_processed(), 32768);
     assert!(sink.items.is_empty());
     assert_eq!(
         fs::read_dir(root.path().join("Inbox")).unwrap().count(),
-        4097
+        32769
     );
     root.close().unwrap();
 }

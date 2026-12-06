@@ -164,7 +164,11 @@ fn real_run_creates_independent_golden_then_resynchronizes_the_existing_copy() {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(
             fs::metadata(&copy).unwrap().permissions().mode() & 0o777,
-            0o600
+            fs::metadata(root.path().join("a.eml"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o666
         );
     }
     let mut second = Sink::default();
@@ -230,7 +234,11 @@ fn new_multilevel_mirrors_have_all_required_namespace_edges_and_no_staging_resid
                     .permissions()
                     .mode()
                     & 0o777,
-                0o700
+                fs::metadata(root.path().join("out"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777
             );
         }
     }

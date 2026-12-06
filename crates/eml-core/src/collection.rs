@@ -18,7 +18,7 @@ use std::{
 /// Maximum complete reported source/destination path charge across a run.
 pub const MAX_COLLECTED_PATH_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum retained file/failure work positions, distinct from raw argument count.
-pub const MAX_COLLECTED_ITEMS: usize = 4096;
+pub const MAX_COLLECTED_ITEMS: usize = 32_768;
 /// Maximum names examined, including entries excluded from file work.
 pub const MAX_DIRECTORY_ENTRIES: usize = 100_000;
 /// Maximum directory nesting within a selected root, whose depth is one.
@@ -44,6 +44,8 @@ pub enum InvalidRequest {
         path: PathBuf,
         /// Actual native cause.
         error: io::Error,
+        /// Whether the named entry is a symbolic link or reparse point.
+        link: bool,
     },
 }
 impl InvalidRequest {
@@ -57,13 +59,17 @@ impl InvalidRequest {
                 e,
             )
             .for_working_folder(path),
-            Self::OutputDirectory { path, error: e } => OperationFailure::io(
+            Self::OutputDirectory {
+                path,
+                error: e,
+                link,
+            } => OperationFailure::io(
                 ErrorCode::BindFailed,
                 ErrorPhase::Admission,
                 "The save folder could not be opened.",
                 e,
             )
-            .for_save_folder(path),
+            .for_output_binding(path, link),
             Self::Paths(e) => OperationFailure::io(
                 ErrorCode::InputAdmissionFailed,
                 ErrorPhase::Admission,
@@ -83,11 +89,9 @@ impl std::fmt::Display for InvalidRequest {
         match self {
             Self::DryRunModeRequired => f.write_str("dry_run requires RunMode::DryRun"),
             Self::Paths(error) => error.fmt(f),
-            Self::WorkingDirectory { path, .. } => write!(
-                f,
-                "The working folder isn't available: {}. Choose an existing folder and try again.",
-                crate::display::DisplayPath::new(path)
-            ),
+            Self::WorkingDirectory { path, .. } => {
+                f.write_str(&crate::vocabulary::working_folder_unavailable(path))
+            }
             Self::OutputDirectory { path, .. } => {
                 f.write_str(&crate::vocabulary::output_folder_unavailable(path))
             }
@@ -182,6 +186,18 @@ pub(super) struct Root {
     pub(super) request_index: usize,
     pub(super) kind: RootKind,
 }
+/// Counts of skipped entries encountered during directory discovery.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SkippedEntries {
+    /// Hidden names excluded from work.
+    pub hidden: usize,
+    /// Symbolic links and reparse points encountered during the walk.
+    pub link: usize,
+    /// Names matching the generated-copy suffix.
+    pub generated_copy: usize,
+    /// Other non-directory entries without an EML extension.
+    pub other_extension: usize,
+}
 /// Read-only collection observations borrowing the immutable request. Captured
 /// filesystem handles remain private and cannot become a frontend write capability.
 pub struct CollectedSources<'a> {
@@ -194,6 +210,7 @@ pub struct CollectedSources<'a> {
     state: CollectionState,
     complete: bool,
     examined: usize,
+    pub(super) skipped: SkippedEntries,
     path_bytes: usize,
     error: Option<OperationFailure>,
     pub(super) observed_identities: std::collections::HashSet<Identity>,
@@ -210,6 +227,7 @@ impl<'a> CollectedSources<'a> {
             state: CollectionState::Collected,
             complete: false,
             examined: 0,
+            skipped: SkippedEntries::default(),
             path_bytes: 0,
             error: None,
             observed_identities: std::collections::HashSet::new(),
@@ -265,8 +283,7 @@ pub fn collect_sources<'a>(
     request: &'a RunRequest,
     control: &RunControl,
 ) -> Result<CollectedSources<'a>, InvalidRequest> {
-    let random = RandomState::new();
-    collect_with_hash(request, control, move |path| random.hash_one(path))
+    collect(request, control, false)
 }
 
 /// Strictly inspect whether the captured output is currently available.
@@ -296,39 +313,51 @@ fn bind_output(
     let OutputLocation::Directory(path) = &request.output else {
         return Ok(None);
     };
-    let observed = context
-        .observe(path)
-        .map_err(|error| InvalidRequest::OutputDirectory {
-            path: path.clone(),
-            error: selection_io(error),
-        })?;
-    if observed.kind != EntryKind::Directory {
-        return Err(InvalidRequest::OutputDirectory {
-            path: path.clone(),
-            error: io::Error::new(
-                io::ErrorKind::NotADirectory,
-                "Output is not an ordinary directory",
-            ),
-        });
-    }
-    let directory =
+    let invalid = |error, link| InvalidRequest::OutputDirectory {
+        path: path.clone(),
+        error,
+        link,
+    };
+    let entry = context
+        .observe_unfollowed(path)
+        .map_err(|error| invalid(selection_io(error), false))?;
+    let link = matches!(entry.kind, EntryKind::Symlink | EntryKind::Reparse);
+    let observed = if link {
         context
-            .destination_directory(path)
-            .map_err(|error| InvalidRequest::OutputDirectory {
-                path: path.clone(),
-                error: selection_io(error),
-            })?;
+            .observe(path)
+            .map_err(|error| invalid(selection_io(error), link))?
+    } else {
+        entry
+    };
+    if observed.kind != EntryKind::Directory {
+        return Err(invalid(io::ErrorKind::NotADirectory.into(), link));
+    }
+    let directory = context
+        .directory(path)
+        .map_err(|error| invalid(selection_io(error), link))?;
     if directory.identity() != observed.identity {
-        return Err(InvalidRequest::OutputDirectory {
-            path: path.clone(),
-            error: io::Error::new(io::ErrorKind::InvalidData, "Output root identity changed"),
-        });
+        return Err(invalid(
+            io::Error::new(io::ErrorKind::InvalidData, "Output root identity changed"),
+            link,
+        ));
     }
     Ok(Some(directory))
 }
+pub(super) fn collect<'a>(
+    request: &'a RunRequest,
+    control: &RunControl,
+    preview_missing_output: bool,
+) -> Result<CollectedSources<'a>, InvalidRequest> {
+    let random = RandomState::new();
+    collect_with_hash(request, control, preview_missing_output, move |path| {
+        random.hash_one(path)
+    })
+}
+
 fn collect_with_hash<'a>(
     request: &'a RunRequest,
     control: &RunControl,
+    preview_missing_output: bool,
     hash: impl Fn(&OsStr) -> u64,
 ) -> Result<CollectedSources<'a>, InvalidRequest> {
     request
@@ -353,8 +382,15 @@ fn collect_with_hash<'a>(
     })?;
     match bind_output(request, &context) {
         Ok(output) => collector.result.output = output,
-        Err(error) if request.mode == crate::RunMode::DryRun => {
-            collector.result.output_failure = Some(error.into_failure())
+        Err(error)
+            if preview_missing_output
+                && matches!(
+                    &error,
+                    InvalidRequest::OutputDirectory { error, link: false, .. }
+                        if error.kind() == io::ErrorKind::NotFound
+                ) =>
+        {
+            collector.result.output_failure = Some(error.into_failure());
         }
         Err(error) => return Err(error),
     }
@@ -878,16 +914,65 @@ fn ascii_suffix(name: &OsStr, suffix: &[u8]) -> bool {
         .get(bytes.len().saturating_sub(suffix.len())..)
         .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
 }
-fn native_order(a: &OsString, b: &OsString) -> std::cmp::Ordering {
-    #[cfg(unix)]
-    {
-        a.as_encoded_bytes().cmp(b.as_encoded_bytes())
+#[derive(Eq, PartialEq)]
+pub(super) struct DiscoveryName(Vec<u32>);
+
+impl DiscoveryName {
+    pub(super) fn new(name: &OsStr) -> Self {
+        Self(native_order_key(name))
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        a.encode_wide().cmp(b.encode_wide())
+}
+impl Ord for DiscoveryName {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        native_order(&self.0, &other.0)
     }
+}
+impl PartialOrd for DiscoveryName {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn native_order(mut a: &[u32], mut b: &[u32]) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    fn digit(unit: &u32) -> bool {
+        (u32::from(b'0')..=u32::from(b'9')).contains(unit)
+    }
+    while let (Some(left), Some(right)) = (a.first(), b.first()) {
+        if digit(left) && digit(right) {
+            let (left_digits, right_digits) = (
+                a.iter().take_while(|unit| digit(unit)).count(),
+                b.iter().take_while(|unit| digit(unit)).count(),
+            );
+            let (left_run, right_run);
+            (left_run, a) = a.split_at(left_digits);
+            (right_run, b) = b.split_at(right_digits);
+            let left_value = &left_run[left_run
+                .iter()
+                .take_while(|&&unit| unit == u32::from(b'0'))
+                .count()..];
+            let right_value = &right_run[right_run
+                .iter()
+                .take_while(|&&unit| unit == u32::from(b'0'))
+                .count()..];
+            let order = left_value
+                .len()
+                .cmp(&right_value.len())
+                .then_with(|| left_value.cmp(right_value))
+                .then_with(|| left_run.len().cmp(&right_run.len()));
+            if order != Ordering::Equal {
+                return order;
+            }
+        } else {
+            let order = left.cmp(right);
+            if order != Ordering::Equal {
+                return order;
+            }
+            a = &a[1..];
+            b = &b[1..];
+        }
+    }
+    a.len().cmp(&b.len())
 }
 
 #[cfg(test)]

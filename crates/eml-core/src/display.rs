@@ -8,8 +8,7 @@ use std::{
 /// invalid native units: Unix bytes as `<0xFF>`, unpaired UTF-16 as `<U+D800>`.
 /// Literal `<` is doubled, distinguishing native-unit markers from filename text.
 /// Controls use the same escapes as [`DisplayText`]. Native-unit distinctions are
-/// preserved; this is not a general reversible encoding of control characters,
-/// shell quoting, or an operational path value. Protocol-2 serialization is separate.
+/// preserved. The result is intended for human display. Protocol-2 serialization is separate.
 pub struct DisplayPath<'a>(&'a Path);
 impl<'a> DisplayPath<'a> {
     /// Borrow the native path without resolving or changing its spelling.
@@ -22,21 +21,14 @@ impl fmt::Display for DisplayPath<'_> {
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt;
-            for chunk in self.0.as_os_str().as_bytes().utf8_chunks() {
-                for character in chunk.valid().chars() {
-                    path_character(character, formatter)?;
-                }
-                for byte in chunk.invalid() {
-                    write!(formatter, "<0x{byte:02X}>")?;
-                }
-            }
+            write_bytes(self.0.as_os_str().as_bytes(), formatter)?;
         }
         #[cfg(windows)]
         {
             use std::os::windows::ffi::OsStrExt;
             for character in char::decode_utf16(self.0.as_os_str().encode_wide()) {
                 match character {
-                    Ok(character) => path_character(character, formatter)?,
+                    Ok(character) => display_character(character, formatter)?,
                     Err(error) => write!(formatter, "<U+{:04X}>", error.unpaired_surrogate())?,
                 }
             }
@@ -44,40 +36,50 @@ impl fmt::Display for DisplayPath<'_> {
         Ok(())
     }
 }
-fn path_character(character: char, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-    if character == '<' {
-        formatter.write_str("<<")
-    } else {
-        display_character(character, formatter)
-    }
-}
-
 /// Human text with control, line-separator and bidi-formatting characters made
 /// explicit. Printable international text is preserved. Never an operational value.
-pub struct DisplayText<'a>(&'a str);
+pub struct DisplayText<'a>(&'a [u8]);
 impl<'a> DisplayText<'a> {
-    /// Borrow untrusted text for human presentation.
+    /// Borrow untrusted Unicode text for human presentation.
     pub fn new(text: &'a str) -> Self {
-        Self(text)
+        Self::from_bytes(text.as_bytes())
+    }
+
+    /// Borrow UTF-8 that may contain undecodable byte sequences.
+    pub fn from_bytes(bytes: &'a [u8]) -> Self {
+        Self(bytes)
     }
 }
 impl fmt::Display for DisplayText<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for character in self.0.chars() {
-            display_character(character, formatter)?;
-        }
-        Ok(())
+        write_bytes(self.0, formatter)
     }
 }
-fn display_character(character: char, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-    if character.is_control()
-        || matches!(character,
-            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-    {
-        for escaped in character.escape_default() {
-            formatter.write_char(escaped)?;
+
+fn write_bytes(bytes: &[u8], formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    for chunk in bytes.utf8_chunks() {
+        for character in chunk.valid().chars() {
+            display_character(character, formatter)?;
         }
-        Ok(())
+        for byte in chunk.invalid() {
+            write!(formatter, "<0x{byte:02X}>")?;
+        }
+    }
+    Ok(())
+}
+
+fn display_character(character: char, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    use unicode_general_category::{GeneralCategory, get_general_category};
+    if character == '<' {
+        formatter.write_str("<<")
+    } else if matches!(
+        get_general_category(character),
+        GeneralCategory::Control
+            | GeneralCategory::Format
+            | GeneralCategory::LineSeparator
+            | GeneralCategory::ParagraphSeparator
+    ) {
+        write!(formatter, "<U+{:04X}>", u32::from(character))
     } else {
         formatter.write_char(character)
     }

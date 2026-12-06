@@ -48,14 +48,21 @@ fn independent(
         match task {
             Evaluation::Visit(id, forced) => {
                 let node = &message.nodes[id];
-                let reason = forced.or_else(|| {
-                    (!node.root
-                        && node
-                            .disposition
-                            .as_deref()
-                            .is_some_and(|token| token != "inline"))
-                    .then_some(RemovalReason::Attachment)
-                });
+                let reason = if !node.root
+                    && node.filename.is_some()
+                    && matches!(node.media.as_str(), "text/plain" | "text/html")
+                {
+                    Some(RemovalReason::Attachment)
+                } else {
+                    forced.or_else(|| {
+                        (!node.root
+                            && node
+                                .disposition
+                                .as_deref()
+                                .is_some_and(|token| token != "inline"))
+                        .then_some(RemovalReason::Attachment)
+                    })
+                };
                 if let Some(reason) = reason {
                     proof.claims.push(Claim { id, reason });
                     continue;

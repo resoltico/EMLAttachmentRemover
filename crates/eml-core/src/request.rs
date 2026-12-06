@@ -56,17 +56,15 @@ pub enum RequestPath {
 }
 impl std::fmt::Display for RequestPath {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Input(index) => write!(f, "Input path {}", index.saturating_add(1)),
-            Self::OutputDirectory => f.write_str("Save folder path"),
-            Self::WorkingDirectory => f.write_str("Working directory path"),
-        }
+        crate::vocabulary::request_path(*self, f)
     }
 }
 
 /// A native path violates a resource or representation requirement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathViolation {
+    /// A named request expression must not be empty.
+    Empty,
     /// Native NUL cannot be passed to filesystem APIs.
     EmbeddedNul,
     /// The native path exceeds the per-expression unit bound.
@@ -78,6 +76,8 @@ pub enum PathViolation {
 /// Pure request-path representation/resource failure, without filesystem I/O.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RequestPathError {
+    /// A request must contain at least one path.
+    NoPaths,
     /// Absolute callers must supply at least one absolute input.
     AbsoluteSelectionRequired,
     /// Absolute callers must supply an absolute explicit destination.
@@ -98,41 +98,7 @@ pub enum RequestPathError {
 }
 impl std::fmt::Display for RequestPathError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::AbsoluteSelectionRequired => {
-                f.write_str("Select at least one absolute file or folder path.")
-            }
-            Self::AbsoluteDestinationRequired => {
-                f.write_str("Choose an absolute save folder path.")
-            }
-            Self::TooManyInputs => write!(
-                f,
-                "Too many input paths. Add at most {MAX_INPUT_PATHS} files or folders at once."
-            ),
-            Self::InputPathsTooLarge => {
-                write!(
-                    f,
-                    "Input paths exceed {MAX_INPUT_PATH_BYTES} native bytes. Add fewer files or folders."
-                )
-            }
-            Self::InvalidPath { path, violation } => match violation {
-                PathViolation::EmbeddedNul => write!(
-                    f,
-                    "{path} contains a NUL character. Choose a path without NUL characters."
-                ),
-                PathViolation::TooManyUnits => write!(
-                    f,
-                    "{path} exceeds {MAX_PATH_UNITS} native path units. Choose a shorter path."
-                ),
-                PathViolation::TooManyComponents => write!(
-                    f,
-                    "{path} exceeds {MAX_PATH_COMPONENTS} path components. Choose a shallower path."
-                ),
-            },
-            Self::WorkingDirectoryNotAbsolute => {
-                f.write_str("Captured working directory must be absolute")
-            }
-        }
+        crate::vocabulary::request_path_error(*self, f)
     }
 }
 impl std::error::Error for RequestPathError {}
@@ -146,14 +112,26 @@ impl RunRequest {
         output: OutputLocation,
         mode: RunMode,
     ) -> Result<Self, RequestPathError> {
-        if paths.is_empty() || paths.iter().any(|p| !p.is_absolute()) {
+        if paths.is_empty() {
+            return Err(RequestPathError::NoPaths);
+        }
+        if paths
+            .iter()
+            .any(|p| !p.is_absolute() && !p.as_os_str().is_empty())
+        {
             return Err(RequestPathError::AbsoluteSelectionRequired);
         }
         if matches!(&output, OutputLocation::Directory(p) if !p.is_absolute()) {
             return Err(RequestPathError::AbsoluteDestinationRequired);
         }
         let request = Self {
-            working_directory: paths[0]
+            working_directory: paths
+                .iter()
+                .find(|p| !p.as_os_str().is_empty())
+                .ok_or(RequestPathError::InvalidPath {
+                    path: RequestPath::Input(0),
+                    violation: PathViolation::Empty,
+                })?
                 .ancestors()
                 .last()
                 .expect("absolute path has a root")
@@ -168,12 +146,15 @@ impl RunRequest {
 
     /// Check native representation and request resource limits without I/O.
     ///
-    /// Equality at each bound is allowed. Empty selections and empty input
-    /// expressions are retained for collection/root admission. Output-directory
+    /// Equality at each bound is allowed. The selection and its paths must be nonempty.
+    /// Output-directory
     /// existence and usable source bindings still need filesystem admission.
     /// Limits apply to raw spelling: dot/dot-dot components count and are not
     /// collapsed. Repeated separators do not create additional components.
     pub fn validate_path_limits(&self) -> Result<(), RequestPathError> {
+        if self.paths.is_empty() {
+            return Err(RequestPathError::NoPaths);
+        }
         if self.paths.len() > MAX_INPUT_PATHS {
             return Err(RequestPathError::TooManyInputs);
         }
@@ -197,7 +178,12 @@ impl RunRequest {
 }
 
 fn validate_path(path: &Path, location: RequestPath) -> Result<usize, RequestPathError> {
-    validate_native_path(path).map_err(|violation| RequestPathError::InvalidPath {
+    let native = if path.as_os_str().is_empty() {
+        Err(PathViolation::Empty)
+    } else {
+        validate_native_path(path)
+    };
+    native.map_err(|violation| RequestPathError::InvalidPath {
         path: location,
         violation,
     })

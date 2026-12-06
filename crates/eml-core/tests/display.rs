@@ -9,24 +9,24 @@ fn display_path_matches_hand_authored_control_and_printable_oracles() {
     let path = Path::new("mail/\n\r\t\u{1b}[31m\u{85}\u{2028}\u{2029}\u{202e}\u{2066}.eml");
     assert_eq!(
         DisplayPath::new(path).to_string(),
-        r"mail/\n\r\t\u{1b}[31m\u{85}\u{2028}\u{2029}\u{202e}\u{2066}.eml"
+        r"mail/<U+000A><U+000D><U+0009><U+001B>[31m<U+0085><U+2028><U+2029><U+202E><U+2066>.eml"
     );
     let printable = "mail/日本語/👩\u{200d}💻/a\\b-'\".eml";
     assert_eq!(
         DisplayPath::new(Path::new(printable)).to_string(),
-        printable
+        r#"mail/日本語/👩<U+200D>💻/a\b-'".eml"#
     );
 }
 
 #[test]
 fn human_text_preserves_readable_scripts_and_exposes_formatting_controls() {
     let input = "日本語-مرحبا-\u{202e}report\n\u{2066}file\u{2069}.eml";
-    let expected = r"日本語-مرحبا-\u{202e}report\n\u{2066}file\u{2069}.eml";
+    let expected = r"日本語-مرحبا-<U+202E>report<U+000A><U+2066>file<U+2069>.eml";
     assert_eq!(DisplayText::new(input).to_string(), expected);
     assert_eq!(DisplayPath::new(Path::new(input)).to_string(), expected);
     assert_eq!(
         DisplayText::new("日本語 مرحبا 👩‍💻").to_string(),
-        "日本語 مرحبا 👩‍💻"
+        "日本語 مرحبا 👩<U+200D>💻"
     );
 }
 
@@ -42,12 +42,7 @@ fn display_path_leaves_no_c0_c1_line_or_bidi_controls_in_display() {
         let input = format!("before{character}after");
         let displayed = DisplayPath::new(Path::new(&input)).to_string();
         assert!(!displayed.contains(character), "unescaped U+{unit:04X}");
-        let escaped = match unit {
-            9 => String::from(r"\t"),
-            10 => String::from(r"\n"),
-            13 => String::from(r"\r"),
-            _ => format!("\\u{{{unit:x}}}"),
-        };
+        let escaped = format!("<U+{unit:04X}>");
         assert_eq!(displayed, format!("before{escaped}after"));
     }
 }
@@ -82,7 +77,7 @@ fn display_path_preserves_surrogate_pairs_and_distinguishes_unpaired_units() {
         ("<U+D800>".encode_utf16().collect(), "<<U+D800>"),
         (
             vec![0x43, 0x3A, 0x5C, 0xD83D, 0xDC69, 0x200D, 0xD83D, 0xDCBB],
-            "C:\\👩‍💻",
+            "C:\\👩<U+200D>💻",
         ),
     ] {
         let path = PathBuf::from(OsString::from_wide(&units));
@@ -94,7 +89,36 @@ fn display_path_preserves_surrogate_pairs_and_distinguishes_unpaired_units() {
 fn native_unit_markers_do_not_double_escape_controls_or_change_text_formatting() {
     assert_eq!(
         DisplayPath::new(Path::new("<literal>\n\u{202e}\\n")).to_string(),
-        r"<<literal>\n\u{202e}\n"
+        r"<<literal><U+000A><U+202E>\n"
     );
-    assert_eq!(DisplayText::new("<literal>\n").to_string(), r"<literal>\n");
+    assert_eq!(
+        DisplayText::new("<literal>\n").to_string(),
+        "<<literal><U+000A>"
+    );
+}
+
+#[test]
+fn required_filename_controls_and_literals_use_one_grammar() {
+    for (input, expected) in [
+        ("a<b", "a<<b"),
+        ("lit\\nx", "lit\\nx"),
+        ("lit\nx", "lit<U+000A>x"),
+        ("\\u{1b}", "\\u{1b}"),
+        ("\u{1b}[31m", "<U+001B>[31m"),
+        ("invoice\u{202e}fdp.exe", "invoice<U+202E>fdp.exe"),
+        ("zw\u{200b}x", "zw<U+200B>x"),
+        ("\u{feff}x", "<U+FEFF>x"),
+        ("soft\u{ad}hyphen", "soft<U+00AD>hyphen"),
+        ("tag\u{e0041}", "tag<U+E0041>"),
+        ("para\u{2029}x", "para<U+2029>x"),
+        ("Café 日本 ✓", "Café 日本 ✓"),
+        ("a\0b.pdf", "a<U+0000>b.pdf"),
+    ] {
+        assert_eq!(DisplayText::new(input).to_string(), expected);
+        assert_eq!(DisplayPath::new(Path::new(input)).to_string(), expected);
+    }
+    assert_eq!(
+        DisplayText::from_bytes(b"bad\xff\xfe.eml").to_string(),
+        "bad<0xFF><0xFE>.eml"
+    );
 }

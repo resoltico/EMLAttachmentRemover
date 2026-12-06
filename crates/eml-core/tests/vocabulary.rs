@@ -34,6 +34,17 @@ fn facts() -> OutcomeFacts {
         content_changed: false,
     }
 }
+fn display_name(filename: Option<&str>, reason: eml_core::RemovalReason, media: &str) -> String {
+    part_name(&eml_core::RemovedPart {
+        section: "1".into(),
+        content_type: media.into(),
+        filename: filename.map(Into::into),
+        bytes: 0,
+        reason,
+    })
+    .to_string()
+}
+
 #[test]
 fn outcomes_preserve_qualified_rules_and_typed_failures() {
     let mut f = facts();
@@ -105,11 +116,11 @@ fn totals_sizes_and_unnamed_parts() {
         assert_eq!(format_bytes(n), expected);
     }
     assert_eq!(
-        part_name(None, eml_core::RemovalReason::RelatedResource, "image/png"),
+        display_name(None, eml_core::RemovalReason::RelatedResource, "image/png"),
         "Inline image"
     );
     assert_eq!(
-        part_name(
+        display_name(
             Some("photo.png"),
             eml_core::RemovalReason::RelatedResource,
             "image/png"
@@ -127,11 +138,11 @@ fn totals_sizes_and_unnamed_parts() {
     }
     let totals = BatchTotals::from(
         [
-            (Outcome::Ready, 2, Some((1000, 400))),
-            (Outcome::CopySaved, 3, Some((900, 200))),
+            (Outcome::Ready, 2, Some(600)),
+            (Outcome::CopySaved, 3, Some(700)),
             (Outcome::Failed(eml_core::ErrorCode::Malformed), 0, None),
             (Outcome::Unknown, 0, None),
-            (Outcome::AlreadyExists, 4, Some((100, 0))),
+            (Outcome::AlreadyExists, 4, Some(100)),
             (Outcome::NotProcessed, 0, None),
         ]
         .map(|(outcome, parts, bytes)| (Some(outcome), parts, bytes)),
@@ -163,22 +174,22 @@ fn unresolved_emails_have_no_invented_terminal_outcome() {
 }
 
 #[test]
-fn field_whitespace_names_use_visible_kinds_without_trimming_real_names() {
+fn field_whitespace_names_keep_decoded_spelling() {
     use eml_core::RemovalReason;
     assert_eq!(
-        part_name(Some("   "), RemovalReason::Attachment, "application/pdf"),
-        "Attachment"
+        display_name(Some("   "), RemovalReason::Attachment, "application/pdf"),
+        "   "
     );
     assert_eq!(
-        part_name(
+        display_name(
             Some("\u{2003}\u{00a0}"),
             RemovalReason::RelatedResource,
             "image/png"
         ),
-        "Inline image"
+        "\u{2003}\u{00a0}"
     );
     assert_eq!(
-        part_name(
+        display_name(
             Some(" report.pdf "),
             RemovalReason::Attachment,
             "application/pdf"
@@ -375,7 +386,7 @@ fn represented_preexecution_failures_count_without_inventing_outcomes() {
 }
 
 fn assert_headline(outcomes: &[Outcome], mode: HeadlineMode, verdict: &str, parts: &[&str]) {
-    let totals = BatchTotals::from(outcomes.iter().map(|o| (Some(*o), 1, Some((200, 100)))), 0);
+    let totals = BatchTotals::from(outcomes.iter().map(|o| (Some(*o), 1, Some(100))), 0);
     let headline = totals.headline(mode);
     assert_eq!(headline.verdict, verdict);
     assert_eq!(headline.parts, parts);
@@ -420,11 +431,12 @@ fn headline_done_counts_copied_as_is_in_verdict() {
         HeadlineMode::Done {
             incomplete_create: false,
         },
-        "2 copies saved",
+        "Finished",
         &[
-            "100 B removed",
+            "2 copies saved",
             "1 copied as is",
             "1 already existed",
+            "100 B removed",
             "1 can’t be copied",
         ],
     );
@@ -436,7 +448,7 @@ fn headline_done_attention() {
         HeadlineMode::Done {
             incomplete_create: false,
         },
-        "Results need attention",
+        "Finished",
         &["1 needs attention"],
     );
 }
@@ -447,7 +459,7 @@ fn headline_done_incomplete() {
         HeadlineMode::Done {
             incomplete_create: true,
         },
-        "Results need attention",
+        "Processing incomplete",
         &[],
     );
 }
@@ -464,17 +476,14 @@ fn headline_done_failure() {
 }
 #[test]
 fn headline_done_all_existing() {
-    for (outcomes, verdict) in [
-        (vec![Outcome::AlreadyExists], "1 copy already exists"),
-        (vec![Outcome::AlreadyExists; 40], "40 copies already exist"),
-    ] {
+    for (count, part) in [(1, "1 already existed"), (40, "40 already existed")] {
         assert_headline(
-            &outcomes,
+            &vec![Outcome::AlreadyExists; count],
             HeadlineMode::Done {
                 incomplete_create: false,
             },
-            verdict,
-            &[],
+            "Finished",
+            &[part],
         );
     }
 }
@@ -488,7 +497,12 @@ fn headline_stopped_omits_zero_counts() {
         ],
         HeadlineMode::Stopped,
         "Stopped",
-        &["2 copies saved", "1 not processed"],
+        &[
+            "2 copies saved",
+            "1 copied as is",
+            "100 B removed",
+            "1 not processed",
+        ],
     );
     assert_headline(
         &[Outcome::NotProcessed],
@@ -519,8 +533,8 @@ fn existing_headline_does_not_repeat_its_count() {
     let h = totals.headline(HeadlineMode::Done {
         incomplete_create: false,
     });
-    assert_eq!(h.verdict, "2 copies already exist");
-    assert!(h.parts.is_empty(), "Repeated existing count: {:?}", h.parts);
+    assert_eq!(h.verdict, "Finished");
+    assert_eq!(h.parts, ["2 already existed"]);
 }
 
 #[test]
@@ -531,15 +545,14 @@ fn headlines_count_failures_and_keep_existing_success() {
         } else {
             Outcome::CopySaved
         };
-        let items =
-            std::iter::repeat_n((Some(good), 1, Some((100, 50))), 17).chain(std::iter::repeat_n(
-                (
-                    Some(Outcome::Failed(eml_core::ErrorCode::Malformed)),
-                    0,
-                    None,
-                ),
-                6,
-            ));
+        let items = std::iter::repeat_n((Some(good), 1, Some(50)), 17).chain(std::iter::repeat_n(
+            (
+                Some(Outcome::Failed(eml_core::ErrorCode::Malformed)),
+                0,
+                None,
+            ),
+            6,
+        ));
         let totals = BatchTotals::from(items, 0);
         let h = totals.headline(HeadlineMode::Done {
             incomplete_create: false,
@@ -549,14 +562,13 @@ fn headlines_count_failures_and_keep_existing_success() {
             "{:?}",
             h.parts
         );
-        assert_eq!(
-            h.verdict,
-            if existing {
-                "17 copies already exist"
+        assert_eq!(h.verdict, "Finished");
+        assert!(h.parts.iter().any(|part| part
+            == if existing {
+                "17 already existed"
             } else {
                 "17 copies saved"
-            }
-        );
+            }));
         assert!(
             totals
                 .headline(HeadlineMode::Check { total: Some(23) })
@@ -636,7 +648,11 @@ fn failure_wording_preserves_the_specific_cause() {
         (MailboxFile, "Several emails in a file", "mailbox export"),
         (NoBody, "No text to keep", "no plain-text or HTML body"),
         (Protected, "Protected content", "signed or encrypted"),
-        (UnsupportedMime, "Unsupported format", "doesn’t support"),
+        (
+            UnsupportedMime,
+            "Unsupported format",
+            "unsupported structure",
+        ),
         (LimitExceeded, "Too large or complex", "deeply nested"),
         (SourceNotRegular, "Not a file", "isn’t a regular file"),
         (
@@ -647,12 +663,12 @@ fn failure_wording_preserves_the_specific_cause() {
         (
             DestinationExists,
             "Name already taken",
-            "already has the copy’s name",
+            "already uses the copy’s name",
         ),
         (
             DestinationCollision,
             "Duplicate copy name",
-            "Two emails would get the same copy name",
+            "Another email in this batch would get the same copy name",
         ),
         (
             SourceDestinationAlias,
@@ -662,7 +678,7 @@ fn failure_wording_preserves_the_specific_cause() {
         (
             DestinationUnsupported,
             "Folder not supported",
-            "doesn’t support safe copying",
+            "doesn’t support no-overwrite renames",
         ),
         (
             StageFailed,
@@ -682,10 +698,10 @@ fn failure_wording_preserves_the_specific_cause() {
         assert!(outcome.explanation().contains(guidance), "{code}");
     }
     for (code, guidance) in [
-        (InputLimitExceeded, "Add fewer files or split large folders"),
-        (OutputOverlap, "Choose a different save folder"),
+        (InputLimitExceeded, "selected paths are too long"),
+        (OutputOverlap, "Use a save folder outside"),
         (InputAdmissionFailed, "Check that they still exist"),
-        (OutputFailed, "stopped while reporting results"),
+        (OutputFailed, "Results could not be reported"),
     ] {
         assert!(RunFailure(code).explanation().contains(guidance), "{code}");
     }
@@ -697,8 +713,8 @@ fn summary_nouns_and_action_labels_preserve_counts_and_cleanup_state() {
     assert_eq!(Outcome::CopySaved.count_label(2), "2 copies saved");
     assert_eq!(Outcome::WillVerify.count_label(1), "1 copy to verify");
     assert_eq!(Outcome::WillVerify.count_label(2), "2 copies to verify");
-    assert_eq!(remove_attachments_label(None), "Remove Attachments");
-    assert_eq!(remove_attachments_label(Some(2)), "Remove Attachments (2)");
+    assert_eq!(remove_attachments_label(), "Remove Attachments");
+    assert_eq!(emails_to_copy(2), "2 emails will be copied");
     for (state, label) in [
         (CleanupState::NotNeeded, "Not needed"),
         (CleanupState::Complete, "Complete"),
@@ -738,4 +754,77 @@ fn request_field_diagnostics_only_keep_short_safe_names() {
             );
         }
     }
+}
+
+fn typography_issue(message: &str, core: bool) -> Option<&'static str> {
+    if message.as_bytes().windows(3).any(|window| {
+        window[0].is_ascii_alphabetic() && window[1] == b'\'' && window[2].is_ascii_alphabetic()
+    }) {
+        return Some("ASCII apostrophe");
+    }
+    if message.contains("...") {
+        return Some("ASCII ellipsis");
+    }
+    let lower = message.to_ascii_lowercase();
+    if core
+        && (lower.contains("technical details")
+            || lower
+                .split(|ch: char| !ch.is_ascii_alphabetic())
+                .any(|word| matches!(word, "added" | "drop" | "choose" | "click")))
+    {
+        return Some("interface-specific wording");
+    }
+    None
+}
+
+#[test]
+fn message_sources_use_shared_typography_and_core_wording_is_interface_neutral() {
+    for (source, core) in [
+        (include_str!("../src/vocabulary.rs"), true),
+        (include_str!("../../eml-gui/src/wording.rs"), false),
+    ] {
+        for message in source.split('"').skip(1).step_by(2) {
+            assert_eq!(typography_issue(message, core), None, "{message}");
+        }
+    }
+}
+
+#[test]
+fn wording_check_rejects_the_defects_it_guards() {
+    for (bad, expected) in [
+        ("It isn't ready.", "ASCII apostrophe"),
+        ("Waiting...", "ASCII ellipsis"),
+        ("The added emails are ready.", "interface-specific wording"),
+        ("Drop the emails.", "interface-specific wording"),
+        ("Choose the folder.", "interface-specific wording"),
+        ("Click the item.", "interface-specific wording"),
+        ("Open the technical details.", "interface-specific wording"),
+    ] {
+        assert_eq!(typography_issue(bad, true), Some(expected), "{bad}");
+    }
+    assert_eq!(typography_issue("The copy isn’t ready…", true), None);
+    assert_eq!(typography_issue("Choose a folder.", false), None);
+}
+
+fn contains_sentence_literal(source: &str) -> bool {
+    source
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .any(|literal| literal.contains(' ') && literal.ends_with('.'))
+}
+
+#[test]
+fn failure_and_request_admission_delegate_sentence_wording() {
+    for source in [
+        include_str!("../src/failure.rs"),
+        include_str!("../src/request.rs"),
+    ] {
+        assert!(!contains_sentence_literal(
+            source.split("#[cfg(test)]").next().unwrap()
+        ));
+    }
+    assert!(contains_sentence_literal(
+        r#"f.write_str("The input is missing.")"#
+    ));
 }

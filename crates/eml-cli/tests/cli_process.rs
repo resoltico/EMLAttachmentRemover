@@ -152,10 +152,26 @@ fn usage_errors_preserve_layout_and_explain_missing_output_folders() {
     assert_eq!(missing.status.code(), Some(2));
     let text = String::from_utf8(missing.stderr).unwrap();
     assert!(
-        text.contains("Check that it exists and is connected, or choose another folder"),
+        text.contains("Check that it exists and is connected, or use another folder"),
         "{text}"
     );
     assert!(text.contains("OS error"), "{text}");
+}
+#[test]
+fn dry_run_and_create_refuse_an_unusable_output_before_streaming() {
+    let root = root();
+    fs::write(root.path().join("existing-file"), b"owned").unwrap();
+    for folder in ["missing", "existing-file"] {
+        let args = ["--output-dir", folder, "--", "message.eml"];
+        let create = invoke(root.path(), &args, None);
+        let mut dry_args = vec!["--dry-run"];
+        dry_args.extend(args);
+        let check = invoke(root.path(), &dry_args, None);
+        assert_eq!(check.status.code(), Some(2));
+        assert_eq!(create.status.code(), Some(2));
+        assert!(check.stdout.is_empty() && create.stdout.is_empty());
+        assert_eq!(check.stderr, create.stderr);
+    }
 }
 #[test]
 fn actual_binary_version_help_and_argument_conflicts_have_checked_channel_contracts() {
@@ -352,7 +368,8 @@ fn closed_stdout_before_request_eof_stops_before_business_work() {
     let diagnostics = stderr.join().unwrap();
     assert_eq!(status, Some(1), "{}", String::from_utf8_lossy(&diagnostics));
     assert!(
-        diagnostics.is_empty(),
+        String::from_utf8_lossy(&diagnostics)
+            .contains("Output could not be written, so processing stopped after 0 of 1 emails."),
         "{}",
         String::from_utf8_lossy(&diagnostics)
     );
@@ -449,7 +466,7 @@ fn first_stop_interrupts_unfinished_request_fifo_after_real_reader_handshake() {
     }
 }
 #[test]
-fn positional_usage_requires_paths_but_empty_request_is_core_no_inputs() {
+fn empty_selection_is_an_invocation_error_at_both_entry_points() {
     let root = root();
     for args in [vec![], vec!["--dry-run"], vec!["--format", "json"]] {
         let output = invoke(root.path(), &args, None);
@@ -463,10 +480,9 @@ fn positional_usage_requires_paths_but_empty_request_is_core_no_inputs() {
         &["--request", "-", "--format", "json"],
         Some(empty),
     );
-    assert_eq!(output.status.code(), Some(1));
-    let values = events(&output.stdout);
-    assert_eq!(values.len(), 2);
-    assert_eq!(values[1]["run_error"]["code"], "NO_INPUTS");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("The request has no paths."));
     root.close().unwrap();
 }
 #[test]
@@ -490,7 +506,7 @@ fn invalid_argument_newlines_and_controls_cannot_forge_terminal_structure() {
         );
         assert!(!output.stderr.contains(&0x1b));
         let text = String::from_utf8(output.stderr).unwrap();
-        assert!(text.contains("\\nforged\\u{1b}"), "{text}");
+        assert!(text.contains("<U+000A>forged<U+001B>"), "{text}");
         assert!(!text.contains("\nforged"), "{text}");
     }
     root.close().unwrap();
@@ -749,13 +765,12 @@ fn plain_outcomes_and_diagnostics_preserve_process_exit_contract() {
             "Prepared only",
             "No new copy published",
             "[0]",
-            "INPUT_ADMISSION_FAILED",
         ] {
             assert!(!text.contains(forbidden), "{text}");
         }
         if text.contains("[Code: MALFORMED") {
             assert!(
-                text.find("This file isn't an email.").unwrap()
+                text.find("This file isn’t an email.").unwrap()
                     < text.find("[Code: MALFORMED").unwrap(),
                 "{text}"
             );
@@ -835,12 +850,21 @@ fn incomplete_collection_does_not_invent_a_read_failure() {
     assert_eq!(records[1]["run_error"]["code"], "OUTPUT_OVERLAP");
     let text = String::from_utf8(human.stdout).unwrap();
     assert!(
-        text.lines()
-            .next()
-            .unwrap()
-            .ends_with(" · Selection checking did not complete"),
+        !text.contains("Selection checking did not complete"),
         "{text}"
     );
+    assert!(
+        text.contains("The save folder is inside a selected folder"),
+        "{text}"
+    );
+    assert_eq!(text.lines().last(), Some("Exit 1"));
+    let equal = invoke(
+        root.path(),
+        &["--output-dir", "copies", "--", "copies"],
+        None,
+    );
+    let equal = String::from_utf8(equal.stdout).unwrap();
+    assert_eq!(text.lines().next(), equal.lines().next());
     assert!(!text.contains("selected paths could not be read"));
     assert_eq!(fs::read_dir(root.path().join("copies")).unwrap().count(), 0);
 }
@@ -900,6 +924,19 @@ fn cli_omits_empty_attachment_counts_and_indents_item_details() {
     }
 }
 
+fn eml_test_pdf_part_bytes() -> u64 {
+    let source = std::str::from_utf8(INPUT).unwrap();
+    let boundary = source
+        .split_once("boundary=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let part = source.split(&format!("--{boundary}\r\n")).nth(2).unwrap();
+    let section = part.split_once(&format!("\r\n--{boundary}--")).unwrap().0;
+    section.len() as u64
+}
 #[test]
 fn cli_final_line_uses_shared_verdict_and_parts() {
     use eml_core::vocabulary::{BatchTotals, HeadlineMode, Outcome};
@@ -927,7 +964,7 @@ fn cli_final_line_uses_shared_verdict_and_parts() {
                         Outcome::CopySaved
                     }),
                     1,
-                    Some((INPUT.len() as u64, GOLDEN.len() as u64)),
+                    Some(eml_test_pdf_part_bytes()),
                 ),
                 (
                     Some(if dry {
@@ -1041,7 +1078,7 @@ fn unavailable_save_folder_has_one_plain_core_explanation() {
         None,
     );
     assert!(String::from_utf8(output.stderr).unwrap().contains(&format!(
-        "The save folder isn't available: {}. Check that it exists and is connected, or choose another folder.",
+        "The save folder isn’t available: {}. Check that it exists and is connected, or use another folder.",
         missing.display()
     )));
     assert!(!root.path().join("a.no-attachments.eml").exists());
@@ -1057,11 +1094,11 @@ fn damaged_mail_has_different_guidance_from_non_mail() {
     fs::write(root.path().join("empty.eml"), b"").unwrap();
     let output = invoke(root.path(), &["--", "damaged.eml", "empty.eml"], None);
     let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains(
+        "This email’s MIME structure is damaged or incomplete, so it can’t be copied safely."
+    ));
     assert!(
-        text.contains("This email is damaged or incomplete. Export it again from your mail app.")
-    );
-    assert!(
-        text.contains("This file isn't an email. It may be empty or a different kind of file.")
+        text.contains("This file isn’t an email. It may be empty or a different kind of file.")
     );
     let mut deep = Vec::new();
     for n in 0..80 {
@@ -1144,7 +1181,7 @@ fn cli_failure_labels_and_file_destination_are_truthful() {
         None,
     );
     assert!(String::from_utf8(output.stderr).unwrap().contains(&format!(
-        "The save folder is a file, not a folder: {}. Choose a folder.",
+        "{} isn’t a folder. Use a folder for the copies.",
         target.display()
     )));
 }
@@ -1198,4 +1235,41 @@ fn protocol_one_request_exits_before_opening_a_stream() {
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("Request must use protocol 2"));
+}
+
+#[cfg(unix)]
+#[test]
+fn mirrored_folders_apply_the_child_process_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = root();
+    fs::create_dir(root.path().join("source")).unwrap();
+    fs::write(
+        root.path().join("source/note.eml"),
+        b"Subject: Test\r\n\r\nBody",
+    )
+    .unwrap();
+    for (umask, expected) in [("022", 0o755), ("077", 0o700)] {
+        let target = root.path().join(umask);
+        fs::create_dir(&target).unwrap();
+        let result = Command::new("/bin/sh")
+            .current_dir(root.path())
+            .args(["-c", "umask \"$1\"; shift; exec \"$@\"", "test", umask])
+            .arg(env!("CARGO_BIN_EXE_emlattachmentremover"))
+            .args(["--output-dir", umask, "--", "source"])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            fs::metadata(target.join("source"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            expected
+        );
+    }
 }

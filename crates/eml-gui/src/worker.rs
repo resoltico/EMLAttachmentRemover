@@ -27,6 +27,7 @@ pub struct RunSink {
 enum Observation {
     Start(RunStart),
     Item(Box<SettledItem>),
+    Copying(usize),
     Summary(RunOutcome),
 }
 impl EventSink for RunSink {
@@ -50,6 +51,11 @@ impl EventSink for RunSink {
         }
         Ok(())
     }
+    fn copying(&mut self, index: usize) -> io::Result<()> {
+        self.sender
+            .send(Observation::Copying(index))
+            .map_err(|_| io::ErrorKind::BrokenPipe.into())
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WorkerState {
@@ -63,6 +69,7 @@ pub(super) enum WorkerState {
 pub(super) struct RunReport {
     start: Option<RunStart>,
     items: Vec<SettledItem>,
+    pub(super) copying: Option<usize>,
     summary: Option<RunOutcome>,
     settled: bool,
 }
@@ -241,8 +248,15 @@ impl WorkerRun {
         for observation in self.receiver.try_iter() {
             match observation {
                 Observation::Start(s) => report.start = Some(s),
-                Observation::Item(i) => report.items.push(*i),
-                Observation::Summary(s) => report.summary = Some(s),
+                Observation::Copying(index) => report.copying = Some(index),
+                Observation::Item(i) => {
+                    report.copying = None;
+                    report.items.push(*i);
+                }
+                Observation::Summary(s) => {
+                    report.copying = None;
+                    report.summary = Some(s);
+                }
             }
         }
     }

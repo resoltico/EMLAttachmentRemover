@@ -81,6 +81,13 @@ impl<'a> PhysicalCursor<'a> {
         }
         Ok(self.following.clone())
     }
+    pub(super) fn skip_bom(&mut self) {
+        if self.input[self.offset..].starts_with(b"\xef\xbb\xbf") {
+            self.offset += 3;
+            self.current = None;
+            self.following = None;
+        }
+    }
     pub(super) fn consume(&mut self) {
         if let Some(current) = self.current.take() {
             self.offset = current.end;

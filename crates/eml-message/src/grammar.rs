@@ -540,8 +540,8 @@ fn encoded_word(tail: &[u8]) -> Option<(usize, String)> {
         Some((end + 2, text.into_owned()))
     }
 }
-fn decode_words(mut remaining: &[u8]) -> String {
-    let mut output = String::new();
+fn decode_words(mut remaining: &[u8]) -> Vec<u8> {
+    let mut output = Vec::new();
     let mut previous_word = false;
     while let Some((_, tail)) = remaining.split_first() {
         if previous_word {
@@ -553,20 +553,18 @@ fn decode_words(mut remaining: &[u8]) -> String {
             if whitespace > 0
                 && let Some((length, text)) = encoded_word(after_space)
             {
-                output.push_str(&text);
+                output.extend_from_slice(text.as_bytes());
                 remaining = &after_space[length..];
                 continue;
             }
         }
         if let Some((length, text)) = encoded_word(remaining) {
-            output.push_str(&text);
+            output.extend_from_slice(text.as_bytes());
             remaining = &remaining[length..];
             previous_word = true;
         } else {
             let next = memchr::memchr(b'=', tail).map_or(&[][..], |index| &tail[index..]);
-            output.push_str(&String::from_utf8_lossy(
-                &remaining[..remaining.len() - next.len()],
-            ));
+            output.extend_from_slice(&remaining[..remaining.len() - next.len()]);
             remaining = next;
             previous_word = false;
         }
@@ -576,15 +574,15 @@ fn decode_words(mut remaining: &[u8]) -> String {
 pub(crate) fn display_name(
     disposition: Option<&Structured>,
     content_type: &Structured,
-) -> Result<Option<String>, PreparationError> {
+) -> Result<Option<crate::Filename>, PreparationError> {
     let selected = if let Some(cd) = disposition {
         parameter_value(&cd.parameters, b"filename", false)?
     } else {
         None
     };
     let selected = match selected {
-        Some(value) => Some(value),
-        None => parameter_value(&content_type.parameters, b"name", false)?,
+        Some(value) if !value.bytes.is_empty() => Some(value),
+        _ => parameter_value(&content_type.parameters, b"name", false)?,
     };
     let Some(DecodedParameter { bytes, charset }) = selected else {
         return Ok(None);
@@ -597,12 +595,8 @@ pub(crate) fn display_name(
     } else {
         bytes
     };
-    let text: String = decode_words(&bytes)
-        .chars()
-        .filter(|c| !matches!(*c as u32, 0..=31 | 127..=159))
-        .take(255)
-        .collect();
-    Ok((!text.is_empty()).then_some(text))
+    let text = decode_words(&bytes);
+    Ok((!text.is_empty()).then(|| text.into()))
 }
 
 #[test]

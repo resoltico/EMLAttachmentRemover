@@ -275,9 +275,6 @@ fn destination_links_are_never_followed_for_files_or_mirrored_directories() {
     let directory = BoundDirectory::open(root.path()).unwrap();
     assert!(directory.open_child("mirror".as_ref()).is_err());
     assert!(directory.open_child("mirror/".as_ref()).is_err());
-    assert!(directory.open_destination(Path::new("mirror/")).is_err());
-    fs::create_dir(root.path().join("ordinary")).unwrap();
-    assert!(directory.open_destination(Path::new("ordinary/")).is_ok());
     let attempt = directory
         .stage_bytes(b"loser", || Ok(()))
         .unwrap()
@@ -312,9 +309,6 @@ fn a_destination_junction_is_refused_without_writing_into_its_target() {
     let directory = BoundDirectory::open(root.path()).unwrap();
     assert!(directory.open_child("mirror".as_ref()).is_err());
     assert!(directory.open_child("mirror/".as_ref()).is_err());
-    assert!(directory.open_destination(Path::new("mirror/")).is_err());
-    fs::create_dir(root.path().join("ordinary")).unwrap();
-    assert!(directory.open_destination(Path::new("ordinary/")).is_ok());
     let attempt = directory
         .stage_bytes(b"loser", || Ok(()))
         .unwrap()

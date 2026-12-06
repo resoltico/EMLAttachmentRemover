@@ -1,0 +1,13 @@
+Subject: Forwarded
+Content-Type: multipart/mixed; boundary=B
+
+--B
+
+body
+--B
+Content-Type: message/rfc822
+
+﻿Subject: Export
+
+body
+--B--
