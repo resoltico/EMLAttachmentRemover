@@ -64,12 +64,16 @@ impl OperationFailure {
             cleanup: None,
         }
     }
-    /// Cleanup of owned private entries during a run-level admission probe.
+    /// Cleanup observed by the operation that produced this failure.
     pub fn cleanup(&self) -> Option<&crate::CleanupReceipt> {
         self.cleanup.as_deref()
     }
     pub(super) fn with_cleanup(mut self, cleanup: crate::CleanupReceipt) -> Self {
         self.cleanup = Some(Arc::new(cleanup));
+        self
+    }
+    pub(super) fn without_cleanup(mut self) -> Self {
+        self.cleanup = None;
         self
     }
     /// Plain core-owned guidance, preserving the facts responsible for failure.

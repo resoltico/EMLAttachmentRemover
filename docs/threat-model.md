@@ -68,11 +68,15 @@ and directory permissions for the predicted first probe on each filesystem,
 including the configured save folder. macOS checks the right to add a file for
 a probe or flat copy and the right to add a subdirectory for the next missing
 mirror. Create enforces rights that Check cannot determine, including inherited
-ACLs of missing directories. An existing copy on an admitted filesystem goes
-through the byte and address checks. Windows checks whether the volume is
-read-only and leaves ACL enforcement to Create. Missing or inaccurate capability facts,
-including on network filesystems, can limit this prediction. Create uses a
-private publication probe before preparing files on each destination filesystem.
+ACLs of missing directories and whether it can rename and remove private probe
+entries. A per-item probe that leaves residue or cannot confirm cleanup blocks
+further work in that bound directory for the run. Other directories remain
+eligible. An
+existing copy on an admitted filesystem goes through the byte and address
+checks. Windows checks whether the volume is read-only and leaves ACL
+enforcement to Create. Missing or inaccurate capability facts, including on
+network filesystems, can limit this prediction. Create uses a private
+publication probe before preparing files on each destination filesystem.
 
 Retained HTML and text can contain unsafe content or remote references. MIME body
 classification supplies neither HTML sanitization nor malware detection.

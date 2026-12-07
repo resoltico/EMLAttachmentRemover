@@ -31,6 +31,14 @@ impl PublicationChecks {
         if mode == RunMode::DryRun {
             check_capability(directory.publication_mount_access())?;
         }
+        let identity = directory.identity();
+        if context.unresolved_probe_directories.contains(&identity) {
+            return Err(OperationFailure::new(
+                ErrorCode::CleanupFailed,
+                ErrorPhase::Admission,
+                "An earlier publication probe left cleanup unresolved in this save folder",
+            ));
+        }
         let key = (self.filesystem)(directory);
         if let Some(result) = context.publication_probes.get(&key) {
             return result.clone();
@@ -43,6 +51,20 @@ impl PublicationChecks {
                 check_capability((self.capability)(directory))
             }
         };
+        if result
+            .as_ref()
+            .err()
+            .and_then(|error| error.cleanup())
+            .is_some_and(|receipt| {
+                matches!(
+                    receipt.state,
+                    CleanupState::Residual | CleanupState::Unknown
+                )
+            })
+        {
+            context.unresolved_probe_directories.insert(identity);
+            return result;
+        }
         // A failed attempt can reflect this folder or a transient error. Cache
         // only an established filesystem property so a sibling can still work.
         if result.as_ref().err().is_none_or(|error| {
@@ -52,7 +74,10 @@ impl PublicationChecks {
                         native.kind() == std::io::ErrorKind::ReadOnlyFilesystem
                     }))
         }) {
-            context.publication_probes.insert(key, result.clone());
+            context.publication_probes.insert(
+                key,
+                result.clone().map_err(OperationFailure::without_cleanup),
+            );
         }
         result
     }

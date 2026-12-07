@@ -49,12 +49,15 @@ refused. If every selected path is skipped, the stream ends with `NO_INPUTS`.
 Check reports filesystem capability and creation-access refusals in phase
 `admission`. Create reports probe refusals in `admission`. A per-item refusal
 while acquiring a destination or staging a copy can use `stage`. A run-level
-Create publication probe failure includes
-`run_error.cleanup` in the same shape as an item cleanup receipt. Other
+Create publication probe failure includes `run_error.cleanup` in the same shape
+as an item cleanup receipt. A per-item probe
+with residual or unknown cleanup prevents further work in that directory for
+the run. Later items there receive `CLEANUP_FAILED` in `admission` with
+cleanup `not_needed` because those items did not start a probe. Other
 run-level errors use `cleanup: null` when no cleanup was observed. If the save
-folder disappears mid-run,
-the summary carries `BIND_FAILED` in phase `existing`. Settled items remain in
-the stream and the remaining work contributes to `not_processed`.
+folder disappears mid-run, the summary carries `BIND_FAILED` in phase
+`existing`. Settled items remain in the stream and the remaining work
+contributes to `not_processed`.
 Unobserved nullable fields are present as explicit null. Nested records and enums
 are defined in [records.rs](../crates/eml-protocol/src/records.rs), with independent
 [contract fixtures](../tests/contract/protocol). Consumers can ignore additive

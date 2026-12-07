@@ -439,8 +439,8 @@ fn mirrored_destinations_probe_once_per_filesystem_before_preparation() {
                 );
                 assert!(result.metadata().is_none(), "File was prepared");
                 assert_eq!(
-                    result.error().cleanup().unwrap().state,
-                    CleanupState::Complete
+                    result.error().cleanup().map(|receipt| receipt.state),
+                    (self.rejected == 0).then_some(CleanupState::Complete)
                 );
                 self.rejected += 1;
             }
@@ -492,6 +492,101 @@ fn mirrored_destinations_probe_once_per_filesystem_before_preparation() {
             .count(),
         0
     );
+}
+
+#[test]
+fn unresolved_probe_cleanup_blocks_only_that_directory_for_the_run() {
+    use std::{cell::Cell, io::ErrorKind};
+
+    thread_local! {
+        static CLEANUP: Cell<CleanupState> = const { Cell::new(CleanupState::NotNeeded) };
+        static PROBE_CALLS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn probe(directory: &BoundDirectory, _: &RunControl) -> Result<(), OperationFailure> {
+        PROBE_CALLS.set(PROBE_CALLS.get() + 1);
+        if directory.requested_path().ends_with("writable") {
+            return Ok(());
+        }
+        // An unsupported error with unknown cleanup must stay local as well.
+        let state = CLEANUP.get();
+        let code = if state == CleanupState::Unknown {
+            ErrorCode::DestinationUnsupported
+        } else {
+            ErrorCode::StageFailed
+        };
+        Err(OperationFailure::io(
+            code,
+            ErrorPhase::Admission,
+            "Test publication probe refusal",
+            ErrorKind::PermissionDenied.into(),
+        )
+        .with_cleanup(CleanupReceipt {
+            state,
+            residual_name: (state == CleanupState::Residual).then(|| "owned-stage".into()),
+            native_code: None,
+        }))
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let restricted_path = temp.path().join("restricted");
+    let sibling_path = temp.path().join("writable");
+    fs::create_dir(&restricted_path).unwrap();
+    fs::create_dir(&sibling_path).unwrap();
+    let source = restricted_path.join("a.eml");
+    fs::write(&source, b"Subject: Test\r\n\r\nBody\r\n").unwrap();
+    let request = RunRequest::from_absolute(
+        vec![source],
+        crate::OutputLocation::BesideSource,
+        RunMode::Create,
+    )
+    .unwrap();
+    let control = RunControl::default();
+    let sources = crate::collect_sources(&request, &control).unwrap();
+    let restricted = BoundDirectory::open(&restricted_path).unwrap();
+    let reopened = BoundDirectory::open(&restricted_path).unwrap();
+    let sibling = BoundDirectory::open(&sibling_path).unwrap();
+    assert_eq!(
+        restricted.identity().filesystem(),
+        sibling.identity().filesystem()
+    );
+    let checks = PublicationChecks {
+        probe,
+        ..PublicationChecks::default()
+    };
+
+    for state in [
+        CleanupState::Residual,
+        CleanupState::Unknown,
+        CleanupState::NotNeeded,
+        CleanupState::Complete,
+    ] {
+        CLEANUP.set(state);
+        PROBE_CALLS.set(0);
+        let mut context = RunContext::new(&sources);
+        let mut admit =
+            |directory| checks.admit(directory, RunMode::Create, &mut context, &control);
+        let first = admit(&restricted).unwrap_err();
+        assert_eq!(first.cleanup().unwrap().state, state);
+
+        let next = admit(&reopened).unwrap_err();
+        if matches!(state, CleanupState::NotNeeded | CleanupState::Complete) {
+            assert_eq!(next.code(), ErrorCode::StageFailed);
+            assert_eq!(next.cleanup().unwrap().state, state);
+            assert_eq!(PROBE_CALLS.get(), 2);
+            admit(&sibling).unwrap();
+        } else {
+            assert_eq!(next.code(), ErrorCode::CleanupFailed);
+            assert_eq!(next.phase(), ErrorPhase::Admission);
+            assert!(next.cleanup().is_none());
+            assert_eq!(PROBE_CALLS.get(), 1);
+            admit(&sibling).unwrap();
+            let after_sibling = admit(&reopened).unwrap_err();
+            assert_eq!(after_sibling.code(), ErrorCode::CleanupFailed);
+            assert!(after_sibling.cleanup().is_none());
+            assert_eq!(PROBE_CALLS.get(), 2);
+        }
+    }
 }
 
 #[test]

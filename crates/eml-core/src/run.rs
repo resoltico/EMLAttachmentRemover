@@ -23,6 +23,7 @@ struct RunContext {
     pending_layout: crate::binding::PendingLayout,
     admitted_removals: usize,
     publication_probes: HashMap<u64, Result<(), OperationFailure>>,
+    unresolved_probe_directories: HashSet<Identity>,
 }
 impl RunContext {
     fn new(sources: &crate::CollectedSources<'_>) -> Self {
@@ -32,6 +33,7 @@ impl RunContext {
             pending_layout: crate::binding::PendingLayout::default(),
             admitted_removals: 0,
             publication_probes: HashMap::new(),
+            unresolved_probe_directories: HashSet::new(),
         }
     }
 }
