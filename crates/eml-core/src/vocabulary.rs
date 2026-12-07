@@ -683,8 +683,20 @@ impl Outcome {
     /// Contextual failure label, preserving stronger independent outcome facts.
     pub fn label_for(self, failure: Option<&crate::OperationFailure>) -> &'static str {
         match (self, failure) {
+            (_, Some(failure)) if failure.is_lost_save_folder() => failure.label(),
             (Self::Failed(code), Some(failure)) if code == failure.code() => failure.label(),
             _ => self.label(),
+        }
+    }
+    /// Spoken status clause for the accessible row.
+    pub fn spoken_status(self, failure: Option<&crate::OperationFailure>) -> &'static str {
+        if failure.is_some_and(crate::OperationFailure::is_lost_save_folder) {
+            return self.label_for(failure);
+        }
+        match self {
+            Self::WillVerify => "Copy exists and will be verified",
+            Self::NeedsChecking => "Saved and needs checking",
+            _ => self.label_for(failure),
         }
     }
     /// Count wording shared by summaries and the desktop header.
@@ -698,7 +710,9 @@ impl Outcome {
             Self::AlreadyExists => "already existed",
             Self::WillVerify if n == 1 => "copy to verify",
             Self::WillVerify => "copies to verify",
+            Self::NeedsChecking if n == 1 => "saved, needs checking",
             Self::NeedsChecking => "saved, need checking",
+            Self::Unknown if n == 1 => "result unknown",
             Self::Unknown => "results unknown",
             Self::NotProcessed => "not processed",
             Self::Failed(_) => "can’t be copied",
@@ -856,7 +870,7 @@ pub(super) fn operation_explanation(
         ErrorCode, ErrorPhase, Refusal, display::DisplayPath, failure::FailureContext as Context,
     };
     match context {
-        Context::SaveFolder(path) if failure.phase() == ErrorPhase::Existing => {
+        Context::LostSaveFolder(path) => {
             let path = DisplayPath::new(path);
             format!(
                 "The save folder is no longer available: {path}. Reconnect it or choose another folder."
@@ -881,6 +895,12 @@ pub(super) fn operation_explanation(
             } else {
                 output_folder_unavailable(path)
             }
+        }
+        Context::LostSourceFolder(path) => {
+            let path = DisplayPath::new(path);
+            format!(
+                "The folder with the emails is no longer available: {path}. Reconnect it and run again."
+            )
         }
         Context::WorkingFolder(path) => working_folder_unavailable(path),
         Context::Message(Refusal::HeaderSyntax { line }, Some(section)) => {
@@ -963,7 +983,18 @@ pub(super) fn operation_label(
     phase: crate::ErrorPhase,
     context: &crate::failure::FailureContext,
 ) -> &'static str {
-    use crate::{Refusal, failure::FailureContext as Context};
+    use crate::{ErrorCode, ErrorPhase, Refusal, failure::FailureContext as Context};
+    match context {
+        Context::LostSaveFolder(_) => return "Save folder unavailable",
+        Context::LostSourceFolder(_) => return "Source folder unavailable",
+        _ => {}
+    }
+    if phase == ErrorPhase::Admission
+        && publication_admission_code(code)
+        && code != ErrorCode::DestinationUnsupported
+    {
+        return "Can’t save here";
+    }
     if matches!(
         phase,
         crate::ErrorPhase::Existing | crate::ErrorPhase::Stage | crate::ErrorPhase::Address
@@ -1035,8 +1066,8 @@ pub struct BatchTotals {
     pub attachments: usize,
     /// Bytes selected for removal or removed in qualified copies.
     pub bytes_removed: u64,
-    /// Results requiring attention or reporting failure.
-    pub problems: usize,
+    /// Represented positions without an outcome because their interface failed.
+    unclassified_failures: usize,
 }
 impl BatchTotals {
     /// Aggregate accepted outcomes, metadata and remaining work without item events.
@@ -1052,9 +1083,6 @@ impl BatchTotals {
                 continue;
             };
             *totals.counts.entry(outcome).or_default() += 1;
-            if outcome.severity().is_problem() {
-                totals.problems += 1;
-            }
             if matches!(outcome, Outcome::Ready | Outcome::CopySaved) {
                 totals.attachments += parts;
                 totals.bytes_removed += bytes.unwrap_or_default();
@@ -1069,34 +1097,35 @@ impl BatchTotals {
     /// Count represented positions whose interface failed before work could start.
     /// Their positions were already included; do not manufacture core outcomes or emails.
     pub fn with_unclassified_failures(mut self, count: usize) -> Self {
-        self.problems += count;
+        self.unclassified_failures += count;
         self
+    }
+    /// Number of results requiring attention or reporting failure.
+    pub fn problems(&self) -> usize {
+        self.failed() + self.count(Outcome::NeedsChecking) + self.count(Outcome::Unknown)
+    }
+    fn failed(&self) -> usize {
+        self.unclassified_failures
+            + self
+                .counts
+                .iter()
+                .filter(|(outcome, _)| matches!(outcome, Outcome::Failed(_)))
+                .map(|(_, count)| count)
+                .sum::<usize>()
     }
     /// Number of emails with this exact outcome.
     pub fn count(&self, outcome: Outcome) -> usize {
         self.counts.get(&outcome).copied().unwrap_or(0)
     }
-    /// Number of newly saved copies, including unchanged messages.
-    pub fn saved(&self) -> usize {
-        self.count(Outcome::CopySaved) + self.count(Outcome::CopiedAsIs)
+    /// Whether the run saved any new copy, including an unchanged message.
+    pub fn any_output(&self) -> bool {
+        self.count(Outcome::CopySaved) > 0 || self.count(Outcome::CopiedAsIs) > 0
     }
     /// Whether any result has unconfirmed publication or qualification.
     pub fn has_attention(&self) -> bool {
         self.counts
             .keys()
             .any(|o| o.severity() == Severity::Attention)
-    }
-    /// Shared problem count wording, preserving attention versus failure.
-    pub fn problem_label(&self) -> String {
-        if self.has_attention() {
-            format!(
-                "{} {} attention",
-                self.problems,
-                if self.problems == 1 { "needs" } else { "need" }
-            )
-        } else {
-            Outcome::Failed(crate::ErrorCode::Internal).count_label(self.problems)
-        }
     }
     /// Removal consequence for check-only or completed copy metadata.
     pub fn removal_summary(&self, checking: bool) -> String {
@@ -1124,10 +1153,10 @@ impl BatchTotals {
         }
         let mut headline = self.headline(mode);
         if let Some(error) = error
-            && ((error.phase() == crate::ErrorPhase::Existing
-                && error.is_save_folder_unavailable())
+            && (error.is_lost_source_folder()
+                || error.is_lost_save_folder()
                 || (error.phase() == crate::ErrorPhase::Admission
-                    && error.code() == crate::ErrorCode::DestinationUnsupported))
+                    && publication_admission_code(error.code())))
         {
             headline.verdict = error.label().into();
         }
@@ -1137,16 +1166,15 @@ impl BatchTotals {
     pub fn headline(&self, mode: HeadlineMode) -> Headline {
         let checking = matches!(mode, HeadlineMode::Check { .. });
         let mut parts = Vec::new();
-        for (outcome, count) in [
-            (Outcome::CopySaved, self.saved()),
-            (Outcome::CopiedAsIs, self.count(Outcome::CopiedAsIs)),
-            (Outcome::AlreadyExists, self.count(Outcome::AlreadyExists)),
-            (
-                Outcome::NothingToRemove,
-                self.count(Outcome::NothingToRemove),
-            ),
-            (Outcome::WillVerify, self.count(Outcome::WillVerify)),
+        for outcome in [
+            Outcome::CopySaved,
+            Outcome::CopiedAsIs,
+            Outcome::AlreadyExists,
+            Outcome::Ready,
+            Outcome::NothingToRemove,
+            Outcome::WillVerify,
         ] {
+            let count = self.count(outcome);
             if count > 0 {
                 parts.push(outcome.count_label(count));
             }
@@ -1161,8 +1189,17 @@ impl BatchTotals {
         if remaining > 0 {
             parts.push(Outcome::NotProcessed.count_label(remaining));
         }
-        if self.problems > 0 {
-            parts.push(self.problem_label());
+        let needs_checking = self.count(Outcome::NeedsChecking);
+        let unknown = self.count(Outcome::Unknown);
+        let failed = self.failed();
+        for (outcome, count) in [
+            (Outcome::NeedsChecking, needs_checking),
+            (Outcome::Unknown, unknown),
+            (Outcome::Failed(crate::ErrorCode::Internal), failed),
+        ] {
+            if count > 0 {
+                parts.push(outcome.count_label(count));
+            }
         }
         let verdict = match mode {
             HeadlineMode::Check { total } => {
@@ -1173,7 +1210,7 @@ impl BatchTotals {
                 incomplete_create: true,
             } => "Processing incomplete".into(),
             HeadlineMode::Done { .. }
-                if self.saved() == 0
+                if !self.any_output()
                     && self.count(Outcome::AlreadyExists) == 0
                     && !self.has_attention() =>
             {
@@ -1505,19 +1542,22 @@ fn safe_document_field(name: &str) -> String {
     }
 }
 
+fn publication_admission_code(code: crate::ErrorCode) -> bool {
+    use crate::ErrorCode::*;
+    matches!(code, DestinationUnsupported | StageFailed | CleanupFailed)
+}
+
 pub(crate) fn blocks_copy(error: Option<crate::ErrorCode>) -> bool {
-    matches!(
-        error,
-        Some(
-            crate::ErrorCode::BindFailed
-                | crate::ErrorCode::NoInputs
-                | crate::ErrorCode::InputLimitExceeded
-                | crate::ErrorCode::OutputOverlap
-                | crate::ErrorCode::DestinationUnsupported
-                | crate::ErrorCode::StageFailed
-                | crate::ErrorCode::CleanupFailed
+    error.is_some_and(publication_admission_code)
+        || matches!(
+            error,
+            Some(
+                crate::ErrorCode::BindFailed
+                    | crate::ErrorCode::NoInputs
+                    | crate::ErrorCode::InputLimitExceeded
+                    | crate::ErrorCode::OutputOverlap
+            )
         )
-    )
 }
 /// Emails a create can act on, excluding established failures without pretending to predict success.
 pub fn create_scope(
@@ -1682,14 +1722,14 @@ pub(super) fn request_path_error(
     }
 }
 
-/// A complete spoken sentence for the email, status, and observed attachment count.
+/// Spoken label with separate sentences for the name, status, and attachment count.
 pub fn accessible_email_label(name: &str, status: &str, attachments: Option<usize>) -> String {
     match attachments {
         Some(count) => {
             let count = attachment_count(count);
-            format!("The status of {name} is {status}, and it has {count}.")
+            format!("{name}. {status}. {count}.")
         }
-        None => format!("The status of {name} is {status}, and its attachment count is unknown."),
+        None => format!("{name}. {status}. Attachment count is unknown."),
     }
 }
 
@@ -1714,5 +1754,35 @@ pub(super) fn report_cleanup_explanation(
     format!("{primary} The private report staging file could not be removed: {path}.{cleanup}")
 }
 
-/// Item omitted because the core refused the run.
-pub const NOT_PROCESSED_REFUSAL: &str = "The run was refused before this email was processed.";
+/// Item omitted because a run-level failure prevented processing.
+pub const NOT_PROCESSED_AFTER_FAILURE: &str = "The run ended before this email was processed.";
+
+#[cfg(test)]
+#[test]
+fn publication_admission_refusals_own_the_verdict_in_both_modes() {
+    use crate::{ErrorCode, ErrorPhase, OperationFailure};
+    let totals = BatchTotals::from([], 1);
+    for (code, label) in [
+        (ErrorCode::DestinationUnsupported, "Folder not supported"),
+        (ErrorCode::StageFailed, "Can’t save here"),
+        (ErrorCode::CleanupFailed, "Can’t save here"),
+    ] {
+        let refusal = OperationFailure::new(code, ErrorPhase::Admission, "Synthetic refusal");
+        assert_eq!(refusal.label(), label);
+        assert!(blocks_copy(Some(code)));
+        for mode in [
+            HeadlineMode::Check { total: Some(1) },
+            HeadlineMode::Done {
+                incomplete_create: false,
+            },
+        ] {
+            assert_eq!(totals.run_headline(mode, Some(&refusal)).verdict, label);
+        }
+    }
+    let stage = OperationFailure::new(
+        ErrorCode::StageFailed,
+        ErrorPhase::Stage,
+        "Synthetic failure",
+    );
+    assert_eq!(stage.label(), "Couldn’t save copy");
+}

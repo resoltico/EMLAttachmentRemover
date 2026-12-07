@@ -747,3 +747,898 @@ fn check_admission_predicts_each_publication_capability() {
         assert_eq!(std::fs::read_dir(&output).unwrap().count(), 0);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_moved_save_folder_keeps_the_staged_cleanup_with_its_item() {
+    #[derive(Default)]
+    struct Observed {
+        failed: usize,
+    }
+    impl EventSink for Observed {
+        fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
+            if let Event::Item(event) = event
+                && let ItemResult::Failed(item) = &event.result
+            {
+                self.failed += 1;
+                assert_eq!(event.index, 1);
+                assert_eq!(item.error().label(), "Save folder unavailable");
+                assert_eq!(item.error().code(), ErrorCode::BindFailed);
+                assert_eq!(item.error().phase(), ErrorPhase::Existing);
+                assert_eq!(item.error().detail(), "Destination root cannot be bound");
+                let FailureEffect::NotPublished {
+                    cleanup,
+                    candidate_identity,
+                    ..
+                } = item.effect()
+                else {
+                    panic!("The staged candidate never reached publication");
+                };
+                assert!(candidate_identity.is_some());
+                assert_eq!(cleanup.state, CleanupState::Complete);
+                assert!(cleanup.residual_name.is_none());
+            }
+            Ok(())
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let output = root.path().join("out");
+    fs::create_dir(&output).unwrap();
+    let paths = ["a.eml", "b.eml", "c.eml"].map(|name| root.path().join(name));
+    for path in &paths {
+        fs::write(path, b"Subject: example\r\n\r\nbody\r\n").unwrap();
+    }
+    let request = RunRequest::from_absolute(
+        paths.into(),
+        crate::OutputLocation::Directory(output.clone()),
+        RunMode::Create,
+    )
+    .unwrap();
+    let mut sink = Observed::default();
+    let result = run_inner(
+        &request,
+        &RunControl::default(),
+        &mut sink,
+        false,
+        &PublicationChecks {
+            after_staging: |plan, index| {
+                if index == 1 {
+                    let crate::OutputLocation::Directory(path) = &plan.sources().request.output
+                    else {
+                        unreachable!();
+                    };
+                    assert_eq!(fs::read_dir(path).unwrap().count(), 2);
+                    fs::rename(path, path.with_file_name("moved")).unwrap();
+                }
+            },
+            ..PublicationChecks::default()
+        },
+    )
+    .unwrap();
+    let error = result.run_error().unwrap();
+    assert_eq!(
+        (error.code(), error.phase()),
+        (ErrorCode::BindFailed, ErrorPhase::Existing)
+    );
+    assert!(error.cleanup().is_none());
+    assert_eq!(sink.failed, 1);
+    assert_eq!(result.counts().created(), 1);
+    assert_eq!(result.counts().failed(), 1);
+    assert_eq!(result.counts().not_processed(), 1);
+    assert_eq!(
+        fs::read_dir(output.with_file_name("moved"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>(),
+        [std::ffi::OsString::from("a.no-attachments.eml")]
+    );
+}
+
+#[cfg(unix)]
+fn move_selected_source(plan: &DestinationPlan<'_>, _: usize) {
+    let source = &plan.sources().request.paths[0];
+    fs::rename(source, source.with_file_name("moved")).unwrap();
+    if source.ends_with("replace") {
+        fs::create_dir(source).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn losing_the_final_items_source_after_staging_prevents_publication() {
+    struct ObserveCleanup(bool);
+
+    impl EventSink for ObserveCleanup {
+        fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
+            if let Event::Item(event) = event {
+                assert_eq!(event.index, 0);
+                let ItemResult::Failed(item) = &event.result else {
+                    panic!(
+                        "The staged copy must remain unpublished: {:?}",
+                        event.result
+                    );
+                };
+                assert_eq!(
+                    (item.error().code(), item.error().phase()),
+                    (ErrorCode::BindFailed, ErrorPhase::Read)
+                );
+                let FailureEffect::NotPublished {
+                    candidate_identity,
+                    cleanup,
+                    ..
+                } = item.effect()
+                else {
+                    panic!("An in-flight receipt must show an unpublished candidate");
+                };
+                assert!(candidate_identity.is_some());
+                assert_eq!(cleanup.state, CleanupState::Complete);
+                assert!(cleanup.residual_name.is_none());
+                assert!(!std::mem::replace(&mut self.0, true));
+            }
+            Ok(())
+        }
+    }
+
+    for mirrored in [false, true] {
+        for name in ["source", "replace"] {
+            let root = tempfile::tempdir().unwrap();
+            let source = root.path().join(name);
+            let output = root.path().join("out");
+            fs::create_dir(&source).unwrap();
+            fs::create_dir(&output).unwrap();
+            let bytes = b"Subject: example\r\n\r\nbody\r\n";
+            fs::write(source.join("a.eml"), bytes).unwrap();
+            let request = RunRequest::from_absolute(
+                vec![source.clone()],
+                if mirrored {
+                    crate::OutputLocation::Directory(output.clone())
+                } else {
+                    crate::OutputLocation::BesideSource
+                },
+                RunMode::Create,
+            )
+            .unwrap();
+            let mut sink = ObserveCleanup(false);
+            let result = run_inner(
+                &request,
+                &RunControl::default(),
+                &mut sink,
+                false,
+                &PublicationChecks {
+                    after_staging: move_selected_source,
+                    ..PublicationChecks::default()
+                },
+            )
+            .unwrap();
+
+            let error = result
+                .run_error()
+                .expect("selected source must stop the run");
+            assert_eq!(error.label(), "Source folder unavailable");
+            assert_eq!(
+                (error.code(), error.phase()),
+                (ErrorCode::BindFailed, ErrorPhase::Read)
+            );
+            assert!(error.cleanup().is_none());
+            assert!(sink.0);
+            assert_eq!(result.counts().created(), 0);
+            assert_eq!(result.counts().failed(), 1);
+            assert_eq!(result.counts().not_processed(), 0);
+            let moved = root.path().join("moved");
+            assert_eq!(fs::read(moved.join("a.eml")).unwrap(), bytes);
+            assert_eq!(fs::read_dir(moved).unwrap().count(), 1);
+            assert_eq!(fs::read_dir(output).unwrap().count(), 0);
+            if name == "replace" {
+                assert_eq!(fs::read_dir(source).unwrap().count(), 0);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn losing_the_final_items_source_after_inspection_prevents_check_or_existing_success() {
+    struct NoItem;
+
+    impl EventSink for NoItem {
+        fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
+            assert!(
+                !matches!(event, Event::Item(_)),
+                "No terminal item: {event:?}"
+            );
+            Ok(())
+        }
+    }
+
+    for (mode, existing) in [
+        (RunMode::DryRun, false),
+        (RunMode::DryRun, true),
+        (RunMode::Create, true),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("replace");
+        let output = root.path().join("out");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir_all(output.join("replace")).unwrap();
+        let bytes = b"Subject: example\r\n\r\nbody\r\n";
+        fs::write(source.join("a.eml"), bytes).unwrap();
+        let copy = output.join("replace/a.no-attachments.eml");
+        if existing {
+            fs::write(&copy, bytes).unwrap();
+        }
+        let request =
+            RunRequest::from_absolute(vec![source], crate::OutputLocation::Directory(output), mode)
+                .unwrap();
+        let result = run_inner(
+            &request,
+            &RunControl::default(),
+            &mut NoItem,
+            false,
+            &PublicationChecks {
+                after_inspection: move_selected_source,
+                ..PublicationChecks::default()
+            },
+        )
+        .unwrap();
+        let error = result
+            .run_error()
+            .expect("selected source must stop the run");
+        assert_eq!(
+            (error.code(), error.phase()),
+            (ErrorCode::BindFailed, ErrorPhase::Read)
+        );
+        assert!(error.cleanup().is_none());
+        assert_eq!(result.counts().not_processed(), 1);
+        assert_eq!(result.counts().planned(), 0);
+        assert_eq!(result.counts().up_to_date(), 0);
+        if existing {
+            assert_eq!(fs::read(copy).unwrap(), bytes);
+        } else {
+            assert!(!copy.exists());
+        }
+    }
+}
+
+#[cfg(unix)]
+fn check_final_plan_after_save_folder_move(expected: PlanAction) {
+    use crate::OutputLocation;
+
+    #[derive(Default)]
+    struct Plans(Vec<PlanAction>);
+
+    impl EventSink for Plans {
+        fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
+            if let Event::Item(event) = event {
+                let ItemResult::Planned(copy) = &event.result else {
+                    panic!("Expected a read-only plan");
+                };
+                self.0.push(copy.action);
+            }
+            Ok(())
+        }
+    }
+
+    fn move_output<const REPLACE: bool>(plan: &DestinationPlan<'_>, _: usize) {
+        let OutputLocation::Directory(output) = &plan.sources().request.output else {
+            panic!("The test must use a chosen save folder");
+        };
+        fs::rename(output, output.with_file_name("moved")).unwrap();
+        if REPLACE {
+            fs::create_dir(output).unwrap();
+        }
+    }
+
+    for (lost, after_inspection) in [
+        (false, PublicationChecks::default().after_inspection),
+        (true, move_output::<false> as _),
+        (true, move_output::<true> as _),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("a.eml");
+        let output = root.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let bytes = b"Subject: example\r\n\r\nbody\r\n";
+        fs::write(&source, bytes).unwrap();
+        if expected == PlanAction::VerifyExisting {
+            fs::write(output.join("a.no-attachments.eml"), bytes).unwrap();
+        }
+        let request = RunRequest::from_absolute(
+            vec![source],
+            OutputLocation::Directory(output),
+            RunMode::DryRun,
+        )
+        .unwrap();
+        let mut plans = Plans::default();
+        let outcome = run_inner(
+            &request,
+            &RunControl::default(),
+            &mut plans,
+            false,
+            &PublicationChecks {
+                after_inspection,
+                ..PublicationChecks::default()
+            },
+        )
+        .unwrap();
+        if lost {
+            let error = outcome
+                .run_error()
+                .expect("The lost save folder must stop Check");
+            assert_eq!(
+                (error.code(), error.phase()),
+                (ErrorCode::BindFailed, ErrorPhase::Existing)
+            );
+            assert_eq!(error.label(), "Save folder unavailable");
+            assert!(error.cleanup().is_none());
+            assert!(plans.0.is_empty());
+        } else {
+            assert!(outcome.run_error().is_none());
+            assert_eq!(plans.0, [expected]);
+        }
+        assert_eq!(outcome.counts().planned(), usize::from(!lost));
+        assert_eq!(outcome.counts().failed(), 0);
+        assert_eq!(outcome.counts().not_processed(), usize::from(lost));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn losing_the_final_items_save_folder_prevents_a_create_plan() {
+    check_final_plan_after_save_folder_move(PlanAction::Create);
+}
+
+#[cfg(unix)]
+#[test]
+fn losing_the_final_items_save_folder_prevents_a_verify_existing_plan() {
+    check_final_plan_after_save_folder_move(PlanAction::VerifyExisting);
+}
+
+#[cfg(unix)]
+#[test]
+fn save_folder_loss_after_qualification_preserves_final_create_receipts() {
+    struct Qualified(bool);
+
+    impl EventSink for Qualified {
+        fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
+            if let Event::Item(event) = event {
+                assert_eq!(event.index, 0);
+                assert!(!std::mem::replace(&mut self.0, true));
+                match &event.result {
+                    ItemResult::Created(copy, _) => {
+                        let copy = copy.publication();
+                        assert_eq!(copy.address(), AddressState::Verified);
+                        assert!(copy.file_sync().unwrap().succeeded());
+                        assert!(copy.namespace_sync().succeeded());
+                        assert_eq!(copy.cleanup().state, CleanupState::Complete);
+                    }
+                    ItemResult::UpToDate(copy, _) => {
+                        let observed = copy.observation();
+                        assert_eq!(observed.address, AddressState::Verified);
+                        assert!(observed.file_sync.unwrap().succeeded());
+                        assert!(observed.namespace_sync.succeeded());
+                    }
+                    unexpected => panic!("Expected a qualified result: {unexpected:?}"),
+                }
+            }
+            Ok(())
+        }
+    }
+
+    for existing in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("a.eml");
+        let output = root.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let bytes = b"Subject: example\r\n\r\nbody\r\n";
+        fs::write(&source, bytes).unwrap();
+        if existing {
+            fs::write(output.join("a.no-attachments.eml"), bytes).unwrap();
+        }
+        let request = RunRequest::from_absolute(
+            vec![source],
+            crate::OutputLocation::Directory(output.clone()),
+            RunMode::Create,
+        )
+        .unwrap();
+        let control = RunControl::default();
+        let plan = plan_destinations(
+            crate::collect_sources(&request, &control).unwrap(),
+            &control,
+        );
+        let source = bind_source(&plan, 0, &control).unwrap();
+        let mut context = RunContext::new(plan.sources());
+        let result = execute_prepared(
+            &plan,
+            0,
+            &source,
+            &mut context,
+            &control,
+            &PublicationChecks::default(),
+        );
+        let moved = output.with_file_name("moved");
+        fs::rename(&output, &moved).unwrap();
+        let mut outcome = RunOutcome {
+            total: 1,
+            counts: Counts {
+                not_processed: 1,
+                ..Counts::default()
+            },
+            collection_complete: true,
+            interrupted: false,
+            run_error: None,
+            delivery_failure: None,
+        };
+        let mut sink = Qualified(false);
+        assert!(!finish_item(&plan, 0, result, &mut outcome, &mut sink));
+        let error = outcome
+            .run_error()
+            .expect("The lost save folder must stop Create");
+        assert_eq!(
+            (error.code(), error.phase()),
+            (ErrorCode::BindFailed, ErrorPhase::Existing)
+        );
+        assert!(error.cleanup().is_none());
+        assert!(sink.0);
+        assert_eq!(outcome.counts().created(), usize::from(!existing));
+        assert_eq!(outcome.counts().up_to_date(), usize::from(existing));
+        assert_eq!(outcome.counts().not_processed(), 0);
+        assert_eq!(fs::read(moved.join("a.no-attachments.eml")).unwrap(), bytes);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_winner_qualification_preserves_losing_candidate_cleanup() {
+    const INPUT: &[u8] = b"Subject: example\r\n\r\nbody\r\n";
+    const COPY: &str = "a.no-attachments.eml";
+
+    struct ReceiptSink(bool);
+
+    impl EventSink for ReceiptSink {
+        fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
+            if let Event::Item(event) = event {
+                assert_eq!(event.index, 0);
+                assert!(!std::mem::replace(&mut self.0, true));
+                let ItemResult::Failed(item) = &event.result else {
+                    panic!("Expected a failed competing-copy qualification");
+                };
+                let FailureEffect::NotPublished { cleanup, .. } = item.effect() else {
+                    panic!("This run did not publish the matching copy");
+                };
+                assert_eq!(cleanup.state, CleanupState::Complete);
+                assert!(cleanup.residual_name.is_none());
+                let winner = item.existing().expect("The matching copy was synchronized");
+                assert_eq!(winner.bytes_equal, Some(true));
+                assert!(winner.file_sync.unwrap().succeeded());
+                assert!(winner.namespace_sync.succeeded());
+                assert_ne!(winner.address, AddressState::Verified);
+            }
+            Ok(())
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("a.eml");
+    let output = root.path().join("out");
+    fs::create_dir(&output).unwrap();
+    fs::write(&source, INPUT).unwrap();
+    let request = RunRequest::from_absolute(
+        vec![source],
+        crate::OutputLocation::Directory(output.clone()),
+        RunMode::Create,
+    )
+    .unwrap();
+    let mut sink = ReceiptSink(false);
+    let outcome = run_inner(
+        &request,
+        &RunControl::default(),
+        &mut sink,
+        false,
+        &PublicationChecks {
+            after_staging: |plan, _| {
+                let crate::OutputLocation::Directory(output) = &plan.sources().request.output
+                else {
+                    panic!("Expected a chosen save folder");
+                };
+                assert_eq!(fs::read_dir(output).unwrap().count(), 1);
+                assert!(!output.join(COPY).exists());
+                fs::write(output.join(COPY), INPUT).unwrap();
+            },
+            after_destination_sync: |plan, _| {
+                let crate::OutputLocation::Directory(output) = &plan.sources().request.output
+                else {
+                    panic!("Expected a chosen save folder");
+                };
+                assert_eq!(fs::read_dir(output).unwrap().count(), 1);
+                assert_eq!(fs::read(output.join(COPY)).unwrap(), INPUT);
+                fs::rename(output, output.with_file_name("moved")).unwrap();
+            },
+            ..PublicationChecks::default()
+        },
+    )
+    .unwrap();
+    let error = outcome
+        .run_error()
+        .expect("The lost save folder must stop Create");
+    assert_eq!(
+        (error.code(), error.phase()),
+        (ErrorCode::BindFailed, ErrorPhase::Existing)
+    );
+    assert!(error.cleanup().is_none());
+    assert!(sink.0);
+    assert_eq!(outcome.counts().failed(), 1);
+    assert_eq!(outcome.counts().not_processed(), 0);
+    assert_eq!(
+        fs::read(output.with_file_name("moved").join(COPY)).unwrap(),
+        INPUT
+    );
+}
+
+#[cfg(unix)]
+fn check_destination_receipts_after_folder_move(existing: bool) {
+    use crate::OutputLocation;
+
+    struct Receipts {
+        address_verified: bool,
+        existing: bool,
+        saw_item: bool,
+    }
+
+    impl EventSink for Receipts {
+        fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
+            let Event::Item(event) = event else {
+                return Ok(());
+            };
+            assert!(!std::mem::replace(&mut self.saw_item, true));
+            match &event.result {
+                ItemResult::Created(copy, _) if self.address_verified && !self.existing => {
+                    let copy = copy.publication();
+                    assert_eq!(copy.address(), AddressState::Verified);
+                    assert!(copy.file_sync().unwrap().succeeded());
+                    assert!(copy.namespace_sync().succeeded());
+                    assert_eq!(copy.cleanup().state, CleanupState::Complete);
+                }
+                ItemResult::UpToDate(copy, _) if self.address_verified && self.existing => {
+                    let copy = copy.observation();
+                    assert_eq!(copy.address, AddressState::Verified);
+                    assert!(copy.file_sync.unwrap().succeeded());
+                    assert!(copy.namespace_sync.succeeded());
+                }
+                ItemResult::Failed(item) if !self.address_verified => {
+                    if self.existing {
+                        let copy = item.existing().unwrap();
+                        assert_ne!(copy.address, AddressState::Verified);
+                        assert!(copy.file_sync.unwrap().succeeded());
+                        assert!(copy.namespace_sync.succeeded());
+                    } else {
+                        let FailureEffect::Published(copy) = item.effect() else {
+                            panic!("The effect must record the published copy");
+                        };
+                        assert_ne!(copy.address(), AddressState::Verified);
+                        assert!(copy.file_sync().unwrap().succeeded());
+                        assert!(copy.namespace_sync().succeeded());
+                        assert_eq!(copy.cleanup().state, CleanupState::Complete);
+                    }
+                }
+                other => panic!("Unexpected destination result: {other:?}"),
+            }
+            Ok(())
+        }
+    }
+
+    fn move_output(plan: &DestinationPlan<'_>, _: usize) {
+        let OutputLocation::Directory(output) = &plan.sources().request.output else {
+            panic!("The test must use a chosen save folder");
+        };
+        fs::rename(output, output.with_file_name("moved")).unwrap();
+    }
+
+    for (beside_source, move_destination) in [(false, false), (true, false), (false, true)] {
+        let phase = if move_destination {
+            ErrorPhase::Existing
+        } else {
+            ErrorPhase::Read
+        };
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let output = root.path().join("out");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir_all(output.join("source")).unwrap();
+        let bytes = b"Subject: example\r\n\r\nbody\r\n";
+        fs::write(source.join("a.eml"), bytes).unwrap();
+        let copy = if beside_source {
+            source.join("a.no-attachments.eml")
+        } else {
+            output.join("source/a.no-attachments.eml")
+        };
+        if existing {
+            fs::write(&copy, bytes).unwrap();
+        }
+        let request = RunRequest::from_absolute(
+            vec![source],
+            if beside_source {
+                OutputLocation::BesideSource
+            } else {
+                OutputLocation::Directory(output)
+            },
+            RunMode::Create,
+        )
+        .unwrap();
+        let address_verified = !beside_source && phase == ErrorPhase::Read;
+        let mut sink = Receipts {
+            address_verified,
+            existing,
+            saw_item: false,
+        };
+        let result = run_inner(
+            &request,
+            &RunControl::default(),
+            &mut sink,
+            false,
+            &PublicationChecks {
+                after_destination_sync: if move_destination {
+                    move_output
+                } else {
+                    move_selected_source
+                },
+                ..PublicationChecks::default()
+            },
+        )
+        .unwrap();
+        let diagnostic = result
+            .run_error()
+            .expect("The moved folder must stop the run");
+        assert_eq!(
+            (diagnostic.code(), diagnostic.phase()),
+            (ErrorCode::BindFailed, phase)
+        );
+        assert!(diagnostic.cleanup().is_none());
+        assert_eq!(result.result(), crate::RunResult::Failure);
+        assert!(sink.saw_item);
+        assert_eq!(
+            result.counts().created(),
+            usize::from(address_verified && !existing)
+        );
+        assert_eq!(
+            result.counts().up_to_date(),
+            usize::from(address_verified && existing)
+        );
+        assert_eq!(result.counts().failed(), usize::from(!address_verified));
+        let actual_copy = match (beside_source, phase) {
+            (true, _) => root.path().join("moved/a.no-attachments.eml"),
+            (false, ErrorPhase::Existing) => root.path().join("moved/source/a.no-attachments.eml"),
+            _ => copy,
+        };
+        assert_eq!(fs::read(actual_copy).unwrap(), bytes);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn post_publication_folder_loss_preserves_proven_destination_receipts() {
+    check_destination_receipts_after_folder_move(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn existing_copy_folder_loss_preserves_proven_destination_receipts() {
+    check_destination_receipts_after_folder_move(true);
+}
+
+#[cfg(unix)]
+#[test]
+fn existing_file_sync_failure_stops_the_run_only_when_the_save_folder_is_lost() {
+    use crate::fs::{SyncMethod, SyncReceipt, SyncState};
+
+    const FAILED_SYNC: SyncReceipt = SyncReceipt {
+        method: SyncMethod::Fsync,
+        state: SyncState::Failed,
+        native_code: Some(5),
+    };
+
+    struct ReceiptSink(bool);
+
+    impl EventSink for ReceiptSink {
+        fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
+            if let Event::Item(event) = event {
+                assert_eq!(event.index, 0);
+                assert!(!std::mem::replace(&mut self.0, true));
+                let ItemResult::Failed(item) = &event.result else {
+                    panic!("Expected an existing-copy synchronization failure");
+                };
+                assert_eq!(
+                    (item.error().code(), item.error().phase()),
+                    (ErrorCode::ExistingSyncFailed, ErrorPhase::Existing)
+                );
+                let observed = item.existing().expect("The existing copy was compared");
+                assert_eq!(observed.bytes_equal, Some(true));
+                assert_eq!(observed.file_sync, Some(FAILED_SYNC));
+                assert!(observed.namespace_sync.receipt.is_none());
+            }
+            Ok(())
+        }
+    }
+
+    for lose_output in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("a.eml");
+        let output = root.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let bytes = b"Subject: example\r\n\r\nbody\r\n";
+        fs::write(&source, bytes).unwrap();
+        fs::write(output.join("a.no-attachments.eml"), bytes).unwrap();
+        let request = RunRequest::from_absolute(
+            vec![source],
+            crate::OutputLocation::Directory(output.clone()),
+            RunMode::Create,
+        )
+        .unwrap();
+        let mut sink = ReceiptSink(false);
+        let result = run_inner(
+            &request,
+            &RunControl::default(),
+            &mut sink,
+            false,
+            &PublicationChecks {
+                existing_file_sync: if lose_output {
+                    |plan, _| {
+                        let crate::OutputLocation::Directory(path) = &plan.sources().request.output
+                        else {
+                            panic!("Expected a chosen save folder");
+                        };
+                        fs::rename(path, path.with_file_name("moved")).unwrap();
+                        fs::create_dir(path).unwrap();
+                        FAILED_SYNC
+                    }
+                } else {
+                    |_, _| FAILED_SYNC
+                },
+                ..PublicationChecks::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(result.counts().failed(), 1);
+        assert!(sink.0);
+        if lose_output {
+            let error = result
+                .run_error()
+                .expect("A lost save folder must stop the run");
+            assert_eq!(
+                (error.code(), error.phase()),
+                (ErrorCode::BindFailed, ErrorPhase::Existing)
+            );
+            assert_eq!(error.label(), "Save folder unavailable");
+            assert!(error.cleanup().is_none());
+            assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+            assert_eq!(
+                fs::read(output.with_file_name("moved").join("a.no-attachments.eml")).unwrap(),
+                bytes
+            );
+        } else {
+            assert!(result.run_error().is_none());
+            assert_eq!(
+                fs::read(output.join("a.no-attachments.eml")).unwrap(),
+                bytes
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+fn fail_existing_read<const REMOVE: bool, const REPLACE: bool>(
+    plan: &DestinationPlan<'_>,
+    _: &BoundFile,
+    _: &mut [u8],
+    offset: u64,
+) -> std::io::Result<usize> {
+    assert_eq!(offset, 0);
+    if REMOVE {
+        let crate::OutputLocation::Directory(path) = &plan.sources().request.output else {
+            panic!("Expected a chosen save folder");
+        };
+        fs::rename(path, path.with_file_name("moved")).unwrap();
+        if REPLACE {
+            fs::create_dir(path).unwrap();
+        }
+    }
+    Err(std::io::Error::from_raw_os_error(
+        rustix::io::Errno::IO.raw_os_error(),
+    ))
+}
+
+#[cfg(unix)]
+#[test]
+fn existing_copy_read_failure_stops_check_and_create_only_when_the_save_folder_is_lost() {
+    struct ReadFailureSink(Option<Identity>);
+
+    impl EventSink for ReadFailureSink {
+        fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
+            if let Event::Item(event) = event {
+                assert_eq!(event.index, 0);
+                let ItemResult::Failed(item) = &event.result else {
+                    panic!("Expected an existing-copy read failure");
+                };
+                assert_eq!(
+                    (item.error().code(), item.error().phase()),
+                    (ErrorCode::ReadFailed, ErrorPhase::Existing)
+                );
+                assert_eq!(
+                    item.error()
+                        .native_error()
+                        .and_then(std::io::Error::raw_os_error),
+                    Some(rustix::io::Errno::IO.raw_os_error())
+                );
+                let observed = item.existing().expect("The existing copy was opened");
+                assert_eq!(observed.bytes_equal, None);
+                assert!(!observed.stable);
+                assert_eq!(observed.address, AddressState::NotChecked);
+                assert!(observed.file_sync.is_none());
+                assert!(observed.namespace_sync.receipt.is_none());
+                assert!(self.0.replace(observed.identity.unwrap()).is_none());
+            }
+            Ok(())
+        }
+    }
+
+    for mode in [RunMode::DryRun, RunMode::Create] {
+        for (lose_output, read_existing) in [
+            (false, fail_existing_read::<false, false> as _),
+            (true, fail_existing_read::<true, false> as _),
+            (true, fail_existing_read::<true, true> as _),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let source = root.path().join("a.eml");
+            let output = root.path().join("out");
+            fs::create_dir(&output).unwrap();
+            let bytes = b"Subject: example\r\n\r\nbody\r\n";
+            let copy = "a.no-attachments.eml";
+            fs::write(&source, bytes).unwrap();
+            fs::write(output.join(copy), bytes).unwrap();
+            let identity = BoundDirectory::open(&output)
+                .unwrap()
+                .observe_child(std::ffi::OsStr::new(copy))
+                .unwrap()
+                .identity;
+            let request = RunRequest::from_absolute(
+                vec![source],
+                crate::OutputLocation::Directory(output.clone()),
+                mode,
+            )
+            .unwrap();
+            let mut sink = ReadFailureSink(None);
+            let result = run_inner(
+                &request,
+                &RunControl::default(),
+                &mut sink,
+                false,
+                &PublicationChecks {
+                    read_existing,
+                    ..PublicationChecks::default()
+                },
+            )
+            .unwrap();
+            if lose_output {
+                let error = result
+                    .run_error()
+                    .expect("A lost save folder must stop the run");
+                assert_eq!(
+                    (error.code(), error.phase()),
+                    (ErrorCode::BindFailed, ErrorPhase::Existing)
+                );
+                assert_eq!(error.label(), "Save folder unavailable");
+                assert!(error.cleanup().is_none());
+                assert_eq!(
+                    fs::read(output.with_file_name("moved").join(copy)).unwrap(),
+                    bytes
+                );
+            } else {
+                assert!(result.run_error().is_none());
+                assert_eq!(fs::read(output.join(copy)).unwrap(), bytes);
+            }
+            assert_eq!(sink.0, Some(identity));
+            assert_eq!(result.counts().failed(), 1);
+            assert_eq!(result.counts().not_processed(), 0);
+        }
+    }
+}

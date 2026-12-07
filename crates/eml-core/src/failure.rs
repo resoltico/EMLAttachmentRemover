@@ -37,6 +37,8 @@ pub(super) enum FailureContext {
     Message(Refusal, Option<String>),
     SaveFolder(PathBuf),
     SaveFolderLink(PathBuf),
+    LostSaveFolder(PathBuf),
+    LostSourceFolder(PathBuf),
     WorkingFolder(PathBuf),
 }
 
@@ -120,12 +122,28 @@ impl OperationFailure {
         self.context = FailureContext::WorkingFolder(path);
         self
     }
-    /// The save-folder admission fact, not an inference from a generic binding code.
+    pub(super) fn for_lost_save_folder(mut self, path: PathBuf) -> Self {
+        self.context = FailureContext::LostSaveFolder(path);
+        self
+    }
+    pub(super) fn for_lost_source_folder(mut self, path: PathBuf) -> Self {
+        self.context = FailureContext::LostSourceFolder(path);
+        self
+    }
+    pub(super) fn is_lost_save_folder(&self) -> bool {
+        matches!(self.context, FailureContext::LostSaveFolder(_))
+    }
+    pub(super) fn is_lost_source_folder(&self) -> bool {
+        matches!(self.context, FailureContext::LostSourceFolder(_))
+    }
+    /// Whether a configured save folder could not be opened or rebound.
     pub fn is_save_folder_unavailable(&self) -> bool {
-        matches!(
-            self.context,
-            FailureContext::SaveFolder(_) | FailureContext::SaveFolderLink(_)
-        ) && self.code == ErrorCode::BindFailed
+        self.is_lost_save_folder()
+            || (self.code == ErrorCode::BindFailed
+                && matches!(
+                    self.context,
+                    FailureContext::SaveFolder(_) | FailureContext::SaveFolderLink(_)
+                ))
     }
     /// A refusal verdict, rather than a misleading partial inventory count.
     pub fn refusal_headline(&self) -> Option<String> {

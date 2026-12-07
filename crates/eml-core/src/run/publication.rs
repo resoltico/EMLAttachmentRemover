@@ -2,6 +2,18 @@
 use super::*;
 
 pub(super) struct PublicationChecks {
+    #[cfg(test)]
+    pub(super) after_staging: fn(&DestinationPlan<'_>, usize),
+    #[cfg(test)]
+    pub(super) after_inspection: fn(&DestinationPlan<'_>, usize),
+    #[cfg(test)]
+    pub(super) after_destination_sync: fn(&DestinationPlan<'_>, usize),
+    #[cfg(test)]
+    pub(super) read_existing:
+        fn(&DestinationPlan<'_>, &BoundFile, &mut [u8], u64) -> std::io::Result<usize>,
+    #[cfg(test)]
+    pub(super) existing_file_sync:
+        fn(&DestinationPlan<'_>, &crate::ComparedExisting) -> crate::fs::SyncReceipt,
     pub(super) filesystem: fn(&BoundDirectory) -> u64,
     pub(super) probe: fn(&BoundDirectory, &RunControl) -> Result<(), OperationFailure>,
     pub(super) capability: fn(&BoundDirectory) -> std::io::Result<crate::fs::PublicationCapability>,
@@ -12,6 +24,16 @@ pub(super) struct PublicationChecks {
 impl Default for PublicationChecks {
     fn default() -> Self {
         Self {
+            #[cfg(test)]
+            after_staging: |_, _| {},
+            #[cfg(test)]
+            after_inspection: |_, _| {},
+            #[cfg(test)]
+            after_destination_sync: |_, _| {},
+            #[cfg(test)]
+            read_existing: |_, file, buffer, offset| file.read_at(buffer, offset),
+            #[cfg(test)]
+            existing_file_sync: |_, compared| compared.sync_file(),
             filesystem: |directory| directory.identity().filesystem(),
             probe: probe_destination,
             capability: BoundDirectory::publication_capability,
@@ -91,22 +113,35 @@ fn check_capability(
     use crate::fs::PublicationCapability::*;
     use std::io::ErrorKind;
 
-    let (code, cause) = match observation {
+    let (code, cause, detail) = match observation {
         Ok(Supported) => return Ok(()),
         #[cfg(target_os = "macos")]
         Ok(Indeterminate) => return Ok(()),
         Ok(Unsupported) => (
             ErrorCode::DestinationUnsupported,
             ErrorKind::Unsupported.into(),
+            "Save folder filesystem lacks no-replace renames",
         ),
-        Ok(ReadOnly) => (ErrorCode::StageFailed, ErrorKind::ReadOnlyFilesystem.into()),
-        Ok(Denied) => (ErrorCode::StageFailed, ErrorKind::PermissionDenied.into()),
-        Err(error) => (ErrorCode::StageFailed, error),
+        Ok(ReadOnly) => (
+            ErrorCode::StageFailed,
+            ErrorKind::ReadOnlyFilesystem.into(),
+            "Save folder filesystem is read-only",
+        ),
+        Ok(Denied) => (
+            ErrorCode::StageFailed,
+            ErrorKind::PermissionDenied.into(),
+            "Save folder denies creating the entry",
+        ),
+        Err(error) => (
+            ErrorCode::StageFailed,
+            error,
+            "Save folder capability could not be established",
+        ),
     };
     Err(OperationFailure::io(
         code,
         ErrorPhase::Admission,
-        "Save folder capability could not be established",
+        detail,
         cause,
     ))
 }
@@ -404,6 +439,8 @@ pub(super) fn publish_item<'a>(
         .expect("known destination");
     let identity = ready.identity();
     let file_sync = ready.file_sync();
+    #[cfg(test)]
+    (context.after_staging)(plan, index);
     let before_edge =
         check_publication_edge(plan, index, source, &binding, identity, context, control);
     if let Err(error) = before_edge {
@@ -438,6 +475,8 @@ pub(super) fn publish_item<'a>(
     evidence.observe_effect(source, &mut binding, context);
     // Keep the candidate alive through final identity observations. Stop cannot roll back the edge.
     if evidence.state != crate::fs::PublicationState::NotPublished {
+        #[cfg(test)]
+        (context.after_destination_sync)(plan, index);
         evidence.record_address(plan, index, &binding, source);
     }
     let cleanup = candidate.cleanup();
@@ -490,40 +529,36 @@ fn reconcile_winner<'a>(
             cleanup,
         ));
     }
-    match inspect_existing(
-        plan,
-        index,
-        source,
-        &context.source_ids,
-        &context.output_candidates,
-        control,
-        data,
-    ) {
+    let mut result = match inspect_existing(plan, index, source, context, control, data) {
         Ok(Inspection::Matching(matched)) => {
             resynchronize_item(plan, index, source, *matched, context, control, data)
         }
-        Ok(Inspection::Missing(_)) => ItemResult::Failed(new_copy_failure(
-            OperationFailure::new(
-                ErrorCode::AddressChanged,
-                ErrorPhase::Existing,
-                "Competing output disappeared before comparison",
-            ),
-            data,
-            None,
-            None,
-            NamespaceObservation::unattempted(),
-            cleanup,
-        )),
-        Err(mut item) => {
-            if let FailureEffect::NotPublished {
-                cleanup: receipt, ..
-            } = &mut item.effect
-            {
-                *receipt = cleanup;
-            }
-            ItemResult::Failed(item)
+        Ok(Inspection::Missing(_)) => {
+            return ItemResult::Failed(new_copy_failure(
+                OperationFailure::new(
+                    ErrorCode::AddressChanged,
+                    ErrorPhase::Existing,
+                    "Competing output disappeared before comparison",
+                ),
+                data,
+                None,
+                None,
+                NamespaceObservation::unattempted(),
+                cleanup,
+            ));
         }
+        Err(item) => ItemResult::Failed(item),
+    };
+    // A matched winner has a complete mirror, so resynchronizing it creates no edges to clean up.
+    if let ItemResult::Failed(item) = &mut result
+        && let FailureEffect::NotPublished {
+            cleanup: receipt, ..
+        } = &mut item.effect
+        && receipt.state == CleanupState::NotNeeded
+    {
+        *receipt = cleanup;
     }
+    result
 }
 
 fn qualify_published_file(
@@ -696,6 +731,7 @@ fn check_publication_edge(
         &context.source_ids,
         &context.output_candidates,
     )?;
+    rebind_source_root(plan.sources(), index, ErrorPhase::Read)?;
     checkpoint(control, ErrorPhase::Publish)
 }
 
@@ -911,15 +947,7 @@ mod tests {
             let source = bind_source(&plan, 0, &control).unwrap();
             let data = metadata(&source);
             assert!(matches!(
-                inspect_existing(
-                    &plan,
-                    0,
-                    &source,
-                    &context.source_ids,
-                    &context.output_candidates,
-                    &control,
-                    data
-                ),
+                inspect_existing(&plan, 0, &source, &context, &control, data),
                 Ok(Inspection::Missing(_))
             ));
             let contents = if identical {
@@ -1065,4 +1093,72 @@ mod tests {
             );
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn check_details_match_the_capability_observation() {
+    use crate::fs::PublicationCapability::*;
+    for (observation, detail) in [
+        (
+            Ok(Unsupported),
+            "Save folder filesystem lacks no-replace renames",
+        ),
+        (Ok(ReadOnly), "Save folder filesystem is read-only"),
+        (Ok(Denied), "Save folder denies creating the entry"),
+        (
+            Err(std::io::ErrorKind::Other.into()),
+            "Save folder capability could not be established",
+        ),
+    ] {
+        assert_eq!(check_capability(observation).unwrap_err().detail(), detail);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_write_failure_checks_the_save_root_and_retains_its_native_diagnostic() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("a.eml");
+    let output = root.path().join("out");
+    std::fs::write(&source, b"Subject: example\r\n\r\nbody").unwrap();
+    std::fs::create_dir(&output).unwrap();
+    let request = RunRequest::from_absolute(
+        vec![source],
+        crate::OutputLocation::Directory(output.clone()),
+        RunMode::Create,
+    )
+    .unwrap();
+    let control = RunControl::default();
+    let plan = plan_destinations(
+        crate::collect_sources(&request, &control).unwrap(),
+        &control,
+    );
+    let primary = OperationFailure::io(
+        ErrorCode::WriteFailed,
+        ErrorPhase::Write,
+        "Staged write failed",
+        std::io::Error::from_raw_os_error(9),
+    );
+    let mut item = failure(primary);
+    assert!(lost_save_folder(&plan, Some(&mut item)).is_none());
+    assert_eq!(item.error().label(), "Couldn’t save copy");
+    std::fs::rename(&output, root.path().join("moved")).unwrap();
+    let summary = lost_save_folder(&plan, Some(&mut item)).unwrap();
+    assert_eq!(
+        (summary.code(), summary.phase()),
+        (ErrorCode::BindFailed, ErrorPhase::Existing)
+    );
+    assert!(summary.cleanup().is_none());
+    assert_eq!(
+        (item.error().code(), item.error().phase()),
+        (ErrorCode::WriteFailed, ErrorPhase::Write)
+    );
+    assert_eq!(item.error().native_error().unwrap().raw_os_error(), Some(9));
+    assert_eq!(item.error().label(), "Save folder unavailable");
+    assert!(
+        item.error()
+            .explanation()
+            .contains("Reconnect it or choose another folder.")
+    );
 }

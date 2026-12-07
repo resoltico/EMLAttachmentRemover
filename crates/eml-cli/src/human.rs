@@ -471,7 +471,7 @@ mod tests {
         let text = String::from_utf8(sink.human.into_inner()).unwrap();
         assert_eq!(
             text.lines().last().unwrap(),
-            "Stopped · 2 copies saved · 1 copied as is · 507 B removed · 1 not processed. Exit 130; interrupted"
+            "Stopped · 1 copy saved · 1 copied as is · 507 B removed · 1 not processed. Exit 130; interrupted"
         );
     }
     fn root() -> tempfile::TempDir {

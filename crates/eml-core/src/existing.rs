@@ -178,14 +178,21 @@ pub fn compare_existing(
     existing: BoundFile,
     control: &RunControl,
 ) -> Result<ComparedExisting, ExistingComparisonFailure> {
-    compare_existing_with(source, existing, control, || source.revalidate())
+    compare_existing_with(
+        source,
+        existing,
+        control,
+        || source.revalidate(),
+        BoundFile::read_at,
+    )
 }
 
-fn compare_existing_with(
+pub(crate) fn compare_existing_with(
     source: &PreparedSource,
     existing: BoundFile,
     control: &RunControl,
     mut recheck_source: impl FnMut() -> Result<(), BoundFileError>,
+    mut read_existing: impl FnMut(&BoundFile, &mut [u8], u64) -> io::Result<usize>,
 ) -> Result<ComparedExisting, ExistingComparisonFailure> {
     let initial = existing.initial_signature();
     let mut bytes_equal = None;
@@ -200,7 +207,7 @@ fn compare_existing_with(
             source.message().as_bytes(),
             initial.size,
             control,
-            |buffer, offset| existing.read_at(buffer, offset),
+            |buffer, offset| read_existing(&existing, buffer, offset),
         )?);
         // A mismatch also needs a truthful current binding, rather than hiding a change.
         validate(control, || existing.check_binding(), false)?;
@@ -399,13 +406,19 @@ mod tests {
         let existing = directory.open_file(existing_name, false).unwrap();
         let identity = existing.initial_signature().identity;
         let mut observations = 0;
-        let Err(failure) = compare_existing_with(&source, existing, &control, || {
-            observations += 1;
-            if observations == 2 {
-                std::fs::write(&source_path, b"observable final source change").unwrap();
-            }
-            source.revalidate()
-        }) else {
+        let Err(failure) = compare_existing_with(
+            &source,
+            existing,
+            &control,
+            || {
+                observations += 1;
+                if observations == 2 {
+                    std::fs::write(&source_path, b"observable final source change").unwrap();
+                }
+                source.revalidate()
+            },
+            BoundFile::read_at,
+        ) else {
             panic!("The independently changed source must be refused");
         };
         assert_eq!(observations, 2);

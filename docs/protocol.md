@@ -55,10 +55,23 @@ cleanup, Create stops further writes in the affected bound directory for the
 run. The original item retains its result and cleanup receipt. Later items
 that need to write or synchronize there receive `CLEANUP_FAILED` in
 `admission` with `not_needed` cleanup. Other run-level errors use
-`cleanup: null` when no cleanup was observed. If the save
-folder disappears mid-run, the summary carries `BIND_FAILED` in phase
-`existing`. Settled items remain in the stream and the remaining work
-contributes to `not_processed`.
+`cleanup: null` when no cleanup was observed. If the admitted save folder
+disappears or is replaced mid-run, the summary carries `BIND_FAILED` in phase
+`existing` with `cleanup: null`. At item completion, a Check plan for the lost
+folder counts as `not_processed`, and an already qualified copy retains its
+settled result and receipts. A failed item with an existing-copy observation
+or a publication receipt retains its diagnostic and observations and counts as
+`failed`, as does an item with cleanup other than `not_needed`. This includes a
+read-only observation from a failed comparison in Check or Create. If
+qualification of a competing copy fails, the item retains its own candidate
+cleanup alongside any observations of the competing copy. If a selected source
+directory disappears or is replaced mid-run, the summary carries `BIND_FAILED`
+in phase `read` with `cleanup: null`. The source directory is checked again
+before publication and at item completion. If a copy has already qualified at
+its requested destination, its settled item and receipts remain in the stream
+alongside the source-folder error in the summary. Losing a subfolder or
+individually selected file remains an item failure. Remaining work contributes
+to `not_processed`.
 Unobserved nullable fields are present as explicit null. Nested records and enums
 are defined in [records.rs](../crates/eml-protocol/src/records.rs), with independent
 [contract fixtures](../tests/contract/protocol). Consumers can ignore additive

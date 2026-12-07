@@ -5,11 +5,14 @@
 - JSON automation and desktop reports now use [protocol 2](docs/protocol.md). Update requests and read the summary's `result` instead of `exit_code`. CLI exit statuses are unchanged.
 - Later named text parts are removed as attachments. Text with a filename is kept in body position, including named alternatives and a first inline body.
 - Protocol 2 preserves decoded attachment filename controls, counts skipped entries and reports publication probe cleanup. [Protocol](docs/protocol.md)
+- Update serde_json to 1.0.157 to include upstream JSON parsing security fixes.
 - Human output shows control and invisible characters as `<U+XXXX>` and undecodable filename bytes as `<0xHH>`. A literal `<` doubles.
 - FAT32, exFAT and other drives without no-overwrite renames are refused before their emails are prepared, including drives mounted inside the save folder.
 - Check predicts filesystem and folder refusals without writing. It can mark identical copies in unwritable subfolders for verification on a filesystem already admitted for the run.
 - Create stops writing in a folder when probe or copy cleanup leaves residue or cannot be confirmed. Work in other folders can continue.
-- If the save folder disappears during a run, the run stops with “Save folder unavailable” and retains results for emails already processed.
+- If a selected source or save folder disappears mid-run, processing stops with one folder-level error. Results, in-flight copy observations and receipts stay with their emails.
+- Check and Create use the same headline for save-folder refusals. Headline counts are grouped and distinguish saved copies, unchanged copies, failures and results that need checking.
+- The app gives screen readers separate phrases for the email name, status and attachment count.
 - Concurrent runs verify identical winning copies and report other occupants at the copy name as conflicts.
 - Unix copies inherit the source’s read and write bits. Mirrored folders follow the process umask.
 - A save folder given through a symbolic link, such as /tmp or a cloud-storage folder, is used; links inside it are still refused.

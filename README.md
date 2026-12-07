@@ -107,8 +107,9 @@ emlattachmentremover --format json -- message.eml
 Human output uses core’s outcome labels and batch headline:
 
 ```text
-Ready                    message.eml → message.no-attachments.eml · 1 attachment · 392 B → 183 B
-1 email · 1 attachment · 209 B would be removed. Exit 0
+Ready                    message.eml → message.no-attachments.eml · 1 attachment · 1.0 kB → 513 B
+                         report.pdf · 507 B
+1 email · 1 ready · 1 attachment · 507 B would be removed. Exit 0
 ```
 
 Copies use `<stem>.no-attachments.eml`. Explicit files go directly into the chosen
@@ -119,8 +120,10 @@ create refuse an unbindable output folder before reporting any items. Without
 `--output-dir`, copies stay beside their sources. Names that exceed
 native component limits are shortened. Conflicts are refused without retry names.
 Identical existing copies are verified and synchronized; differing files stay intact.
-Directory walks visit names in numeric order and report counts for skipped hidden
-entries, links, generated copies and non-EML files. Explicit selections are checked. Overlapping input/output trees and source/destination aliases are refused.
+Directory walks visit names ignoring letter case, with digit runs in numeric order,
+and report counts for skipped hidden entries, links, generated copies and non-EML
+files. See [discovery order](docs/architecture.md#execution). Explicit selections
+are checked. Overlapping input/output trees and source/destination aliases are refused.
 
 `--dry-run` checks sources and destinations without writes. A later Create repeats
 admission and verification. `--request FILE|-` accepts an EOF-terminated protocol-2

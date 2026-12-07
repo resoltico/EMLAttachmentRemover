@@ -10,7 +10,7 @@ use crate::{
     ItemFailure, ItemResult, MessageMetadata, NamespaceObservation, OperationFailure, PlanAction,
     PlannedCopy, PreparationError, PreparedSource, ReportPath, RunControl, RunMode, RunOutcome,
     RunRequest, RunStart, SourceOrigin, SourcePreparationError, compare_existing,
-    destination::{source_identities, source_parent},
+    destination::{rebind_source_root, source_identities, source_parent},
     plan_destinations, prepare_source,
 };
 use std::collections::{HashMap, HashSet};
@@ -23,6 +23,15 @@ struct RunContext {
     publication_directories: crate::binding::PublicationDirectories,
     admitted_removals: usize,
     publication_probes: HashMap<u64, Result<(), OperationFailure>>,
+    #[cfg(test)]
+    after_staging: fn(&DestinationPlan<'_>, usize),
+    #[cfg(test)]
+    after_destination_sync: fn(&DestinationPlan<'_>, usize),
+    #[cfg(test)]
+    read_existing: fn(&DestinationPlan<'_>, &BoundFile, &mut [u8], u64) -> std::io::Result<usize>,
+    #[cfg(test)]
+    existing_file_sync:
+        fn(&DestinationPlan<'_>, &crate::ComparedExisting) -> crate::fs::SyncReceipt,
 }
 impl RunContext {
     fn new(sources: &crate::CollectedSources<'_>) -> Self {
@@ -32,6 +41,14 @@ impl RunContext {
             publication_directories: crate::binding::PublicationDirectories::default(),
             admitted_removals: 0,
             publication_probes: HashMap::new(),
+            #[cfg(test)]
+            after_staging: |_, _| {},
+            #[cfg(test)]
+            after_destination_sync: |_, _| {},
+            #[cfg(test)]
+            read_existing: |_, file, buffer, offset| file.read_at(buffer, offset),
+            #[cfg(test)]
+            existing_file_sync: |_, compared| compared.sync_file(),
         }
     }
 }
@@ -147,7 +164,7 @@ fn bind_source(
     else {
         unreachable!("caller handles collection failures");
     };
-    let parent = source_parent(sources, index, control)
+    let parent = source_parent(sources, index, control, ErrorPhase::Read)
         .map_err(|error| failure(error.during_execution(ErrorPhase::Read)))?;
     let file = parent
         .open_file(
@@ -211,18 +228,12 @@ fn execute_prepared<'a>(
             existing: None,
         });
     }
-    let inspection = match inspect_existing(
-        plan,
-        index,
-        source,
-        &context.source_ids,
-        &context.output_candidates,
-        control,
-        data,
-    ) {
+    let inspection = match inspect_existing(plan, index, source, context, control, data) {
         Ok(value) => value,
         Err(error) => return ItemResult::Failed(error),
     };
+    #[cfg(test)]
+    (publication_checks.after_inspection)(plan, index);
     if plan.sources().request.mode == RunMode::DryRun {
         let action = match &inspection {
             Inspection::Missing(frame) => {
@@ -371,6 +382,13 @@ fn run_inner(
         ));
     }
     let mut context = RunContext::new(plan.sources());
+    #[cfg(test)]
+    {
+        context.after_staging = publication_checks.after_staging;
+        context.after_destination_sync = publication_checks.after_destination_sync;
+        context.read_existing = publication_checks.read_existing;
+        context.existing_file_sync = publication_checks.existing_file_sync;
+    }
     let probe_refusal = if outcome.run_error.is_none()
         && !outcome.interrupted
         && let Some(directory) = plan.sources().output.as_ref()
@@ -422,6 +440,10 @@ fn run_inner(
         if output_refused || plan.state() != DestinationPlanState::Complete {
             break;
         }
+        if let Err(error) = rebind_source_root(plan.sources(), index, ErrorPhase::Read) {
+            outcome.run_error = Some(error);
+            break;
+        }
         let output_root = if plan.sources().output.is_some() {
             match plan.rebind_output_root() {
                 Ok(directory) => Some(directory),
@@ -455,7 +477,7 @@ fn run_inner(
             });
             if let Err(error) = admission {
                 let item = publication_admission_failure(error);
-                if !emit_item(&plan, index, ItemResult::Failed(item), &mut outcome, sink) {
+                if !finish_item(&plan, index, ItemResult::Failed(item), &mut outcome, sink) {
                     break;
                 }
                 continue;
@@ -473,7 +495,7 @@ fn run_inner(
         let source = match bind_source(&plan, index, control) {
             Ok(source) => source,
             Err(error) => {
-                if !emit_item(&plan, index, ItemResult::Failed(error), &mut outcome, sink) {
+                if !finish_item(&plan, index, ItemResult::Failed(error), &mut outcome, sink) {
                     break;
                 }
                 continue;
@@ -487,21 +509,101 @@ fn run_inner(
             control,
             publication_checks,
         );
-        if let ItemResult::Failed(item) = &result
-            && item.error().phase() == ErrorPhase::Existing
-            && item.error().is_save_folder_unavailable()
-            && let FailureEffect::NotPublished { cleanup, .. } = item.effect()
-            && cleanup.succeeded()
-        {
-            outcome.run_error = Some(item.error().clone().with_cleanup(cleanup.clone()));
-            break;
-        }
-        if !emit_item(&plan, index, result, &mut outcome, sink) {
+        if !finish_item(&plan, index, result, &mut outcome, sink) {
             break;
         }
     }
     emit_summary(&mut outcome, control, sink);
     Ok(outcome)
+}
+
+fn finish_item(
+    plan: &DestinationPlan<'_>,
+    index: usize,
+    mut result: ItemResult<'_>,
+    outcome: &mut RunOutcome,
+    sink: &mut impl EventSink,
+) -> bool {
+    // Root loss at completion is separate from the item's qualification and receipts.
+    let folder_loss = match &mut result {
+        ItemResult::Failed(item) if item.error().is_lost_source_folder() => {
+            Some(item.error().clone().with_context(
+                ErrorCode::BindFailed,
+                ErrorPhase::Read,
+                item.error().detail(),
+            ))
+        }
+        _ => rebind_source_root(plan.sources(), index, ErrorPhase::Read)
+            .err()
+            .or_else(|| {
+                lost_save_folder(
+                    plan,
+                    match &mut result {
+                        ItemResult::Failed(item) => Some(item),
+                        _ => None,
+                    },
+                )
+            }),
+    };
+    let Some(error) = folder_loss else {
+        return emit_item(plan, index, result, outcome, sink);
+    };
+    outcome.run_error = Some(error);
+    // Keep settled results, actual receipts, and existing-copy observations on save-folder loss.
+    let retain = match &result {
+        ItemResult::Planned(_) => false,
+        ItemResult::Failed(item) => {
+            item_touched_destination(item)
+                || (item.error().is_lost_save_folder() && item.existing().is_some())
+        }
+        ItemResult::Created(..) | ItemResult::UpToDate(..) => true,
+    };
+    if retain {
+        emit_item(plan, index, result, outcome, sink);
+    }
+    false
+}
+
+fn lost_save_folder(
+    plan: &DestinationPlan<'_>,
+    item: Option<&mut ItemFailure<'_>>,
+) -> Option<OperationFailure> {
+    if let Some(item) = &item
+        && item.error.is_lost_save_folder()
+    {
+        return Some(
+            item.error
+                .clone()
+                .with_context(
+                    ErrorCode::BindFailed,
+                    ErrorPhase::Existing,
+                    item.error.detail(),
+                )
+                .without_cleanup(),
+        );
+    }
+    let crate::OutputLocation::Directory(path) = &plan.sources().request.output else {
+        return None;
+    };
+    // A preview can describe work even when its configured save folder never bound.
+    plan.sources().output.as_ref()?;
+    let root_error = plan.rebind_output_root().err()?;
+    if let Some(item) = item {
+        item.error = item.error.clone().for_lost_save_folder(path.clone());
+    }
+    Some(root_error)
+}
+
+fn item_touched_destination(item: &ItemFailure<'_>) -> bool {
+    match item.effect() {
+        FailureEffect::NotPublished { cleanup, .. } => {
+            cleanup.state != CleanupState::NotNeeded
+                || item.existing().is_some_and(|existing| {
+                    existing.file_sync.is_some() || existing.namespace_sync.receipt.is_some()
+                })
+        }
+        FailureEffect::Published(_) | FailureEffect::Unknown(_) => true,
+    }
 }
 
 mod existing;

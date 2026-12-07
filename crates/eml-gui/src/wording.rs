@@ -18,7 +18,7 @@ pub(super) fn header(
     missing: usize,
 ) -> Header {
     let total = inventory.map(|(total, _complete)| total);
-    let problems = totals.problems;
+    let problems = totals.problems();
     let pill = if problems == 0 {
         String::new()
     } else {
@@ -123,7 +123,7 @@ pub(super) fn estimate(seconds: Option<u64>) -> String {
         Some(0..=59) => "Less than a minute".into(),
         Some(seconds) => format!(
             "About {} {}",
-            seconds.div_ceil(60),
+            eml_core::vocabulary::format_count(seconds.div_ceil(60) as usize),
             if seconds.div_ceil(60) == 1 {
                 "minute"
             } else {
@@ -371,6 +371,7 @@ fn estimate_wording_covers_unknown_subminute_and_rounded_minutes() {
         (Some(59), "Less than a minute"),
         (Some(60), "About 1 minute"),
         (Some(61), "About 2 minutes"),
+        (Some(60_000), "About 1,000 minutes"),
     ] {
         assert_eq!(estimate(seconds), expected);
     }
@@ -382,5 +383,6 @@ fn suggested_report_name_keeps_the_supplied_date_and_jsonl_suffix() {
 }
 
 pub(super) const COPYING: &str = "Copying…";
+pub(super) const COPYING_SPOKEN: &str = "Copying";
 pub(super) const COPYING_DETAIL: &str = "Processing this email.";
 pub(super) const UNKNOWN_ATTACHMENTS: &str = "—";

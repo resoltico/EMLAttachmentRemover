@@ -76,8 +76,7 @@ pub(super) fn inspect_existing<'a>(
     plan: &DestinationPlan<'_>,
     index: usize,
     source: &'a PreparedSource,
-    ids: &HashSet<Identity>,
-    reserved_outputs: &HashSet<Identity>,
+    context: &RunContext,
     control: &RunControl,
     data: MessageMetadata<'a>,
 ) -> Result<Inspection, Box<ItemFailure<'a>>> {
@@ -120,9 +119,25 @@ pub(super) fn inspect_existing<'a>(
         return Ok(Inspection::Missing(frame));
     };
     let initial = Some(observation(entry.identity, None, false));
-    let bound = bind_inspected_existing(&frame, info, entry, ids, reserved_outputs)
-        .map_err(|error| fail(error, initial))?;
-    let compared = match compare_existing(source, bound, control) {
+    let bound = bind_inspected_existing(
+        &frame,
+        info,
+        entry,
+        &context.source_ids,
+        &context.output_candidates,
+    )
+    .map_err(|error| fail(error, initial))?;
+    #[cfg(not(test))]
+    let comparison = compare_existing(source, bound, control);
+    #[cfg(test)]
+    let comparison = crate::existing::compare_existing_with(
+        source,
+        bound,
+        control,
+        || source.revalidate(),
+        |file, buffer, offset| (context.read_existing)(plan, file, buffer, offset),
+    );
+    let compared = match comparison {
         Ok(value) => value,
         Err(error) => {
             let observed = observation(error.identity(), error.bytes_equal(), error.stable());
@@ -306,6 +321,9 @@ pub(super) fn resynchronize_item<'a>(
     data: MessageMetadata<'a>,
 ) -> ItemResult<'a> {
     let mut observed = observation(matched.comparison.signature().identity, Some(true), true);
+    if let Err(error) = rebind_source_root(plan.sources(), index, ErrorPhase::Read) {
+        return existing_failure(error, data, observed);
+    }
     let mut binding = match crate::binding::DestinationBinding::acquire(
         plan,
         index,
@@ -335,11 +353,17 @@ pub(super) fn resynchronize_item<'a>(
     ) {
         return existing_failure(error, data, observed);
     }
+    #[cfg(not(test))]
+    let sync_file = || compared.sync_file();
+    #[cfg(test)]
+    let sync_file = || (context.existing_file_sync)(plan, &compared);
     if let Err(error) =
-        synchronize_existing_storage(&mut binding, &compared, control, &mut observed)
+        synchronize_existing_storage(&mut binding, control, &mut observed, sync_file)
     {
         return existing_failure(error, data, observed);
     }
+    #[cfg(test)]
+    (context.after_destination_sync)(plan, index);
     if let Err(error) = qualify_existing_address(
         plan,
         index,
@@ -465,12 +489,12 @@ fn qualify_inspected_existing(
 
 fn synchronize_existing_storage(
     binding: &mut crate::binding::DestinationBinding,
-    compared: &crate::ComparedExisting,
     control: &RunControl,
     observed: &mut ExistingObservation,
+    sync_file: impl FnOnce() -> crate::fs::SyncReceipt,
 ) -> Result<(), OperationFailure> {
     checkpoint(control, ErrorPhase::Existing)?;
-    let receipt = compared.sync_file();
+    let receipt = sync_file();
     observed.file_sync = Some(receipt);
     if receipt.state != crate::fs::SyncState::Succeeded {
         return Err(OperationFailure::new(

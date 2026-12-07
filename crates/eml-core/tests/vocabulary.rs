@@ -153,7 +153,7 @@ fn totals_sizes_and_unnamed_parts() {
             totals.emails,
             totals.attachments,
             totals.bytes_removed,
-            totals.problems
+            totals.problems()
         ),
         (6, 5, 1300, 2)
     );
@@ -165,7 +165,7 @@ fn unresolved_emails_have_no_invented_terminal_outcome() {
     let totals = BatchTotals::from([(None, 0, None)], 0);
     assert_eq!(totals.emails, 1);
     assert!(totals.counts.is_empty());
-    assert_eq!(totals.problems, 0);
+    assert_eq!(totals.problems(), 0);
     let mut f = facts();
     f.result = ResultKind::Failed;
     f.publication = Publication::NotPublished;
@@ -286,7 +286,7 @@ fn remaining_work_and_explicitly_interrupted_items_are_counted_once() {
     let totals = BatchTotals::from([(Some(Outcome::NotProcessed), 0, None)], 4);
     assert_eq!(totals.emails, 5);
     assert_eq!(totals.count(Outcome::NotProcessed), 5);
-    assert_eq!(totals.problems, 0);
+    assert_eq!(totals.problems(), 0);
 }
 
 #[test]
@@ -376,9 +376,16 @@ fn preview_offers_and_complete_results_are_domain_decisions_not_tones() {
 fn represented_preexecution_failures_count_without_inventing_outcomes() {
     let totals = BatchTotals::from([(None, 0, None); 2], 0).with_unclassified_failures(2);
     assert_eq!(totals.emails, 2);
-    assert_eq!(totals.problems, 2);
+    assert_eq!(totals.problems(), 2);
     assert!(totals.counts.is_empty());
-    assert_eq!(totals.problem_label(), "2 can’t be copied");
+    assert_eq!(
+        totals
+            .headline(HeadlineMode::Done {
+                incomplete_create: false
+            })
+            .parts,
+        ["2 can’t be copied"]
+    );
     assert!(Severity::Failure.is_problem());
     assert!(Severity::Attention.is_problem());
     assert!(!Severity::Pending.is_problem());
@@ -398,7 +405,7 @@ fn headline_check_removals() {
         &[Outcome::Ready],
         HeadlineMode::Check { total: Some(1) },
         "1 email",
-        &["1 attachment", "100 B would be removed"],
+        &["1 ready", "1 attachment", "100 B would be removed"],
     );
 }
 #[test]
@@ -433,7 +440,7 @@ fn headline_done_counts_copied_as_is_in_verdict() {
         },
         "Finished",
         &[
-            "2 copies saved",
+            "1 copy saved",
             "1 copied as is",
             "1 already existed",
             "100 B removed",
@@ -449,7 +456,7 @@ fn headline_done_attention() {
             incomplete_create: false,
         },
         "Finished",
-        &["1 needs attention"],
+        &["1 saved, needs checking"],
     );
 }
 #[test]
@@ -498,7 +505,7 @@ fn headline_stopped_omits_zero_counts() {
         HeadlineMode::Stopped,
         "Stopped",
         &[
-            "2 copies saved",
+            "1 copy saved",
             "1 copied as is",
             "100 B removed",
             "1 not processed",
@@ -851,4 +858,95 @@ fn failure_and_request_admission_delegate_sentence_wording() {
     assert!(contains_sentence_literal(
         r#"f.write_str("The input is missing.")"#
     ));
+}
+
+#[test]
+fn headline_keeps_grouped_failures_separate_from_attention_outcomes() {
+    use eml_core::ErrorCode;
+    let outcomes = std::iter::repeat_n(Outcome::Failed(ErrorCode::BindFailed), 999).chain([
+        Outcome::Failed(ErrorCode::Malformed),
+        Outcome::NeedsChecking,
+        Outcome::Unknown,
+    ]);
+    let totals = BatchTotals::from(outcomes.map(|outcome| (Some(outcome), 0, None)), 0);
+    assert_eq!(
+        totals
+            .headline(HeadlineMode::Done {
+                incomplete_create: false
+            })
+            .parts,
+        [
+            "1 saved, needs checking",
+            "1 result unknown",
+            "1,000 can’t be copied"
+        ]
+    );
+}
+
+#[test]
+fn headline_outcome_counts_partition_the_inventory() {
+    use eml_core::ErrorCode;
+    let outcomes = [
+        Outcome::Ready,
+        Outcome::NothingToRemove,
+        Outcome::CopySaved,
+        Outcome::CopiedAsIs,
+        Outcome::AlreadyExists,
+        Outcome::WillVerify,
+        Outcome::NeedsChecking,
+        Outcome::Unknown,
+        Outcome::Failed(ErrorCode::BindFailed),
+        Outcome::Failed(ErrorCode::Malformed),
+    ];
+    // Fixed seed for repeatability. Take high bits so counts vary independently
+    // of the low-bit cycle of the generator.
+    let mut seed = 41_u64;
+    for _ in 0..128 {
+        let counts = outcomes.map(|_| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 61) as usize
+        });
+        let remaining = (seed >> 58 & 7) as usize;
+        let settled: usize = counts.iter().sum();
+        let items = outcomes
+            .into_iter()
+            .zip(counts)
+            .flat_map(|(outcome, count)| std::iter::repeat_n((Some(outcome), 0, None), count));
+        let totals = BatchTotals::from(items, remaining);
+        let headline = totals.headline(HeadlineMode::Stopped);
+        let mut represented = 0;
+        for part in headline.parts {
+            let count: usize = part.split_once(' ').unwrap().0.parse().unwrap();
+            if part.ends_with(" not processed") {
+                assert_eq!(count, remaining);
+            } else {
+                represented += count;
+            }
+        }
+        assert_eq!(represented, settled);
+    }
+}
+
+#[test]
+fn spoken_status_clauses_omit_visual_punctuation() {
+    use eml_core::ErrorCode;
+    let outcomes = [
+        Outcome::Ready,
+        Outcome::NothingToRemove,
+        Outcome::CopySaved,
+        Outcome::CopiedAsIs,
+        Outcome::AlreadyExists,
+        Outcome::WillVerify,
+        Outcome::NeedsChecking,
+        Outcome::Unknown,
+        Outcome::NotProcessed,
+    ];
+    for outcome in outcomes
+        .into_iter()
+        .chain(ErrorCode::ALL.iter().copied().map(Outcome::Failed))
+    {
+        let status = outcome.spoken_status(None);
+        assert!(!status.contains('…'), "{outcome:?}: {status}");
+        assert!(!status.contains(", "), "{outcome:?}: {status}");
+    }
 }
