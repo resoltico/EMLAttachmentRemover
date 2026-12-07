@@ -39,6 +39,7 @@ struct Sink {
     fail_item: bool,
     stop_after: Option<RunControl>,
     after_first: Option<Box<dyn FnOnce()>>,
+    before_second_source: Option<Box<dyn FnOnce()>>,
     after_start: Option<Box<dyn FnOnce()>>,
     failed_cleanup: Vec<eml_core::fs::CleanupReceipt>,
 }
@@ -52,6 +53,16 @@ fn namespace(receipt: eml_core::NamespaceObservation) {
     );
 }
 impl EventSink for Sink {
+    fn copying(&mut self, index: usize) -> io::Result<()> {
+        if index == 1
+            && let Some(action) = self.before_second_source.take()
+        {
+            assert_eq!(self.items.len(), 1);
+            action();
+        }
+        Ok(())
+    }
+
     fn emit(&mut self, event: Event<'_>) -> io::Result<()> {
         match event {
             Event::Start(start) => {
@@ -658,7 +669,9 @@ fn losing_a_selected_directory_stops_the_batch_in_both_output_modes() {
             let original = source.clone();
             let renamed = moved.clone();
             let mut sink = Sink {
-                after_first: Some(Box::new(move || {
+                // The first item event still borrows the open source. Move the
+                // directory after that handle closes so Windows can rename it.
+                before_second_source: Some(Box::new(move || {
                     fs::rename(&original, &renamed).unwrap();
                     if replace {
                         fs::create_dir(original).unwrap();
