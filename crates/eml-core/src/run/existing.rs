@@ -338,8 +338,12 @@ pub(super) fn resynchronize_item<'a>(
     ) {
         return existing_failure(error, data, observed);
     }
+    #[cfg(not(test))]
+    let sync_file = || compared.sync_file();
+    #[cfg(test)]
+    let sync_file = || (context.existing_file_sync)(plan, &compared);
     if let Err(error) =
-        synchronize_existing_storage(&mut binding, &compared, control, &mut observed)
+        synchronize_existing_storage(&mut binding, control, &mut observed, sync_file)
     {
         return existing_failure(error, data, observed);
     }
@@ -470,12 +474,12 @@ fn qualify_inspected_existing(
 
 fn synchronize_existing_storage(
     binding: &mut crate::binding::DestinationBinding,
-    compared: &crate::ComparedExisting,
     control: &RunControl,
     observed: &mut ExistingObservation,
+    sync_file: impl FnOnce() -> crate::fs::SyncReceipt,
 ) -> Result<(), OperationFailure> {
     checkpoint(control, ErrorPhase::Existing)?;
-    let receipt = compared.sync_file();
+    let receipt = sync_file();
     observed.file_sync = Some(receipt);
     if receipt.state != crate::fs::SyncState::Succeeded {
         return Err(OperationFailure::new(

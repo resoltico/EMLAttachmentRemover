@@ -27,6 +27,9 @@ struct RunContext {
     after_staging: fn(&DestinationPlan<'_>, usize),
     #[cfg(test)]
     after_destination_sync: fn(&DestinationPlan<'_>, usize),
+    #[cfg(test)]
+    existing_file_sync:
+        fn(&DestinationPlan<'_>, &crate::ComparedExisting) -> crate::fs::SyncReceipt,
 }
 impl RunContext {
     fn new(sources: &crate::CollectedSources<'_>) -> Self {
@@ -40,6 +43,8 @@ impl RunContext {
             after_staging: |_, _| {},
             #[cfg(test)]
             after_destination_sync: |_, _| {},
+            #[cfg(test)]
+            existing_file_sync: |_, compared| compared.sync_file(),
         }
     }
 }
@@ -385,6 +390,7 @@ fn run_inner(
     {
         context.after_staging = publication_checks.after_staging;
         context.after_destination_sync = publication_checks.after_destination_sync;
+        context.existing_file_sync = publication_checks.existing_file_sync;
     }
     let probe_refusal = if outcome.run_error.is_none()
         && !outcome.interrupted

@@ -57,8 +57,10 @@ that need to write or synchronize there receive `CLEANUP_FAILED` in
 `admission` with `not_needed` cleanup. Other run-level errors use
 `cleanup: null` when no cleanup was observed. If the save folder disappears mid-run,
 the email being published when it disappeared is reported with its own receipt
-when its cleanup state is other than `not_needed`. The summary carries
-`BIND_FAILED` in phase `existing` with `cleanup: null`. If a selected source
+when its cleanup state is other than `not_needed`. If an existing copy’s
+synchronization fails and the save folder can no longer be rebound, the item
+retains its native synchronization observations. In both cases the summary
+carries `BIND_FAILED` in phase `existing` with `cleanup: null`. If a selected source
 directory disappears or is replaced mid-run, the summary carries `BIND_FAILED`
 in phase `read` with `cleanup: null`. The source directory is checked again
 before publication and at item completion. If a copy has already qualified at

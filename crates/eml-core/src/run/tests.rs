@@ -1150,3 +1150,102 @@ fn post_publication_folder_loss_preserves_proven_destination_receipts() {
 fn existing_copy_folder_loss_preserves_proven_destination_receipts() {
     check_destination_receipts_after_folder_move(true);
 }
+
+#[cfg(unix)]
+#[test]
+fn existing_file_sync_failure_stops_the_run_only_when_the_save_folder_is_lost() {
+    use crate::fs::{SyncMethod, SyncReceipt, SyncState};
+
+    const FAILED_SYNC: SyncReceipt = SyncReceipt {
+        method: SyncMethod::Fsync,
+        state: SyncState::Failed,
+        native_code: Some(5),
+    };
+
+    struct ReceiptSink(bool);
+
+    impl EventSink for ReceiptSink {
+        fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
+            if let Event::Item(event) = event {
+                assert_eq!(event.index, 0);
+                assert!(!std::mem::replace(&mut self.0, true));
+                let ItemResult::Failed(item) = &event.result else {
+                    panic!("Expected an existing-copy synchronization failure");
+                };
+                assert_eq!(
+                    (item.error().code(), item.error().phase()),
+                    (ErrorCode::ExistingSyncFailed, ErrorPhase::Existing)
+                );
+                let observed = item.existing().expect("The existing copy was compared");
+                assert_eq!(observed.bytes_equal, Some(true));
+                assert_eq!(observed.file_sync, Some(FAILED_SYNC));
+                assert!(observed.namespace_sync.receipt.is_none());
+            }
+            Ok(())
+        }
+    }
+
+    for lose_output in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("a.eml");
+        let output = root.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let bytes = b"Subject: example\r\n\r\nbody\r\n";
+        fs::write(&source, bytes).unwrap();
+        fs::write(output.join("a.no-attachments.eml"), bytes).unwrap();
+        let request = RunRequest::from_absolute(
+            vec![source],
+            crate::OutputLocation::Directory(output.clone()),
+            RunMode::Create,
+        )
+        .unwrap();
+        let mut sink = ReceiptSink(false);
+        let result = run_inner(
+            &request,
+            &RunControl::default(),
+            &mut sink,
+            false,
+            &PublicationChecks {
+                existing_file_sync: if lose_output {
+                    |plan, _| {
+                        let crate::OutputLocation::Directory(path) = &plan.sources().request.output
+                        else {
+                            panic!("Expected a chosen save folder");
+                        };
+                        fs::rename(path, path.with_file_name("moved")).unwrap();
+                        fs::create_dir(path).unwrap();
+                        FAILED_SYNC
+                    }
+                } else {
+                    |_, _| FAILED_SYNC
+                },
+                ..PublicationChecks::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(result.counts().failed(), 1);
+        assert!(sink.0);
+        if lose_output {
+            let error = result
+                .run_error()
+                .expect("A lost save folder must stop the run");
+            assert_eq!(
+                (error.code(), error.phase()),
+                (ErrorCode::BindFailed, ErrorPhase::Existing)
+            );
+            assert_eq!(error.label(), "Save folder unavailable");
+            assert!(error.cleanup().is_none());
+            assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+            assert_eq!(
+                fs::read(output.with_file_name("moved").join("a.no-attachments.eml")).unwrap(),
+                bytes
+            );
+        } else {
+            assert!(result.run_error().is_none());
+            assert_eq!(
+                fs::read(output.join("a.no-attachments.eml")).unwrap(),
+                bytes
+            );
+        }
+    }
+}

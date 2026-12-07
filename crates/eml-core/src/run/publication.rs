@@ -8,6 +8,9 @@ pub(super) struct PublicationChecks {
     pub(super) after_inspection: fn(&DestinationPlan<'_>, usize),
     #[cfg(test)]
     pub(super) after_destination_sync: fn(&DestinationPlan<'_>, usize),
+    #[cfg(test)]
+    pub(super) existing_file_sync:
+        fn(&DestinationPlan<'_>, &crate::ComparedExisting) -> crate::fs::SyncReceipt,
     pub(super) filesystem: fn(&BoundDirectory) -> u64,
     pub(super) probe: fn(&BoundDirectory, &RunControl) -> Result<(), OperationFailure>,
     pub(super) capability: fn(&BoundDirectory) -> std::io::Result<crate::fs::PublicationCapability>,
@@ -24,6 +27,8 @@ impl Default for PublicationChecks {
             after_inspection: |_, _| {},
             #[cfg(test)]
             after_destination_sync: |_, _| {},
+            #[cfg(test)]
+            existing_file_sync: |_, compared| compared.sync_file(),
             filesystem: |directory| directory.identity().filesystem(),
             probe: probe_destination,
             capability: BoundDirectory::publication_capability,
@@ -195,7 +200,8 @@ pub(super) fn lost_save_folder(
             | ErrorPhase::Sync
             | ErrorPhase::Publish
             | ErrorPhase::Address
-    ) {
+    ) && item.error.code() != ErrorCode::ExistingSyncFailed
+    {
         return None;
     }
     let root_error = plan.rebind_output_root().err()?;
