@@ -199,8 +199,8 @@ diagnostic build and smoke artifacts.
 
 The Release workflow smokes the exact Mac archives on `macos-15` and
 `macos-15-intel`, with native architecture, signature and source-identity
-checks. CLI smoke compares MIME fixtures against golden bytes or the expected
-refusal and checks original bytes. App smoke checks launch with operands and
+checks. CLI smoke checks golden copies, byte-exact unchanged copies, expected
+refusals and original bytes. App smoke checks launch with operands and
 idle Quit without writing copies and rejects a `Helpers` directory.
 
 The floor smoke also runs a [native document-event probe](../scripts/smoke-macos-document-event.sh).
