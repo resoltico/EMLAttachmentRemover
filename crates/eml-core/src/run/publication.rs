@@ -32,13 +32,9 @@ impl PublicationChecks {
             check_capability(directory.publication_mount_access())?;
         }
         let identity = directory.identity();
-        if context.unresolved_probe_directories.contains(&identity) {
-            return Err(OperationFailure::new(
-                ErrorCode::CleanupFailed,
-                ErrorPhase::Admission,
-                "An earlier publication probe left cleanup unresolved in this save folder",
-            ));
-        }
+        context
+            .publication_directories
+            .require_resolved_cleanup(identity)?;
         let key = (self.filesystem)(directory);
         if let Some(result) = context.publication_probes.get(&key) {
             return result.clone();
@@ -56,13 +52,11 @@ impl PublicationChecks {
             .err()
             .and_then(|error| error.cleanup())
             .is_some_and(|receipt| {
-                matches!(
-                    receipt.state,
-                    CleanupState::Residual | CleanupState::Unknown
-                )
+                context
+                    .publication_directories
+                    .record_cleanup(identity, receipt)
             })
         {
-            context.unresolved_probe_directories.insert(identity);
             return result;
         }
         // A failed attempt can reflect this folder or a transient error. Cache
@@ -414,11 +408,15 @@ pub(super) fn publish_item<'a>(
         check_publication_edge(plan, index, source, &binding, identity, context, control);
     if let Err(error) = before_edge {
         if error.code() == ErrorCode::DestinationExists {
-            return reconcile_winner(plan, index, source, context, control, data, ready.cleanup());
+            let cleanup = ready.cleanup();
+            context
+                .publication_directories
+                .record_cleanup(binding.directory().identity(), &cleanup);
+            return reconcile_winner(plan, index, source, context, control, data, cleanup);
         }
         let namespace = binding.namespace();
-        let cleanup =
-            binding.cleanup_before_publication(ready.cleanup(), &mut context.pending_layout);
+        let cleanup = binding
+            .cleanup_before_publication(ready.cleanup(), &mut context.publication_directories);
         return ItemResult::Failed(new_copy_failure(
             error,
             data,
@@ -430,15 +428,11 @@ pub(super) fn publish_item<'a>(
     }
     let attempt = ready.publish(info.basename());
     if attempt.state == crate::fs::PublicationState::NotPublished && attempt.is_name_collision() {
-        return reconcile_winner(
-            plan,
-            index,
-            source,
-            context,
-            control,
-            data,
-            attempt.candidate.cleanup(),
-        );
+        let cleanup = attempt.candidate.cleanup();
+        context
+            .publication_directories
+            .record_cleanup(binding.directory().identity(), &cleanup);
+        return reconcile_winner(plan, index, source, context, control, data, cleanup);
     }
     let (mut evidence, candidate) = PublicationEvidence::from_attempt(attempt, &binding, info);
     evidence.observe_effect(source, &mut binding, context);
@@ -449,7 +443,8 @@ pub(super) fn publish_item<'a>(
     let cleanup = candidate.cleanup();
     if evidence.state == crate::fs::PublicationState::NotPublished {
         let namespace = binding.namespace();
-        let cleanup = binding.cleanup_before_publication(cleanup, &mut context.pending_layout);
+        let cleanup =
+            binding.cleanup_before_publication(cleanup, &mut context.publication_directories);
         return ItemResult::Failed(new_copy_failure(
             evidence.error.unwrap_or_else(|| {
                 OperationFailure::new(
@@ -465,6 +460,9 @@ pub(super) fn publish_item<'a>(
             cleanup,
         ));
     }
+    context
+        .publication_directories
+        .record_cleanup(binding.directory().identity(), &cleanup);
     evidence.record_cleanup(&cleanup);
     evidence.into_result(data, binding.namespace(), cleanup)
 }
@@ -616,7 +614,7 @@ fn prepare_candidate<'a>(
         index,
         &frame,
         control,
-        &mut context.pending_layout,
+        &mut context.publication_directories,
     ) {
         Ok(value) => value,
         Err(error) => {
@@ -634,7 +632,8 @@ fn prepare_candidate<'a>(
         checkpoint(control, ErrorPhase::Stage).and_then(|()| source_before_publication(source));
     if let Err(error) = before_stage {
         let namespace = binding.namespace();
-        let cleanup = binding.cleanup_before_publication(no_cleanup(), &mut context.pending_layout);
+        let cleanup =
+            binding.cleanup_before_publication(no_cleanup(), &mut context.publication_directories);
         return Err(new_copy_failure(
             error, data, None, None, namespace, cleanup,
         ));
@@ -656,7 +655,8 @@ fn prepare_candidate<'a>(
         Err(error) => {
             let (error, sync, cleanup) = stage_failure(error, checkpoint_stopped);
             let namespace = binding.namespace();
-            let cleanup = binding.cleanup_before_publication(cleanup, &mut context.pending_layout);
+            let cleanup =
+                binding.cleanup_before_publication(cleanup, &mut context.publication_directories);
             return Err(new_copy_failure(
                 error, data, None, sync, namespace, cleanup,
             ));
@@ -979,7 +979,7 @@ mod tests {
             0,
             &frame,
             &control,
-            &mut crate::binding::PendingLayout::default(),
+            &mut crate::binding::PublicationDirectories::default(),
         )
         .ok()
         .unwrap();

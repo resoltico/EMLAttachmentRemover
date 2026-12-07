@@ -281,7 +281,7 @@ fn only_an_unknown_effect_can_be_confirmed_by_an_observed_candidate_identity() {
         0,
         &frame,
         &control,
-        &mut crate::binding::PendingLayout::default(),
+        &mut crate::binding::PublicationDirectories::default(),
     )
     .ok()
     .unwrap();
@@ -339,7 +339,7 @@ fn existing_copy_address_is_checked_again_after_comparison() {
         0,
         &frame,
         &control,
-        &mut crate::binding::PendingLayout::default(),
+        &mut crate::binding::PublicationDirectories::default(),
     )
     .ok()
     .unwrap();

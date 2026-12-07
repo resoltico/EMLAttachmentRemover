@@ -50,11 +50,12 @@ Check reports filesystem capability and creation-access refusals in phase
 `admission`. Create reports probe refusals in `admission`. A per-item refusal
 while acquiring a destination or staging a copy can use `stage`. A run-level
 Create publication probe failure includes `run_error.cleanup` in the same shape
-as an item cleanup receipt. A per-item probe
-with residual or unknown cleanup prevents further work in that directory for
-the run. Later items there receive `CLEANUP_FAILED` in `admission` with
-cleanup `not_needed` because those items did not start a probe. Other
-run-level errors use `cleanup: null` when no cleanup was observed. If the save
+as an item cleanup receipt. If a probe or item leaves residual or unknown
+cleanup, Create stops further writes in the affected bound directory for the
+run. The original item retains its result and cleanup receipt. Later items
+that need to write or synchronize there receive `CLEANUP_FAILED` in
+`admission` with `not_needed` cleanup. Other run-level errors use
+`cleanup: null` when no cleanup was observed. If the save
 folder disappears mid-run, the summary carries `BIND_FAILED` in phase
 `existing`. Settled items remain in the stream and the remaining work
 contributes to `not_processed`.

@@ -1318,7 +1318,7 @@ mod execution_tests {
             0,
             &inspected,
             &control,
-            &mut crate::binding::PendingLayout::default(),
+            &mut crate::binding::PublicationDirectories::default(),
         )
         .err()
         .expect("A frozen mirror cannot be recreated");

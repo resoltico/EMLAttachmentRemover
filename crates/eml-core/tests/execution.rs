@@ -40,6 +40,7 @@ struct Sink {
     stop_after: Option<RunControl>,
     after_first: Option<Box<dyn FnOnce()>>,
     after_start: Option<Box<dyn FnOnce()>>,
+    failed_cleanup: Vec<eml_core::fs::CleanupReceipt>,
 }
 fn namespace(receipt: eml_core::NamespaceObservation) {
     assert!(receipt.required_edges > 0 && receipt.required_edges <= 513);
@@ -102,10 +103,10 @@ impl EventSink for Sink {
                     }
                     ItemResult::Failed(failure) => {
                         assert!(failure.error().code().allows_phase(failure.error().phase()));
-                        assert!(
-                            matches!(failure.effect(), FailureEffect::NotPublished { .. }),
-                            "Unexpected publication failure: {failure:?}"
-                        );
+                        let FailureEffect::NotPublished { cleanup, .. } = failure.effect() else {
+                            panic!("Unexpected publication failure: {failure:?}");
+                        };
+                        self.failed_cleanup.push(cleanup.clone());
                         Item {
                             status: "failed",
                             code: Some((failure.error().code(), failure.error().phase())),
@@ -181,6 +182,117 @@ fn real_run_creates_independent_golden_then_resynchronizes_the_existing_copy() {
     assert_eq!(fs::read(&source).unwrap(), INPUT);
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
     root.close().unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn unresolved_staging_cleanup_blocks_only_the_bound_directory_after_admission() {
+    use eml_core::fs::CleanupState;
+    use std::{os::unix::fs::MetadataExt, process::Command};
+
+    struct DeleteDenial<'a>(&'a Path);
+    impl Drop for DeleteDenial<'_> {
+        fn drop(&mut self) {
+            let _ = Command::new("/bin/chmod").arg("-N").arg(self.0).status();
+        }
+    }
+
+    for output in [None, Some("out")] {
+        let root = root();
+        let input = root.path().join("input");
+        let target = output.map_or_else(
+            || input.clone(),
+            |name| root.path().join(name).join("input"),
+        );
+        let sources = [
+            "a-writable/a.eml",
+            "m-locked/a.eml",
+            "m-locked/b.eml",
+            "m-locked/c.eml",
+            "m-locked/matching.eml",
+            "z-writable/z.eml",
+        ];
+        for name in sources {
+            let source = input.join(name);
+            fs::create_dir_all(source.parent().unwrap()).unwrap();
+            fs::write(source, INPUT).unwrap();
+        }
+        let locked = target.join("m-locked");
+        fs::create_dir_all(&locked).unwrap();
+        let matching = locked.join("matching.no-attachments.eml");
+        fs::write(&matching, GOLDEN).unwrap();
+        let before = fs::metadata(&matching).unwrap();
+
+        let denial = DeleteDenial(&locked);
+        assert!(
+            Command::new("/bin/chmod")
+                .args(["+a", "everyone deny delete_child"])
+                .arg(&locked)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut sink = Sink::default();
+        let outcome = run(
+            &request(root.path(), &["input"], output),
+            &RunControl::default(),
+            &mut sink,
+        )
+        .unwrap();
+        assert_eq!(outcome.counts().created(), 2);
+        assert_eq!(outcome.counts().failed(), 4);
+        assert!(outcome.run_error().is_none());
+        let later_refusal = Some((ErrorCode::CleanupFailed, ErrorPhase::Admission));
+        assert_eq!(
+            sink.items.iter().map(|item| item.code).collect::<Vec<_>>(),
+            [
+                None,
+                Some((ErrorCode::WriteFailed, ErrorPhase::Publish)),
+                later_refusal,
+                later_refusal,
+                later_refusal,
+                None
+            ],
+        );
+        let [first, later @ ..] = sink.failed_cleanup.as_slice() else {
+            panic!("Missing failed-item cleanup receipts");
+        };
+        assert_eq!(first.state, CleanupState::Residual);
+        for cleanup in later {
+            assert_eq!(cleanup.state, CleanupState::NotNeeded);
+            assert!(cleanup.residual_name.is_none());
+        }
+        let residual = locked.join(first.residual_name.as_ref().unwrap());
+        assert_eq!(fs::read(&residual).unwrap(), GOLDEN);
+        let entries = fs::read_dir(&locked)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        let mut expected = vec![matching.clone(), residual];
+        if output.is_none() {
+            expected
+                .extend(["a.eml", "b.eml", "c.eml", "matching.eml"].map(|name| locked.join(name)));
+        }
+        assert_eq!(entries.len(), expected.len());
+        assert!(expected.iter().all(|path| entries.contains(path)));
+        for saved in [
+            "a-writable/a.no-attachments.eml",
+            "z-writable/z.no-attachments.eml",
+        ] {
+            assert_eq!(fs::read(target.join(saved)).unwrap(), GOLDEN);
+        }
+        assert_eq!(fs::read(&matching).unwrap(), GOLDEN);
+        let after = fs::metadata(&matching).unwrap();
+        assert_eq!(
+            (after.ino(), after.modified().unwrap()),
+            (before.ino(), before.modified().unwrap())
+        );
+        for name in sources {
+            assert_eq!(fs::read(input.join(name)).unwrap(), INPUT);
+        }
+        drop(denial);
+        root.close().unwrap();
+    }
 }
 
 #[cfg(unix)]

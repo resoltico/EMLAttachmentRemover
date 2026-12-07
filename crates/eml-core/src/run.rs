@@ -20,20 +20,18 @@ pub const MAX_REMOVAL_ENTRIES: usize = 20_000;
 struct RunContext {
     source_ids: HashSet<Identity>,
     output_candidates: HashSet<Identity>,
-    pending_layout: crate::binding::PendingLayout,
+    publication_directories: crate::binding::PublicationDirectories,
     admitted_removals: usize,
     publication_probes: HashMap<u64, Result<(), OperationFailure>>,
-    unresolved_probe_directories: HashSet<Identity>,
 }
 impl RunContext {
     fn new(sources: &crate::CollectedSources<'_>) -> Self {
         Self {
             source_ids: source_identities(sources),
             output_candidates: HashSet::new(),
-            pending_layout: crate::binding::PendingLayout::default(),
+            publication_directories: crate::binding::PublicationDirectories::default(),
             admitted_removals: 0,
             publication_probes: HashMap::new(),
-            unresolved_probe_directories: HashSet::new(),
         }
     }
 }

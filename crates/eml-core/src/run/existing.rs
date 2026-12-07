@@ -311,7 +311,7 @@ pub(super) fn resynchronize_item<'a>(
         index,
         &matched.frame,
         control,
-        &mut context.pending_layout,
+        &mut context.publication_directories,
     ) {
         Ok(binding) => binding,
         Err(error) => {

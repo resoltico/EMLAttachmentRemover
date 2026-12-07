@@ -7,6 +7,7 @@ use crate::{
     destination::ReadOnlyParent,
 };
 use std::{
+    collections::HashSet,
     ffi::{OsStr, OsString},
     io,
     path::Component,
@@ -16,11 +17,37 @@ type Directory = crate::fs::BoundDirectory;
 type Root = crate::fs::BoundDirectory;
 
 #[derive(Default)]
-pub(super) struct PendingLayout {
-    known: std::collections::HashSet<(Identity, Identity)>,
-    unresolved: std::collections::HashSet<(Identity, OsString)>,
+pub(super) struct PublicationDirectories {
+    known: HashSet<(Identity, Identity)>,
+    unresolved: HashSet<(Identity, OsString)>,
+    blocked: HashSet<Identity>,
 }
-impl PendingLayout {
+impl PublicationDirectories {
+    pub(super) fn require_resolved_cleanup(
+        &self,
+        directory: Identity,
+    ) -> Result<(), OperationFailure> {
+        if self.blocked.contains(&directory) {
+            return Err(OperationFailure::new(
+                ErrorCode::CleanupFailed,
+                ErrorPhase::Admission,
+                "An earlier operation left cleanup unresolved in this save folder",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn record_cleanup(&mut self, directory: Identity, cleanup: &CleanupReceipt) -> bool {
+        let unresolved = matches!(
+            cleanup.state,
+            CleanupState::Residual | CleanupState::Unknown
+        );
+        if unresolved {
+            self.blocked.insert(directory);
+        }
+        unresolved
+    }
+
     fn created(&mut self, parent: Identity, child: Identity) {
         self.known.insert((parent, child));
     }
@@ -30,10 +57,7 @@ impl PendingLayout {
         name: &OsStr,
         cleanup: &CleanupReceipt,
     ) {
-        if matches!(
-            cleanup.state,
-            CleanupState::Residual | CleanupState::Unknown
-        ) {
+        if self.record_cleanup(parent, cleanup) {
             self.unresolved.insert((parent, name.to_owned()));
         }
     }
@@ -202,7 +226,7 @@ impl DestinationBinding {
         index: usize,
         inspected: &ReadOnlyParent,
         control: &RunControl,
-        pending: &mut PendingLayout,
+        pending: &mut PublicationDirectories,
     ) -> Result<Self, Box<BindingFailure>> {
         Self::acquire_with(
             plan,
@@ -220,7 +244,7 @@ impl DestinationBinding {
         index: usize,
         inspected: &ReadOnlyParent,
         control: &RunControl,
-        pending: &mut PendingLayout,
+        pending: &mut PublicationDirectories,
         sync_unowned_mirrors: bool,
         mut sync_namespace: impl FnMut(&Directory) -> SyncReceipt,
     ) -> Result<Self, Box<BindingFailure>> {
@@ -231,6 +255,9 @@ impl DestinationBinding {
                 cleanup: not_needed(),
             })
         };
+        pending
+            .require_resolved_cleanup(inspected.directory.identity())
+            .map_err(empty)?;
         let read = plan.rebind_root(index, control).map_err(empty)?;
         if read.identity() != inspected.prefix[0] {
             return Err(empty(changed("Destination root changed since inspection")));
@@ -274,6 +301,8 @@ impl DestinationBinding {
                     || pending.requires(&parent, child_identity, control)?
                     || (sync_unowned_mirrors && offset + 1 >= info.planned_prefix().len());
                 if needs_sync {
+                    pending.require_resolved_cleanup(child_identity)?;
+                    pending.require_resolved_cleanup(parent_identity)?;
                     binding.namespace.mirror_edge();
                     checkpoint(control)?;
                     let receipt = sync_namespace(binding.directory());
@@ -285,6 +314,7 @@ impl DestinationBinding {
                 }
             }
             checkpoint(control)?;
+            pending.require_resolved_cleanup(binding.directory().identity())?;
             if binding
                 .directory()
                 .name_limit()
@@ -325,10 +355,13 @@ impl DestinationBinding {
         name: &OsStr,
         expected: Option<Identity>,
         observed: Option<crate::fs::EntryObservation>,
-        pending: &mut PendingLayout,
+        pending: &mut PublicationDirectories,
         uncertain_cleanup: &mut CleanupReceipt,
     ) -> Result<bool, OperationFailure> {
         let parent_identity = self.directory().identity();
+        if observed.is_none() && expected.is_none() {
+            pending.require_resolved_cleanup(parent_identity)?;
+        }
         let (mirror, created) = match observed {
             Some(observed) => {
                 if observed.kind != EntryKind::Directory {
@@ -432,13 +465,16 @@ impl DestinationBinding {
     pub(super) fn cleanup_before_publication(
         mut self,
         candidate: CleanupReceipt,
-        pending: &mut PendingLayout,
+        pending: &mut PublicationDirectories,
     ) -> CleanupReceipt {
+        // Record each receipt where its entry resides before merging it into the item receipt.
+        pending.record_cleanup(self.directory().identity(), &candidate);
         let mut aggregate = candidate;
         while let Some(mirror) = self.mirrors.pop() {
             if let Mirror::Added(created) = mirror {
                 let identity = created.directory().identity();
                 let layout = created.remove_empty();
+                pending.record_cleanup(self.directory().identity(), &layout);
                 if layout.state == CleanupState::Complete {
                     pending.removed(identity);
                 }
@@ -510,7 +546,7 @@ mod tests {
         let parent = Directory::open(&parent_path).unwrap().identity();
         let child = Directory::open(&child_path).unwrap().identity();
         for required in [false, true] {
-            let mut pending = PendingLayout::default();
+            let mut pending = PublicationDirectories::default();
             let mut synchronized = Vec::new();
             let binding = DestinationBinding::acquire_with(
                 &plan,
@@ -545,7 +581,7 @@ mod tests {
 
         // Check the production entry point's choice independently of the
         // explicit policy inputs above.
-        let mut pending = PendingLayout::default();
+        let mut pending = PublicationDirectories::default();
         let binding = DestinationBinding::acquire(&plan, 0, &inspected, &control, &mut pending)
             .ok()
             .unwrap();
@@ -597,7 +633,7 @@ mod tests {
             0,
             &inspected,
             &control,
-            &mut PendingLayout::default(),
+            &mut PublicationDirectories::default(),
             cfg!(windows),
             |directory| {
                 synchronized.push(directory.identity());
@@ -630,7 +666,7 @@ mod tests {
         );
         let inspected = plan.read_parent(0, &control).unwrap();
         assert!(inspected.complete);
-        let mut pending = PendingLayout::default();
+        let mut pending = PublicationDirectories::default();
         pending.created(first, second);
         synchronized.clear();
         let binding = DestinationBinding::acquire_with(
@@ -716,7 +752,7 @@ mod tests {
                 mirrors: Vec::new(),
                 namespace: NamespaceProgress::new(),
             };
-            let mut pending = PendingLayout::default();
+            let mut pending = PublicationDirectories::default();
             let mut uncertainty = not_needed();
             let decision =
                 binding.acquire_mirror(name, None, observed, &mut pending, &mut uncertainty);
@@ -780,7 +816,7 @@ mod tests {
             );
             let inspected = plan.read_parent(0, &control).unwrap();
             assert!(!inspected.complete);
-            let mut pending = PendingLayout::default();
+            let mut pending = PublicationDirectories::default();
             let binding = DestinationBinding::acquire(&plan, 0, &inspected, &control, &mut pending)
                 .ok()
                 .unwrap();
@@ -909,13 +945,13 @@ mod tests {
         assert_eq!(unknown.residual_name, Some(".owned-stage".into()));
     }
     #[test]
-    fn pending_layout_qualifies_only_an_observed_directory_of_the_recorded_parent() {
+    fn publication_directories_qualifies_only_an_observed_directory_of_the_recorded_parent() {
         let root = tempfile::tempdir().unwrap();
         let context = crate::selection::WorkingContext::capture(root.path()).unwrap();
         let parent = context.directory(std::path::Path::new(".")).ok().unwrap();
         let name = OsStr::new("mirror");
         let child_path = root.path().join(name);
-        let mut layout = PendingLayout::default();
+        let mut layout = PublicationDirectories::default();
         layout.failed_creation(
             parent.identity(),
             name,
@@ -960,7 +996,7 @@ mod tests {
             device: 1,
             inode: 4,
         };
-        let mut pending = PendingLayout::default();
+        let mut pending = PublicationDirectories::default();
         pending.created(parent, old);
         pending.failed_creation(
             parent,
