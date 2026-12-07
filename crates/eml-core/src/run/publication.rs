@@ -178,33 +178,6 @@ fn probe_destination(
         })
 }
 
-/// Keep the item's primary diagnostic and independently report the missing root.
-pub(super) fn lost_save_folder(
-    plan: &DestinationPlan<'_>,
-    item: &mut ItemFailure<'_>,
-) -> Option<OperationFailure> {
-    if item.error.is_lost_save_folder() {
-        return Some(
-            item.error
-                .clone()
-                .with_context(
-                    ErrorCode::BindFailed,
-                    ErrorPhase::Existing,
-                    item.error.detail(),
-                )
-                .without_cleanup(),
-        );
-    }
-    let crate::OutputLocation::Directory(path) = &plan.sources().request.output else {
-        return None;
-    };
-    // Any failure can end work before the next destination qualification.
-    plan.sources().output.as_ref()?;
-    let root_error = plan.rebind_output_root().err()?;
-    item.error = item.error.clone().for_lost_save_folder(path.clone());
-    Some(root_error)
-}
-
 pub(super) fn publication_admission_failure(error: OperationFailure) -> Box<ItemFailure<'static>> {
     let receipt = error.cleanup().cloned();
     let mut item = failure(error);
@@ -556,32 +529,36 @@ fn reconcile_winner<'a>(
             cleanup,
         ));
     }
-    match inspect_existing(plan, index, source, context, control, data) {
+    let mut result = match inspect_existing(plan, index, source, context, control, data) {
         Ok(Inspection::Matching(matched)) => {
             resynchronize_item(plan, index, source, *matched, context, control, data)
         }
-        Ok(Inspection::Missing(_)) => ItemResult::Failed(new_copy_failure(
-            OperationFailure::new(
-                ErrorCode::AddressChanged,
-                ErrorPhase::Existing,
-                "Competing output disappeared before comparison",
-            ),
-            data,
-            None,
-            None,
-            NamespaceObservation::unattempted(),
-            cleanup,
-        )),
-        Err(mut item) => {
-            if let FailureEffect::NotPublished {
-                cleanup: receipt, ..
-            } = &mut item.effect
-            {
-                *receipt = cleanup;
-            }
-            ItemResult::Failed(item)
+        Ok(Inspection::Missing(_)) => {
+            return ItemResult::Failed(new_copy_failure(
+                OperationFailure::new(
+                    ErrorCode::AddressChanged,
+                    ErrorPhase::Existing,
+                    "Competing output disappeared before comparison",
+                ),
+                data,
+                None,
+                None,
+                NamespaceObservation::unattempted(),
+                cleanup,
+            ));
         }
+        Err(item) => ItemResult::Failed(item),
+    };
+    // A matched winner has a complete mirror, so resynchronizing it creates no edges to clean up.
+    if let ItemResult::Failed(item) = &mut result
+        && let FailureEffect::NotPublished {
+            cleanup: receipt, ..
+        } = &mut item.effect
+        && receipt.state == CleanupState::NotNeeded
+    {
+        *receipt = cleanup;
     }
+    result
 }
 
 fn qualify_published_file(
@@ -1164,10 +1141,10 @@ fn a_write_failure_checks_the_save_root_and_retains_its_native_diagnostic() {
         std::io::Error::from_raw_os_error(9),
     );
     let mut item = failure(primary);
-    assert!(lost_save_folder(&plan, &mut item).is_none());
+    assert!(lost_save_folder(&plan, Some(&mut item)).is_none());
     assert_eq!(item.error().label(), "Couldn’t save copy");
     std::fs::rename(&output, root.path().join("moved")).unwrap();
-    let summary = lost_save_folder(&plan, &mut item).unwrap();
+    let summary = lost_save_folder(&plan, Some(&mut item)).unwrap();
     assert_eq!(
         (summary.code(), summary.phase()),
         (ErrorCode::BindFailed, ErrorPhase::Existing)

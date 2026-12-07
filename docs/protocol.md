@@ -57,11 +57,15 @@ that need to write or synchronize there receive `CLEANUP_FAILED` in
 `admission` with `not_needed` cleanup. Other run-level errors use
 `cleanup: null` when no cleanup was observed. If the admitted save folder
 disappears or is replaced mid-run, the summary carries `BIND_FAILED` in phase
-`existing` with `cleanup: null`. A failed item with an existing-copy observation
+`existing` with `cleanup: null`. At item completion, a Check plan for the lost
+folder counts as `not_processed`, and an already qualified copy retains its
+settled result and receipts. A failed item with an existing-copy observation
 or a publication receipt retains its diagnostic and observations and counts as
 `failed`, as does an item with cleanup other than `not_needed`. This includes a
-read-only observation from a failed comparison in Check or Create. If a selected
-source directory disappears or is replaced mid-run, the summary carries `BIND_FAILED`
+read-only observation from a failed comparison in Check or Create. If
+qualification of a competing copy fails, the item retains its own candidate
+cleanup alongside any observations of the competing copy. If a selected source
+directory disappears or is replaced mid-run, the summary carries `BIND_FAILED`
 in phase `read` with `cleanup: null`. The source directory is checked again
 before publication and at item completion. If a copy has already qualified at
 its requested destination, its settled item and receipts remain in the stream

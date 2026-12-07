@@ -524,7 +524,7 @@ fn finish_item(
     outcome: &mut RunOutcome,
     sink: &mut impl EventSink,
 ) -> bool {
-    // Check the source route independently of any destination qualification.
+    // Root loss at completion is separate from the item's qualification and receipts.
     let folder_loss = match &mut result {
         ItemResult::Failed(item) if item.error().is_lost_source_folder() => {
             Some(item.error().clone().with_context(
@@ -535,9 +535,14 @@ fn finish_item(
         }
         _ => rebind_source_root(plan.sources(), index, ErrorPhase::Read)
             .err()
-            .or_else(|| match &mut result {
-                ItemResult::Failed(item) => lost_save_folder(plan, item),
-                _ => None,
+            .or_else(|| {
+                lost_save_folder(
+                    plan,
+                    match &mut result {
+                        ItemResult::Failed(item) => Some(item),
+                        _ => None,
+                    },
+                )
             }),
     };
     let Some(error) = folder_loss else {
@@ -557,6 +562,36 @@ fn finish_item(
         emit_item(plan, index, result, outcome, sink);
     }
     false
+}
+
+fn lost_save_folder(
+    plan: &DestinationPlan<'_>,
+    item: Option<&mut ItemFailure<'_>>,
+) -> Option<OperationFailure> {
+    if let Some(item) = &item
+        && item.error.is_lost_save_folder()
+    {
+        return Some(
+            item.error
+                .clone()
+                .with_context(
+                    ErrorCode::BindFailed,
+                    ErrorPhase::Existing,
+                    item.error.detail(),
+                )
+                .without_cleanup(),
+        );
+    }
+    let crate::OutputLocation::Directory(path) = &plan.sources().request.output else {
+        return None;
+    };
+    // A preview can describe work even when its configured save folder never bound.
+    plan.sources().output.as_ref()?;
+    let root_error = plan.rebind_output_root().err()?;
+    if let Some(item) = item {
+        item.error = item.error.clone().for_lost_save_folder(path.clone());
+    }
+    Some(root_error)
 }
 
 fn item_touched_destination(item: &ItemFailure<'_>) -> bool {
