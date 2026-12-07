@@ -294,6 +294,7 @@ pub(super) fn qualify_existing_address(
     source
         .revalidate()
         .map_err(|error| source_error(error, ErrorPhase::Read))?;
+    rebind_source_root(plan.sources(), index, ErrorPhase::Read)?;
     checkpoint(control, ErrorPhase::Existing)
 }
 pub(super) fn resynchronize_item<'a>(
@@ -306,6 +307,9 @@ pub(super) fn resynchronize_item<'a>(
     data: MessageMetadata<'a>,
 ) -> ItemResult<'a> {
     let mut observed = observation(matched.comparison.signature().identity, Some(true), true);
+    if let Err(error) = rebind_source_root(plan.sources(), index, ErrorPhase::Read) {
+        return existing_failure(error, data, observed);
+    }
     let mut binding = match crate::binding::DestinationBinding::acquire(
         plan,
         index,

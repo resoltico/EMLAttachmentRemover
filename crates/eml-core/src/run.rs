@@ -227,6 +227,8 @@ fn execute_prepared<'a>(
         Ok(value) => value,
         Err(error) => return ItemResult::Failed(error),
     };
+    #[cfg(test)]
+    (publication_checks.after_inspection)(plan, index);
     if plan.sources().request.mode == RunMode::DryRun {
         let action = match &inspection {
             Inspection::Missing(frame) => {
@@ -466,12 +468,8 @@ fn run_inner(
                 publication_checks.admit(&parent.directory, request.mode, &mut context, control)
             });
             if let Err(error) = admission {
-                if error.is_lost_source_folder() {
-                    outcome.run_error = Some(error);
-                    break;
-                }
                 let item = publication_admission_failure(error);
-                if !emit_item(&plan, index, ItemResult::Failed(item), &mut outcome, sink) {
+                if !finish_item(&plan, index, ItemResult::Failed(item), &mut outcome, sink) {
                     break;
                 }
                 continue;
@@ -489,17 +487,13 @@ fn run_inner(
         let source = match bind_source(&plan, index, control) {
             Ok(source) => source,
             Err(error) => {
-                if error.error().is_lost_source_folder() {
-                    outcome.run_error = Some(error.error().clone());
-                    break;
-                }
-                if !emit_item(&plan, index, ItemResult::Failed(error), &mut outcome, sink) {
+                if !finish_item(&plan, index, ItemResult::Failed(error), &mut outcome, sink) {
                     break;
                 }
                 continue;
             }
         };
-        let mut result = execute_prepared(
+        let result = execute_prepared(
             &plan,
             index,
             &source,
@@ -507,25 +501,7 @@ fn run_inner(
             control,
             publication_checks,
         );
-        if let ItemResult::Failed(item) = &mut result {
-            let folder_loss = if item.error().is_lost_source_folder() {
-                Some(item.error().clone().with_context(
-                    ErrorCode::BindFailed,
-                    ErrorPhase::Read,
-                    item.error().detail(),
-                ))
-            } else {
-                lost_save_folder(&plan, item)
-            };
-            if let Some(error) = folder_loss {
-                outcome.run_error = Some(error);
-                if item_touched_destination(item) {
-                    emit_item(&plan, index, result, &mut outcome, sink);
-                }
-                break;
-            }
-        }
-        if !emit_item(&plan, index, result, &mut outcome, sink) {
+        if !finish_item(&plan, index, result, &mut outcome, sink) {
             break;
         }
     }
@@ -533,9 +509,52 @@ fn run_inner(
     Ok(outcome)
 }
 
+fn finish_item(
+    plan: &DestinationPlan<'_>,
+    index: usize,
+    mut result: ItemResult<'_>,
+    outcome: &mut RunOutcome,
+    sink: &mut impl EventSink,
+) -> bool {
+    let folder_loss = match &mut result {
+        ItemResult::Failed(item) if item.error().is_lost_source_folder() => {
+            Some(item.error().clone().with_context(
+                ErrorCode::BindFailed,
+                ErrorPhase::Read,
+                item.error().detail(),
+            ))
+        }
+        _ => rebind_source_root(plan.sources(), index, ErrorPhase::Read)
+            .err()
+            .or_else(|| match &mut result {
+                ItemResult::Failed(item) => lost_save_folder(plan, item),
+                _ => None,
+            }),
+    };
+    let Some(error) = folder_loss else {
+        return emit_item(plan, index, result, outcome, sink);
+    };
+    outcome.run_error = Some(error);
+    // Keep settled results and actual receipts when the run stops.
+    let retain = match &result {
+        ItemResult::Planned(_) => false,
+        ItemResult::Failed(item) => item_touched_destination(item),
+        ItemResult::Created(..) | ItemResult::UpToDate(..) => true,
+    };
+    if retain {
+        emit_item(plan, index, result, outcome, sink);
+    }
+    false
+}
+
 fn item_touched_destination(item: &ItemFailure<'_>) -> bool {
     match item.effect() {
-        FailureEffect::NotPublished { cleanup, .. } => cleanup.state != CleanupState::NotNeeded,
+        FailureEffect::NotPublished { cleanup, .. } => {
+            cleanup.state != CleanupState::NotNeeded
+                || item.existing().is_some_and(|existing| {
+                    existing.file_sync.is_some() || existing.namespace_sync.receipt.is_some()
+                })
+        }
         FailureEffect::Published(_) | FailureEffect::Unknown(_) => true,
     }
 }

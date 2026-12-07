@@ -107,8 +107,9 @@ emlattachmentremover --format json -- message.eml
 Human output uses core’s outcome labels and batch headline:
 
 ```text
-Ready                    message.eml → message.no-attachments.eml · 1 attachment · 392 B → 183 B
-1 email · 1 attachment · 209 B would be removed. Exit 0
+Ready                    message.eml → message.no-attachments.eml · 1 attachment · 1.0 kB → 513 B
+                         report.pdf · 507 B
+1 email · 1 ready · 1 attachment · 507 B would be removed. Exit 0
 ```
 
 Copies use `<stem>.no-attachments.eml`. Explicit files go directly into the chosen

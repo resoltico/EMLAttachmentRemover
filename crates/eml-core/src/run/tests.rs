@@ -834,3 +834,168 @@ fn a_moved_save_folder_keeps_the_staged_cleanup_with_its_item() {
         [std::ffi::OsString::from("a.no-attachments.eml")]
     );
 }
+
+#[cfg(unix)]
+fn move_selected_source(plan: &DestinationPlan<'_>, _: usize) {
+    let source = &plan.sources().request.paths[0];
+    fs::rename(source, source.with_file_name("moved")).unwrap();
+    if source.ends_with("replace") {
+        fs::create_dir(source).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn losing_the_final_items_source_after_staging_prevents_publication() {
+    struct ObserveCleanup(bool);
+
+    impl EventSink for ObserveCleanup {
+        fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
+            if let Event::Item(event) = event {
+                assert_eq!(event.index, 0);
+                let ItemResult::Failed(item) = &event.result else {
+                    panic!(
+                        "The staged copy must remain unpublished: {:?}",
+                        event.result
+                    );
+                };
+                assert_eq!(
+                    (item.error().code(), item.error().phase()),
+                    (ErrorCode::BindFailed, ErrorPhase::Read)
+                );
+                let FailureEffect::NotPublished {
+                    candidate_identity,
+                    cleanup,
+                    ..
+                } = item.effect()
+                else {
+                    panic!("An in-flight receipt must show an unpublished candidate");
+                };
+                assert!(candidate_identity.is_some());
+                assert_eq!(cleanup.state, CleanupState::Complete);
+                assert!(cleanup.residual_name.is_none());
+                assert!(!std::mem::replace(&mut self.0, true));
+            }
+            Ok(())
+        }
+    }
+
+    for mirrored in [false, true] {
+        for name in ["source", "replace"] {
+            let root = tempfile::tempdir().unwrap();
+            let source = root.path().join(name);
+            let output = root.path().join("out");
+            fs::create_dir(&source).unwrap();
+            fs::create_dir(&output).unwrap();
+            let bytes = b"Subject: example\r\n\r\nbody\r\n";
+            fs::write(source.join("a.eml"), bytes).unwrap();
+            let request = RunRequest::from_absolute(
+                vec![source.clone()],
+                if mirrored {
+                    crate::OutputLocation::Directory(output.clone())
+                } else {
+                    crate::OutputLocation::BesideSource
+                },
+                RunMode::Create,
+            )
+            .unwrap();
+            let mut sink = ObserveCleanup(false);
+            let result = run_inner(
+                &request,
+                &RunControl::default(),
+                &mut sink,
+                false,
+                &PublicationChecks {
+                    after_staging: move_selected_source,
+                    ..PublicationChecks::default()
+                },
+            )
+            .unwrap();
+
+            let error = result
+                .run_error()
+                .expect("selected source must stop the run");
+            assert_eq!(error.label(), "Source folder unavailable");
+            assert_eq!(
+                (error.code(), error.phase()),
+                (ErrorCode::BindFailed, ErrorPhase::Read)
+            );
+            assert!(error.cleanup().is_none());
+            assert!(sink.0);
+            assert_eq!(result.counts().created(), 0);
+            assert_eq!(result.counts().failed(), 1);
+            assert_eq!(result.counts().not_processed(), 0);
+            let moved = root.path().join("moved");
+            assert_eq!(fs::read(moved.join("a.eml")).unwrap(), bytes);
+            assert_eq!(fs::read_dir(moved).unwrap().count(), 1);
+            assert_eq!(fs::read_dir(output).unwrap().count(), 0);
+            if name == "replace" {
+                assert_eq!(fs::read_dir(source).unwrap().count(), 0);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn losing_the_final_items_source_after_inspection_prevents_check_or_existing_success() {
+    struct NoItem;
+
+    impl EventSink for NoItem {
+        fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
+            assert!(
+                !matches!(event, Event::Item(_)),
+                "No terminal item: {event:?}"
+            );
+            Ok(())
+        }
+    }
+
+    for (mode, existing) in [
+        (RunMode::DryRun, false),
+        (RunMode::DryRun, true),
+        (RunMode::Create, true),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("replace");
+        let output = root.path().join("out");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir_all(output.join("replace")).unwrap();
+        let bytes = b"Subject: example\r\n\r\nbody\r\n";
+        fs::write(source.join("a.eml"), bytes).unwrap();
+        let copy = output.join("replace/a.no-attachments.eml");
+        if existing {
+            fs::write(&copy, bytes).unwrap();
+        }
+        let request =
+            RunRequest::from_absolute(vec![source], crate::OutputLocation::Directory(output), mode)
+                .unwrap();
+        let result = run_inner(
+            &request,
+            &RunControl::default(),
+            &mut NoItem,
+            false,
+            &PublicationChecks {
+                after_inspection: move_selected_source,
+                ..PublicationChecks::default()
+            },
+        )
+        .unwrap();
+        let error = result
+            .run_error()
+            .expect("selected source must stop the run");
+        assert_eq!(
+            (error.code(), error.phase()),
+            (ErrorCode::BindFailed, ErrorPhase::Read)
+        );
+        assert!(error.cleanup().is_none());
+        assert_eq!(result.counts().not_processed(), 1);
+        assert_eq!(result.counts().planned(), 0);
+        assert_eq!(result.counts().up_to_date(), 0);
+        if existing {
+            assert_eq!(fs::read(copy).unwrap(), bytes);
+        } else {
+            assert!(!copy.exists());
+        }
+    }
+}

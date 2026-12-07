@@ -60,8 +60,9 @@ the email being published when it disappeared is reported with its own receipt
 when its cleanup state is other than `not_needed`. The summary carries
 `BIND_FAILED` in phase `existing` with `cleanup: null`. If a selected source
 directory disappears or is replaced mid-run, the summary carries `BIND_FAILED`
-in phase `read` with `cleanup: null`. Losing a subfolder or individually selected
-file remains an item failure. Settled items remain in the stream and the
+in phase `read` with `cleanup: null`. The source directory is checked again
+before publication and at item completion. Any cleanup receipt stays with its
+item. Losing a subfolder or individually selected file remains an item failure. Settled items remain in the stream and the
 remaining work contributes to `not_processed`.
 Unobserved nullable fields are present as explicit null. Nested records and enums
 are defined in [records.rs](../crates/eml-protocol/src/records.rs), with independent
