@@ -2,6 +2,8 @@
 use super::*;
 
 pub(super) struct PublicationChecks {
+    #[cfg(test)]
+    pub(super) after_staging: fn(&DestinationPlan<'_>, usize),
     pub(super) filesystem: fn(&BoundDirectory) -> u64,
     pub(super) probe: fn(&BoundDirectory, &RunControl) -> Result<(), OperationFailure>,
     pub(super) capability: fn(&BoundDirectory) -> std::io::Result<crate::fs::PublicationCapability>,
@@ -12,6 +14,8 @@ pub(super) struct PublicationChecks {
 impl Default for PublicationChecks {
     fn default() -> Self {
         Self {
+            #[cfg(test)]
+            after_staging: |_, _| {},
             filesystem: |directory| directory.identity().filesystem(),
             probe: probe_destination,
             capability: BoundDirectory::publication_capability,
@@ -91,22 +95,35 @@ fn check_capability(
     use crate::fs::PublicationCapability::*;
     use std::io::ErrorKind;
 
-    let (code, cause) = match observation {
+    let (code, cause, detail) = match observation {
         Ok(Supported) => return Ok(()),
         #[cfg(target_os = "macos")]
         Ok(Indeterminate) => return Ok(()),
         Ok(Unsupported) => (
             ErrorCode::DestinationUnsupported,
             ErrorKind::Unsupported.into(),
+            "Save folder filesystem lacks no-replace renames",
         ),
-        Ok(ReadOnly) => (ErrorCode::StageFailed, ErrorKind::ReadOnlyFilesystem.into()),
-        Ok(Denied) => (ErrorCode::StageFailed, ErrorKind::PermissionDenied.into()),
-        Err(error) => (ErrorCode::StageFailed, error),
+        Ok(ReadOnly) => (
+            ErrorCode::StageFailed,
+            ErrorKind::ReadOnlyFilesystem.into(),
+            "Save folder filesystem is read-only",
+        ),
+        Ok(Denied) => (
+            ErrorCode::StageFailed,
+            ErrorKind::PermissionDenied.into(),
+            "Save folder denies creating the entry",
+        ),
+        Err(error) => (
+            ErrorCode::StageFailed,
+            error,
+            "Save folder capability could not be established",
+        ),
     };
     Err(OperationFailure::io(
         code,
         ErrorPhase::Admission,
-        "Save folder capability could not be established",
+        detail,
         cause,
     ))
 }
@@ -141,6 +158,41 @@ fn probe_destination(
             )
             .with_cleanup(cleanup)
         })
+}
+
+/// Keep the item's primary diagnostic and independently report the missing root.
+pub(super) fn lost_save_folder(
+    plan: &DestinationPlan<'_>,
+    item: &mut ItemFailure<'_>,
+) -> Option<OperationFailure> {
+    if item.error.is_lost_save_folder() {
+        return Some(
+            item.error
+                .clone()
+                .with_context(
+                    ErrorCode::BindFailed,
+                    ErrorPhase::Existing,
+                    item.error.detail(),
+                )
+                .without_cleanup(),
+        );
+    }
+    let crate::OutputLocation::Directory(path) = &plan.sources().request.output else {
+        return None;
+    };
+    if !matches!(
+        item.error.phase(),
+        ErrorPhase::Stage
+            | ErrorPhase::Write
+            | ErrorPhase::Sync
+            | ErrorPhase::Publish
+            | ErrorPhase::Address
+    ) {
+        return None;
+    }
+    let root_error = plan.rebind_output_root().err()?;
+    item.error = item.error.clone().for_lost_save_folder(path.clone());
+    Some(root_error)
 }
 
 pub(super) fn publication_admission_failure(error: OperationFailure) -> Box<ItemFailure<'static>> {
@@ -404,6 +456,8 @@ pub(super) fn publish_item<'a>(
         .expect("known destination");
     let identity = ready.identity();
     let file_sync = ready.file_sync();
+    #[cfg(test)]
+    (context.after_staging)(plan, index);
     let before_edge =
         check_publication_edge(plan, index, source, &binding, identity, context, control);
     if let Err(error) = before_edge {
@@ -1065,4 +1119,72 @@ mod tests {
             );
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn check_details_match_the_capability_observation() {
+    use crate::fs::PublicationCapability::*;
+    for (observation, detail) in [
+        (
+            Ok(Unsupported),
+            "Save folder filesystem lacks no-replace renames",
+        ),
+        (Ok(ReadOnly), "Save folder filesystem is read-only"),
+        (Ok(Denied), "Save folder denies creating the entry"),
+        (
+            Err(std::io::ErrorKind::Other.into()),
+            "Save folder capability could not be established",
+        ),
+    ] {
+        assert_eq!(check_capability(observation).unwrap_err().detail(), detail);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_write_failure_checks_the_save_root_and_retains_its_native_diagnostic() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("a.eml");
+    let output = root.path().join("out");
+    std::fs::write(&source, b"Subject: example\r\n\r\nbody").unwrap();
+    std::fs::create_dir(&output).unwrap();
+    let request = RunRequest::from_absolute(
+        vec![source],
+        crate::OutputLocation::Directory(output.clone()),
+        RunMode::Create,
+    )
+    .unwrap();
+    let control = RunControl::default();
+    let plan = plan_destinations(
+        crate::collect_sources(&request, &control).unwrap(),
+        &control,
+    );
+    let primary = OperationFailure::io(
+        ErrorCode::WriteFailed,
+        ErrorPhase::Write,
+        "Staged write failed",
+        std::io::Error::from_raw_os_error(9),
+    );
+    let mut item = failure(primary);
+    assert!(lost_save_folder(&plan, &mut item).is_none());
+    assert_eq!(item.error().label(), "Couldn’t save copy");
+    std::fs::rename(&output, root.path().join("moved")).unwrap();
+    let summary = lost_save_folder(&plan, &mut item).unwrap();
+    assert_eq!(
+        (summary.code(), summary.phase()),
+        (ErrorCode::BindFailed, ErrorPhase::Existing)
+    );
+    assert!(summary.cleanup().is_none());
+    assert_eq!(
+        (item.error().code(), item.error().phase()),
+        (ErrorCode::WriteFailed, ErrorPhase::Write)
+    );
+    assert_eq!(item.error().native_error().unwrap().raw_os_error(), Some(9));
+    assert_eq!(item.error().label(), "Save folder unavailable");
+    assert!(
+        item.error()
+            .explanation()
+            .contains("Reconnect it or choose another folder.")
+    );
 }

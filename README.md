@@ -119,8 +119,10 @@ create refuse an unbindable output folder before reporting any items. Without
 `--output-dir`, copies stay beside their sources. Names that exceed
 native component limits are shortened. Conflicts are refused without retry names.
 Identical existing copies are verified and synchronized; differing files stay intact.
-Directory walks visit names in numeric order and report counts for skipped hidden
-entries, links, generated copies and non-EML files. Explicit selections are checked. Overlapping input/output trees and source/destination aliases are refused.
+Directory walks visit names ignoring letter case, with digit runs in numeric order,
+and report counts for skipped hidden entries, links, generated copies and non-EML
+files. See [discovery order](docs/architecture.md#execution). Explicit selections
+are checked. Overlapping input/output trees and source/destination aliases are refused.
 
 `--dry-run` checks sources and destinations without writes. A later Create repeats
 admission and verification. `--request FILE|-` accepts an EOF-terminated protocol-2

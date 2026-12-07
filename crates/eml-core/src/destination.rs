@@ -391,18 +391,18 @@ impl DestinationPlan<'_> {
         true
     }
 }
-fn native_failure(detail: &'static str, error: io::Error) -> OperationFailure {
-    OperationFailure::io(ErrorCode::BindFailed, ErrorPhase::Admission, detail, error)
+fn native_failure(phase: ErrorPhase, detail: &'static str, error: io::Error) -> OperationFailure {
+    OperationFailure::io(ErrorCode::BindFailed, phase, detail, error)
 }
-fn selected_failure(error: SelectionError) -> OperationFailure {
+fn selected_failure(phase: ErrorPhase, error: SelectionError) -> OperationFailure {
     match error {
         SelectionError::Io(error) => {
-            native_failure("Selected source parent could not be rebound", error)
+            native_failure(phase, "Selected source parent could not be rebound", error)
         }
     }
 }
-fn changed(detail: &'static str) -> OperationFailure {
-    OperationFailure::new(ErrorCode::SourceChanged, ErrorPhase::Admission, detail)
+fn changed(phase: ErrorPhase, detail: &'static str) -> OperationFailure {
+    OperationFailure::new(ErrorCode::SourceChanged, phase, detail)
 }
 fn checkpoint(control: &RunControl) -> Result<(), OperationFailure> {
     if control.is_stopped() {
@@ -446,10 +446,51 @@ impl ParentBindingError {
         }
     }
 }
+/// Rebind a selected directory to its inventory identity before using its route.
+pub(super) fn rebind_source_root(
+    sources: &CollectedSources<'_>,
+    index: usize,
+    phase: ErrorPhase,
+) -> Result<Option<BoundDirectory>, OperationFailure> {
+    let root = &sources.roots[sources.items()[index].root];
+    let RootKind::Directory(expected) = root.kind else {
+        return Ok(None);
+    };
+    let path = &sources.request.paths[root.request_index];
+    let observe = || {
+        let directory = sources
+            .context
+            .as_ref()
+            .expect("collected sources retain context")
+            .directory(path)
+            .map_err(|error| selected_failure(phase, error))?;
+        if directory.identity() != expected {
+            return Err(OperationFailure::new(
+                if phase == ErrorPhase::Read {
+                    ErrorCode::BindFailed
+                } else {
+                    ErrorCode::SourceChanged
+                },
+                phase,
+                "Selected source directory differs from inventory",
+            ));
+        }
+        Ok(Some(directory))
+    };
+    observe().map_err(|error| {
+        if phase == ErrorPhase::Read {
+            error.for_lost_source_folder(path.clone())
+        } else {
+            error
+        }
+    })
+}
+
 pub(super) fn source_parent(
     sources: &CollectedSources<'_>,
     index: usize,
     control: &RunControl,
+    phase: ErrorPhase,
 ) -> Result<BoundDirectory, ParentBindingError> {
     if control.is_stopped() {
         return Err(ParentBindingError::Interrupted);
@@ -468,19 +509,12 @@ pub(super) fn source_parent(
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        context.directory(parent_path).map_err(selected_failure)?
+        context
+            .directory(parent_path)
+            .map_err(|error| selected_failure(phase, error))?
     } else {
-        let root = &sources.roots[item.root];
-        let selected = context
-            .directory(&sources.request.paths[root.request_index])
-            .map_err(selected_failure)?;
-        let RootKind::Directory(expected) = root.kind else {
-            unreachable!("walked file has directory root")
-        };
-        if selected.identity() != expected {
-            return Err(changed("Selected source directory differs from inventory").into());
-        }
-        let mut current = selected;
+        let mut current =
+            rebind_source_root(sources, index, phase)?.expect("walked file has directory root");
         if let Some(parent_suffix) = item.relative_path().parent() {
             for part in parent_suffix.components() {
                 if control.is_stopped() {
@@ -488,25 +522,31 @@ pub(super) fn source_parent(
                 }
                 let Component::Normal(name) = part else {
                     return Err(native_failure(
+                        phase,
                         "Invalid discovered source-parent suffix",
                         io::Error::from(io::ErrorKind::InvalidInput),
                     )
                     .into());
                 };
                 let observed = current.observe_child(name).map_err(|error| {
-                    native_failure("Discovered source parent could not be inspected", error)
+                    native_failure(
+                        phase,
+                        "Discovered source parent could not be inspected",
+                        error,
+                    )
                 })?;
                 if observed.kind != EntryKind::Directory {
                     return Err(changed(
+                        phase,
                         "Discovered source parent is no longer an ordinary directory",
                     )
                     .into());
                 }
                 let opened = current.open_child(name).map_err(|error| {
-                    native_failure("Discovered source parent could not be opened", error)
+                    native_failure(phase, "Discovered source parent could not be opened", error)
                 })?;
                 if opened.identity() != observed.identity {
-                    return Err(changed("Discovered parent changed while reopening").into());
+                    return Err(changed(phase, "Discovered parent changed while reopening").into());
                 }
                 current = opened;
             }
@@ -514,7 +554,7 @@ pub(super) fn source_parent(
         current
     };
     if directory.identity() != *parent {
-        return Err(changed("Source parent differs from inventory").into());
+        return Err(changed(phase, "Source parent differs from inventory").into());
     }
     Ok(directory)
 }
@@ -524,9 +564,13 @@ fn root_label(
 ) -> Result<Option<OsString>, OperationFailure> {
     let context = sources.context.as_ref().expect("collected context");
     let root = &sources.request.paths[sources.roots[root_index].request_index];
-    let operand = context
-        .operand(root, Path::new(""))
-        .map_err(|error| native_failure("Source root label could not be determined", error))?;
+    let operand = context.operand(root, Path::new("")).map_err(|error| {
+        native_failure(
+            ErrorPhase::Admission,
+            "Source root label could not be determined",
+            error,
+        )
+    })?;
     if root.has_root()
         && root
             .components()
@@ -613,6 +657,7 @@ fn plan_unavailable(
     )
     .map_err(|e| {
         native_failure(
+            ErrorPhase::Admission,
             "Copy name cannot be planned",
             io::Error::new(io::ErrorKind::InvalidInput, e),
         )
@@ -643,7 +688,7 @@ fn plan_one(
     let beside;
     let base = match &sources.request.output {
         OutputLocation::BesideSource => {
-            beside = source_parent(sources, index, control)
+            beside = source_parent(sources, index, control, ErrorPhase::Admission)
                 .map_err(ParentBindingError::during_planning)?;
             &beside
         }
@@ -665,6 +710,7 @@ fn plan_one(
         .map(|part| match part {
             Component::Normal(name) => Ok(name),
             _ => Err(native_failure(
+                ErrorPhase::Admission,
                 "Invalid mirrored component",
                 io::Error::from(io::ErrorKind::InvalidInput),
             )),
@@ -675,11 +721,16 @@ fn plan_one(
     let mut failure = None;
     let directory = current.as_ref().unwrap_or(base);
     let limit = directory.name_limit().map_err(|error| {
-        native_failure("Destination component limit could not be queried", error)
+        native_failure(
+            ErrorPhase::Admission,
+            "Destination component limit could not be queried",
+            error,
+        )
     })?;
     let basename = copy_basename(
         item.native_path().file_name().ok_or_else(|| {
             native_failure(
+                ErrorPhase::Admission,
                 "Source has no filename component",
                 io::Error::from(io::ErrorKind::InvalidInput),
             )
@@ -688,13 +739,19 @@ fn plan_one(
     )
     .map_err(|error| {
         native_failure(
+            ErrorPhase::Admission,
             "Copy name cannot fit the destination",
             io::Error::new(io::ErrorKind::InvalidInput, error),
         )
     })?;
     #[cfg(windows)]
-    crate::fs::validate_component(&basename, limit)
-        .map_err(|error| native_failure("Copy name is unsupported after truncation", error))?;
+    crate::fs::validate_component(&basename, limit).map_err(|error| {
+        native_failure(
+            ErrorPhase::Admission,
+            "Copy name is unsupported after truncation",
+            error,
+        )
+    })?;
     let display = display_destination(sources, index, labels, &basename);
     let native = native_destination_path(sources, index, &route, &basename)?;
     let observation = if missing {
@@ -705,6 +762,7 @@ fn plan_one(
             Ok(Some(value)) => DestinationObservation::Present(value),
             Err(error) => {
                 failure = Some(native_failure(
+                    ErrorPhase::Admission,
                     "Existing output metadata could not be inspected",
                     error,
                 ));
@@ -739,14 +797,22 @@ fn native_destination_path(
             let native = append(parent, Path::new(basename));
             #[cfg(windows)]
             let native = context.operand(&native, Path::new("")).map_err(|error| {
-                native_failure("Complete destination path is unsupported", error)
+                native_failure(
+                    ErrorPhase::Admission,
+                    "Complete destination path is unsupported",
+                    error,
+                )
             })?;
             native
         }
         OutputLocation::Directory(root) => {
             let suffix = append(route, Path::new(basename));
             context.operand(root, &suffix).map_err(|error| {
-                native_failure("Complete destination path is unsupported", error)
+                native_failure(
+                    ErrorPhase::Admission,
+                    "Complete destination path is unsupported",
+                    error,
+                )
             })?
         }
     })
@@ -783,8 +849,11 @@ fn inspect_mirrored_route(
                         break;
                     }
                     Err(error) => {
-                        failure =
-                            Some(native_failure("Mirrored parent could not be opened", error));
+                        failure = Some(native_failure(
+                            ErrorPhase::Admission,
+                            "Mirrored parent could not be opened",
+                            error,
+                        ));
                         break;
                     }
                 }
@@ -801,6 +870,7 @@ fn inspect_mirrored_route(
             }
             Err(error) => {
                 failure = Some(native_failure(
+                    ErrorPhase::Admission,
                     "Mirrored parent could not be inspected",
                     error,
                 ));
@@ -943,8 +1013,10 @@ impl DestinationPlan<'_> {
                 )
             })?;
         let directory = match self.sources.request.output {
-            OutputLocation::BesideSource => source_parent(&self.sources, index, control)
-                .map_err(|error| error.during_execution(ErrorPhase::Existing))?,
+            OutputLocation::BesideSource => {
+                source_parent(&self.sources, index, control, ErrorPhase::Read)
+                    .map_err(|error| error.during_execution(ErrorPhase::Existing))?
+            }
             OutputLocation::Directory(_) => return self.rebind_output_root(),
         };
         if directory.identity() != expected_root {
@@ -978,7 +1050,7 @@ impl DestinationPlan<'_> {
                         SelectionError::Io(error) => error,
                     },
                 )
-                .for_save_folder(root.clone())
+                .for_lost_save_folder(root.clone())
             })?;
         if directory.identity() != expected {
             return Err(OperationFailure::new(
@@ -986,7 +1058,7 @@ impl DestinationPlan<'_> {
                 ErrorPhase::Existing,
                 "Destination root differs from its planned binding",
             )
-            .for_save_folder(root.clone()));
+            .for_lost_save_folder(root.clone()));
         }
         Ok(directory)
     }
@@ -1216,7 +1288,11 @@ mod execution_tests {
             )
         );
         assert_eq!(
-            changed("Selected source directory differs from inventory").code(),
+            changed(
+                ErrorPhase::Admission,
+                "Selected source directory differs from inventory"
+            )
+            .code(),
             ErrorCode::SourceChanged
         );
         assert!(failure.blocker.is_none());

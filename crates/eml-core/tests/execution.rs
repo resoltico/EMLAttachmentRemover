@@ -630,6 +630,7 @@ fn losing_the_save_folder_after_one_copy_stops_the_remaining_run() {
         (ErrorCode::BindFailed, ErrorPhase::Existing)
     );
     assert_eq!(failure.label(), "Save folder unavailable");
+    assert!(failure.cleanup().is_none());
     assert_eq!(outcome.counts().created(), 1);
     assert_eq!(outcome.counts().failed(), 0);
     assert_eq!(outcome.counts().not_processed(), 2);
@@ -640,4 +641,104 @@ fn losing_the_save_folder_after_one_copy_stops_the_remaining_run() {
         GOLDEN
     );
     assert_eq!(fs::read_dir(moved).unwrap().count(), 1);
+}
+
+#[test]
+fn losing_a_selected_directory_stops_the_batch_in_both_output_modes() {
+    for output in [None, Some("out")] {
+        for replace in [false, true] {
+            let root = root();
+            let source = root.path().join("source");
+            let moved = root.path().join("moved");
+            fs::create_dir(&source).unwrap();
+            fs::create_dir(root.path().join("out")).unwrap();
+            for name in ["a.eml", "b.eml", "c.eml"] {
+                fs::write(source.join(name), INPUT).unwrap();
+            }
+            let original = source.clone();
+            let renamed = moved.clone();
+            let mut sink = Sink {
+                after_first: Some(Box::new(move || {
+                    fs::rename(&original, &renamed).unwrap();
+                    if replace {
+                        fs::create_dir(original).unwrap();
+                    }
+                })),
+                ..Sink::default()
+            };
+            let outcome = run(
+                &request(root.path(), &["source"], output),
+                &RunControl::default(),
+                &mut sink,
+            )
+            .unwrap();
+            let failure = outcome.run_error().unwrap();
+            assert_eq!(
+                (failure.code(), failure.phase()),
+                (ErrorCode::BindFailed, ErrorPhase::Read)
+            );
+            assert_eq!(failure.label(), "Source folder unavailable");
+            assert_eq!(
+                failure.explanation(),
+                "The folder with the emails is no longer available: source. Reconnect it and run again."
+            );
+            assert!(failure.cleanup().is_none());
+            assert_eq!(outcome.counts().created(), 1);
+            assert_eq!(outcome.counts().failed(), 0);
+            assert_eq!(outcome.counts().not_processed(), 2);
+            assert_eq!(sink.items.len(), 1);
+            let saved = output.map_or(moved, |_| root.path().join("out/source"));
+            assert_eq!(
+                fs::read(saved.join("a.no-attachments.eml")).unwrap(),
+                GOLDEN
+            );
+        }
+    }
+}
+
+#[test]
+fn losing_a_source_subfolder_or_an_explicit_parent_only_fails_its_emails() {
+    for explicit in [false, true] {
+        for output in [None, Some("out")] {
+            let root = root();
+            let sub = root.path().join("source/b");
+            fs::create_dir_all(&sub).unwrap();
+            fs::create_dir(root.path().join("out")).unwrap();
+            for name in ["a.eml", "b/one.eml", "b/two.eml", "c.eml"] {
+                fs::write(root.path().join("source").join(name), INPUT).unwrap();
+            }
+            let moved = root.path().join("moved");
+            let mut sink = Sink {
+                after_first: Some(Box::new(move || fs::rename(sub, moved).unwrap())),
+                ..Sink::default()
+            };
+            let paths: &[_] = if explicit {
+                &[
+                    "source/a.eml",
+                    "source/b/one.eml",
+                    "source/b/two.eml",
+                    "source/c.eml",
+                ]
+            } else {
+                &["source"]
+            };
+            let outcome = run(
+                &request(root.path(), paths, output),
+                &RunControl::default(),
+                &mut sink,
+            )
+            .unwrap();
+            assert!(outcome.run_error().is_none());
+            assert_eq!(outcome.counts().created(), 2);
+            assert_eq!(outcome.counts().failed(), 2);
+            assert_eq!(outcome.counts().not_processed(), 0);
+            assert_eq!(
+                sink.items
+                    .iter()
+                    .filter_map(|item| item.code)
+                    .collect::<Vec<_>>(),
+                [(ErrorCode::BindFailed, ErrorPhase::Read); 2]
+            );
+        }
+    }
 }

@@ -747,3 +747,90 @@ fn check_admission_predicts_each_publication_capability() {
         assert_eq!(std::fs::read_dir(&output).unwrap().count(), 0);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_moved_save_folder_keeps_the_staged_cleanup_with_its_item() {
+    #[derive(Default)]
+    struct Observed {
+        failed: usize,
+    }
+    impl EventSink for Observed {
+        fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
+            if let Event::Item(event) = event
+                && let ItemResult::Failed(item) = &event.result
+            {
+                self.failed += 1;
+                assert_eq!(event.index, 1);
+                assert_eq!(item.error().label(), "Save folder unavailable");
+                assert_eq!(item.error().code(), ErrorCode::BindFailed);
+                assert_eq!(item.error().phase(), ErrorPhase::Existing);
+                assert_eq!(item.error().detail(), "Destination root cannot be bound");
+                let FailureEffect::NotPublished {
+                    cleanup,
+                    candidate_identity,
+                    ..
+                } = item.effect()
+                else {
+                    panic!("The staged candidate never reached publication");
+                };
+                assert!(candidate_identity.is_some());
+                assert_eq!(cleanup.state, CleanupState::Complete);
+                assert!(cleanup.residual_name.is_none());
+            }
+            Ok(())
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let output = root.path().join("out");
+    fs::create_dir(&output).unwrap();
+    let paths = ["a.eml", "b.eml", "c.eml"].map(|name| root.path().join(name));
+    for path in &paths {
+        fs::write(path, b"Subject: example\r\n\r\nbody\r\n").unwrap();
+    }
+    let request = RunRequest::from_absolute(
+        paths.into(),
+        crate::OutputLocation::Directory(output.clone()),
+        RunMode::Create,
+    )
+    .unwrap();
+    let mut sink = Observed::default();
+    let result = run_inner(
+        &request,
+        &RunControl::default(),
+        &mut sink,
+        false,
+        &PublicationChecks {
+            after_staging: |plan, index| {
+                if index == 1 {
+                    let crate::OutputLocation::Directory(path) = &plan.sources().request.output
+                    else {
+                        unreachable!();
+                    };
+                    assert_eq!(fs::read_dir(path).unwrap().count(), 2);
+                    fs::rename(path, path.with_file_name("moved")).unwrap();
+                }
+            },
+            ..PublicationChecks::default()
+        },
+    )
+    .unwrap();
+    let error = result.run_error().unwrap();
+    assert_eq!(
+        (error.code(), error.phase()),
+        (ErrorCode::BindFailed, ErrorPhase::Existing)
+    );
+    assert!(error.cleanup().is_none());
+    assert_eq!(sink.failed, 1);
+    assert_eq!(result.counts().created(), 1);
+    assert_eq!(result.counts().failed(), 1);
+    assert_eq!(result.counts().not_processed(), 1);
+    assert_eq!(
+        fs::read_dir(output.with_file_name("moved"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>(),
+        [std::ffi::OsString::from("a.no-attachments.eml")]
+    );
+}

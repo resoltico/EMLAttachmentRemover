@@ -55,10 +55,14 @@ cleanup, Create stops further writes in the affected bound directory for the
 run. The original item retains its result and cleanup receipt. Later items
 that need to write or synchronize there receive `CLEANUP_FAILED` in
 `admission` with `not_needed` cleanup. Other run-level errors use
-`cleanup: null` when no cleanup was observed. If the save
-folder disappears mid-run, the summary carries `BIND_FAILED` in phase
-`existing`. Settled items remain in the stream and the remaining work
-contributes to `not_processed`.
+`cleanup: null` when no cleanup was observed. If the save folder disappears mid-run,
+the email being published when it disappeared is reported with its own receipt
+when its cleanup state is other than `not_needed`. The summary carries
+`BIND_FAILED` in phase `existing` with `cleanup: null`. If a selected source
+directory disappears or is replaced mid-run, the summary carries `BIND_FAILED`
+in phase `read` with `cleanup: null`. Losing a subfolder or individually selected
+file remains an item failure. Settled items remain in the stream and the
+remaining work contributes to `not_processed`.
 Unobserved nullable fields are present as explicit null. Nested records and enums
 are defined in [records.rs](../crates/eml-protocol/src/records.rs), with independent
 [contract fixtures](../tests/contract/protocol). Consumers can ignore additive

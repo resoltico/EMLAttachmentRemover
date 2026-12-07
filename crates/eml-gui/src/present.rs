@@ -16,7 +16,7 @@ pub(crate) enum RowStatus {
     Copying,
     Missing,
     StartFailed,
-    AdmissionRefused,
+    UnprocessedAfterFailure,
 }
 impl RowStatus {
     fn label(self) -> &'static str {
@@ -26,7 +26,7 @@ impl RowStatus {
             Self::Copying => words::COPYING,
             Self::Missing => words::MISSING,
             Self::StartFailed => words::START_FAILED,
-            Self::AdmissionRefused => Outcome::NotProcessed.label(),
+            Self::UnprocessedAfterFailure => Outcome::NotProcessed.label(),
         }
     }
     fn explanation(self) -> &'static str {
@@ -36,14 +36,14 @@ impl RowStatus {
             Self::Copying => words::COPYING_DETAIL,
             Self::Missing => words::MISSING_DETAIL,
             Self::StartFailed => words::LAUNCH_FAILED,
-            Self::AdmissionRefused => eml_core::vocabulary::NOT_PROCESSED_REFUSAL,
+            Self::UnprocessedAfterFailure => eml_core::vocabulary::NOT_PROCESSED_AFTER_FAILURE,
         }
     }
     pub(crate) fn severity(self) -> Severity {
         match self {
             Self::Settled(o) => o.severity(),
             Self::Waiting | Self::Copying => Severity::Pending,
-            Self::Missing | Self::AdmissionRefused => Severity::Neutral,
+            Self::Missing | Self::UnprocessedAfterFailure => Severity::Neutral,
             Self::StartFailed => Severity::Failure,
         }
     }
@@ -68,6 +68,13 @@ impl Row {
     pub(super) fn label(&self) -> &'static str {
         match self.status {
             RowStatus::Settled(outcome) => outcome.label_for(self.item.failure.as_ref()),
+            _ => self.status.label(),
+        }
+    }
+    fn spoken_status(&self) -> &'static str {
+        match self.status {
+            RowStatus::Settled(outcome) => outcome.spoken_status(self.item.failure.as_ref()),
+            RowStatus::Copying => words::COPYING_SPOKEN,
             _ => self.status.label(),
         }
     }
@@ -190,15 +197,15 @@ pub(super) fn rows(batch: &Batch) -> Vec<Row> {
             if batch.state() == State::Removing {
                 return RowStatus::Waiting;
             }
-            let refused = slot.report.as_ref().is_some_and(|handle| {
+            let run_failed = slot.report.as_ref().is_some_and(|handle| {
                 handle.with_report(|report| {
                     report
                         .summary()
                         .is_some_and(|summary| summary.run_error().is_some())
                 })
             });
-            if refused {
-                return RowStatus::AdmissionRefused;
+            if run_failed {
+                return RowStatus::UnprocessedAfterFailure;
             }
             if batch.state() == State::Stopped {
                 return RowStatus::Settled(Outcome::NotProcessed);
@@ -253,7 +260,7 @@ pub(super) fn rows(batch: &Batch) -> Vec<Row> {
                         .summary()
                         .is_some_and(|summary| summary.run_error().is_some())
                     {
-                        RowStatus::AdmissionRefused
+                        RowStatus::UnprocessedAfterFailure
                     } else {
                         RowStatus::Waiting
                     };
@@ -262,7 +269,7 @@ pub(super) fn rows(batch: &Batch) -> Vec<Row> {
                             && row.kind == Kind::Check
                             && (matches!(
                                 status,
-                                RowStatus::AdmissionRefused
+                                RowStatus::UnprocessedAfterFailure
                                     | RowStatus::Settled(Outcome::NotProcessed)
                             ) || !row.item.outcome().severity().is_problem())
                         {
@@ -427,7 +434,7 @@ impl crate::DesktopController {
                 (
                     match row.status {
                         RowStatus::Settled(o) => Some(o),
-                        RowStatus::AdmissionRefused => Some(Outcome::NotProcessed),
+                        RowStatus::UnprocessedAfterFailure => Some(Outcome::NotProcessed),
                         _ => None,
                     },
                     row.item.removed.len(),
@@ -515,7 +522,7 @@ impl crate::DesktopController {
                 let description = wording::row_description(&folder, attachment_count, &size_text);
                 let accessible_label = eml_core::vocabulary::accessible_email_label(
                     &name,
-                    row.label(),
+                    row.spoken_status(),
                     attachment_count,
                 );
                 let attachments = match attachment_count {
