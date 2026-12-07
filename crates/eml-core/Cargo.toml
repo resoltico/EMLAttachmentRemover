@@ -8,7 +8,7 @@ publish.workspace = true
 
 [dependencies]
 eml-message = { path = "../eml-message" }
-getrandom = "0.4.3"
+getrandom = "0.4.4"
 unicode-general-category = "1.1.0"
 
 [target.'cfg(unix)'.dependencies]

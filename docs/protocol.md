@@ -9,7 +9,8 @@ events with the same `JsonSink`, without invoking or parsing the CLI.
 
 `--request FILE|-` accepts one complete EOF-terminated JSON document, at most 8 MiB.
 It cannot be combined with positional paths, `--output-dir` or `--dry-run`.
-All four top-level fields are required; unknown/duplicate fields are rejected:
+All four top-level fields are required. The request must use protocol 2.
+Unknown or duplicate fields are rejected.
 
 ```json
 {"protocol":2,"paths":[{"encoding":"unix-bytes","base64":"bWVzc2FnZS5lbWw="}],"output_directory":null,"dry_run":true}
@@ -76,7 +77,7 @@ Unobserved nullable fields are present as explicit null. Nested records and enum
 are defined in [records.rs](../crates/eml-protocol/src/records.rs), with independent
 [contract fixtures](../tests/contract/protocol). Consumers can ignore additive
 object fields, but must reject unknown event types, invalid shapes, missing fields
-and inconsistent state, counts, receipts or results. Protocol 1 is refused.
+and inconsistent state, counts, receipts or results.
 
 Item indices identify positions in the known work list, rather than argument or
 emission ordinals. They increase strictly within `start.total`; gaps are valid
@@ -84,12 +85,13 @@ when admission prevents known inputs from starting. A collection-limit refusal
 or collection stop can have no item events. Unknown folder contents are never
 invented as work items. `collection_complete` separately records discovery state.
 
-Raw `failed` counts started terminal failures, including an item with typed
-`INTERRUPTED`; `not_processed` counts known positions never started. Human CLI
-summaries and GUI categories group explicitly interrupted failed items as Not
-processed instead. Publication and cleanup receipts remain independent of that grouping.
-Only an accepted summary establishes never-started positions; missing results in
-an incomplete stream remain unknown.
+In a complete stream, `failed` counts item records with status `failed`, including
+those with an `INTERRUPTED` error. The `not_processed` count covers known work
+positions without an item record, such as pending work at a stop or a plan
+discarded when a folder disappears. Human summaries and desktop rows
+show explicitly interrupted failures as **Not processed** while preserving
+their publication and cleanup receipts. Without a valid summary, a missing item
+record leaves its result unknown.
 
 Each JSON line includes one LF and is bounded by 64 MiB; total framed run storage
 stays below 256 MiB. Only byte 0x0A delimits records. U+0085/U+2028/U+2029 can occur
