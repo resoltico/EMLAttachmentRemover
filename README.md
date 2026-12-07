@@ -75,8 +75,10 @@ Choose the archive matching your platform and CPU:
 | CLI, macOS Intel | `emlattachmentremover-VERSION-macos-x86_64.tar.gz` | macOS 15 |
 | Desktop app, macOS Apple Silicon | `emlattachmentremover-gui-VERSION-macos-aarch64.zip` | macOS 15 |
 | Desktop app, macOS Intel | `emlattachmentremover-gui-VERSION-macos-x86_64.zip` | macOS 15 |
-| CLI, Linux x86_64 or aarch64 | `emlattachmentremover-VERSION-linux-ARCH.tar.gz` | Ubuntu 26.04 |
-| CLI, Windows x86_64 or aarch64 | `emlattachmentremover-VERSION-windows-ARCH.zip` | Windows 10 |
+| CLI, Linux x86-64 | `emlattachmentremover-VERSION-linux-x86_64.tar.gz` | Ubuntu 26.04 |
+| CLI, Linux ARM64 | `emlattachmentremover-VERSION-linux-aarch64.tar.gz` | Ubuntu 26.04 |
+| CLI, Windows x64 | `emlattachmentremover-VERSION-windows-x86_64.zip` | Windows 10 |
+| CLI, Windows ARM64 | `emlattachmentremover-VERSION-windows-aarch64.zip` | Windows 10 |
 
 On a Mac, open Apple menu → About This Mac: a **Chip** entry identifies Apple
 Silicon (`aarch64`); an Intel **Processor** entry uses `x86_64`. Each Mac archive
@@ -86,13 +88,13 @@ Extract into a new folder. On macOS and Linux, run `./emlattachmentremover --hel
 on Windows, run `.\emlattachmentremover.exe --help` in PowerShell. Add the extracted
 executable to PATH if desired. Archives include project licensing/source notices
 and third-party notices; the app carries them under `Contents/Resources`.
-Release assets include matching vendored source, SHA256SUMS
-and GitHub artifact attestations. See [release verification](docs/release.md).
+Release assets include matching vendored source and `SHA256SUMS`. GitHub
+artifact attestations cover the released files. See [release verification](docs/release.md).
 
-The Mac app is ad hoc signed, without Developer ID or notarization. Move it to
-Applications and try opening it. If macOS blocks it, use System Settings → Privacy
-& Security → Open Anyway for that app, then confirm Open. Apple's
-[opening instructions](https://support.apple.com/en-us/102445) explain the exception.
+The Mac app uses ad hoc signing and ships without notarization. After verifying
+the archive, move the app to Applications and try opening it. If Gatekeeper
+blocks it, open System Settings → Privacy & Security and select **Open Anyway**
+for that app. See [Apple’s opening instructions](https://support.apple.com/en-us/102445).
 
 ## CLI
 
@@ -104,7 +106,7 @@ emlattachmentremover --output-dir copies -- mail-folder
 emlattachmentremover --format json -- message.eml
 ```
 
-Human output uses core’s outcome labels and batch headline:
+A dry run shows the proposed copy, its size and the attachments marked for removal.
 
 ```text
 Ready                    message.eml → message.no-attachments.eml · 1 attachment · 1.0 kB → 513 B
@@ -125,7 +127,7 @@ and report counts for skipped hidden entries, links, generated copies and non-EM
 files. See [discovery order](docs/architecture.md#execution). Explicit selections
 are checked. Overlapping input/output trees and source/destination aliases are refused.
 
-`--dry-run` checks sources and destinations without writes. A later Create repeats
+`--dry-run` checks sources and destinations without writes. A later copy run repeats
 admission and verification. `--request FILE|-` accepts an EOF-terminated protocol-2
 JSON request instead of positional paths, output and dry-run options. See the
 [protocol](docs/protocol.md) for the request, JSONL events and native path encoding.
@@ -143,15 +145,16 @@ separate macOS CLI for Terminal use.
 
 Add `.eml` files or folders with **Add Files…**, **Add Folder…**, a window drop,
 launch arguments, Finder **Open With**, or a drop on the Dock icon. Folder contents
-are discovered immediately by a read-only check. Nothing is written until
-**Remove Attachments**. Changing the inputs or save folder refreshes the preview;
-you can press Remove Attachments while the check is still running.
+are discovered immediately by a read-only check. Select **Remove Attachments**
+to write email copies. Changing the inputs or save folder refreshes the preview.
+You can start copying while the check is still running.
 
-One batch stays in one list in worker discovery order. Rows preview attachment names and
-source/copy sizes, then show the result in place. The problems pill filters to
-emails needing attention. Select a row for its explanation and attachment details;
-**Show Copy** requires a verified copy receipt, **Show Original** reveals its source,
-and **Copy Details** copies native paths and diagnostic facts. File-manager actions
+Emails stay in discovery order as the list changes from preview to results.
+Rows show attachment names and source and copy sizes. **Show problems only**
+filters the list to emails needing attention. Select a row for its explanation
+and attachment details. **Show Copy** requires a verified copy receipt. **Show
+Original** reveals the source. **Copy Details** copies native paths and
+diagnostic facts. File-manager actions
 are advisory and do not reverify a file's current identity.
 
 Copies go **Next to originals** or to a chosen folder. They use the
@@ -159,8 +162,8 @@ Copies go **Next to originals** or to a chosen folder. They use the
 nothing to remove are still copied, labelled **Copied as is**. Plain-text and HTML
 message bodies are kept; HTML is not sanitized or rewritten. Attachments, inline
 images, calendar parts and other non-body content are removed. Copies may therefore
-have missing inline images. Signed or encrypted structures that cannot be changed
-safely are refused; see the processing limits below.
+have missing inline images. See how the tool handles protected content in the
+[MIME policy](docs/mime.md#retained-body-and-removal-policy).
 
 **Stop** cooperatively interrupts copying. **Continue** repeats the same batch,
 verifying and skipping identical copies already saved. Adding more while copying
@@ -203,8 +206,15 @@ synchronized, then published without replacing an existing destination. Filesyst
 synchronization and requested-address observations are reported separately from
 publication. Create probes each destination filesystem before preparing its emails, including
 filesystems mounted inside a save folder. Check predicts publication support and
-access from the facts available without writing. For FAT32, exFAT or another drive that refuses no-overwrite
-publication, save copies to a supported drive and transfer them afterward.
+access from the facts available without writing. For FAT32, exFAT or another
+drive that refuses no-overwrite publication, save copies to a supported drive
+and transfer them afterward.
+
+If a selected source folder or an admitted save folder disappears or is
+replaced during processing, the run stops. Verified copies and observed
+receipts stay with their emails. Reconnect an unavailable source folder before
+running again. For an unavailable save folder, reconnect it or choose
+another. See [event accounting](docs/protocol.md#events).
 
 On Unix, a new copy inherits the source file’s read and write permission bits.
 Mirrored directories are created with mode 0777 subject to the process umask.

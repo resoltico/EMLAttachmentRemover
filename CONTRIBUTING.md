@@ -269,12 +269,8 @@ cargo mutants --in-diff /absolute/path/product.diff --list
 cargo mutants --in-diff /absolute/path/product.diff
 ```
 
-Weekly uses 32 round-robin shards and one worker per runner. The November 30
-campaign's 13 completed shards each assessed 178–179 mutants in 90–165 minutes.
-Three runners lost communication. Halving the work per shard reduces the work
-lost with one runner. The two-and-a-half-hour shard limit leaves headroom for
-setup, the passing baseline and slower mutants. Revisit sizing from the next
-complete scheduled run.
+Weekly uses 32 round-robin shards with one worker per runner. The
+two-and-a-half-hour shard limit covers setup, the baseline and mutant tests.
 
 The discovery job records the full ordered mutation selection from the same tool
 and product scope. The evidence job checks each shard's revision and attempt,

@@ -86,9 +86,12 @@ retained payloads. Independent source-span authorization and verification must
 accept the plan. Create probes the configured save folder and each destination
 filesystem before preparation. Check predicts those probes. When inspection
 finds a copy is missing, Check looks for the right to create a file or the
-next missing mirror in the deepest existing parent. If the shared save folder
-is lost, the run stops with a run error and preserves settled work. Create
+next missing mirror in the deepest existing parent. Core rechecks selected root
+identities during execution and before accepting item results. If a selected
+source root or admitted save root is lost, the run stops and preserves qualified
+results and observed receipts. A Check plan for a lost root is discarded. Create
 repeats the read-only preparation and destination checks before publication.
+The [protocol](protocol.md#events) defines how these outcomes are counted.
 
 Filesystem code lives in `eml-core/src/fs`, with common held-directory/file types,
 identities, signatures and receipts. Unix operations use rustix descriptor-relative
@@ -109,12 +112,12 @@ See the [threat model](threat-model.md) for the supported environment.
 
 ## Desktop boundary
 
-The CLI and the desktop are independent renderers of core. The desktop calls
-`eml_core::run` on a worker thread. `RunRequest::from_absolute` owns pure native
-request admission and a stable working base; the CLI retains its captured working
-directory. Adding inputs or changing destination schedules a read-only check.
-Nothing is written until Remove Attachments. Create repeats discovery and
-preparation instead of trusting preview bytes.
+The CLI and desktop render core results independently. The desktop calls
+`eml_core::preview` for Check and `eml_core::run` for Create on a worker thread.
+`RunRequest::from_absolute` owns native request admission and a stable working
+base. The CLI retains its captured working directory. Adding inputs or changing
+the destination schedules a read-only check. Remove Attachments starts Create,
+which repeats discovery and preparation before copying.
 
 `state.rs` owns one batch: inputs, destination, check/create slots, generation and revision,
 pending work, native-path selection and the problems-only filter. State is derived
@@ -142,11 +145,11 @@ renders workers started and settled inside the same native-document tick.
 Exported Slint `BatchState` and `Tone` enums carry state and row tone across the
 UI boundary; the Rust state mapping is exhaustive.
 
-`worker.rs` owns one thread per run and the runner seam; production passes
-`eml_core::run`. A sink sends owned core `SettledItem`, start and summary values
-through a channel. A separate optional protocol-2 capture uses `JsonSink` and
-a buffer strictly below 256 MiB. Capture failure discards the prefix and leaves
-typed delivery running. The UI drains typed facts in its tick and does not
+`worker.rs` owns one thread per run and the runner seam. A sink sends owned
+core `SettledItem`, start and summary values through a channel. An optional
+protocol-2 capture uses `JsonSink` and a buffer strictly below 256 MiB. Capture
+failure discards the prefix and leaves typed delivery running. The UI drains
+typed facts in its tick and does not
 decode report bytes. Earlier receipts, failures and native paths stay typed
 through rendering. `DisplayPath` and `DisplayText` belong to core.
 
@@ -282,5 +285,4 @@ The filter’s filled/checked state and Showing problems text make its scope cle
 Unreadable settings use defaults with a single note until the user chooses a
 folder or saves new preferences; this setting-specific note belongs to the GUI.
 
-Human counts and sizes use the source language’s formatting conventions. Both
-formatters will take an explicit locale when translations are introduced.
+Human counts and sizes use English formatting.

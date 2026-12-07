@@ -23,8 +23,9 @@ fallback. Partial namespace, unattempted required edges and confirmed cleanup
 with an earlier native error are valid failure observations; they cannot qualify
 success. The invalid request has no event stream and must exit 2.
 
-`eml-protocol` record tests discover all 24 JSONL scenarios, preserve known wire
-values and reject missing required fields, including nullable nested fields.
+`eml-protocol` record tests [discover all JSONL scenarios](../../../crates/eml-protocol/tests/records.rs),
+preserve known wire values and reject missing required fields, including nullable
+nested fields.
 Its event tests compare real core output against the native-path and attachment
 scenarios. CLI process tests exercise real Create/UpToDate operations against the
 independent MIME golden. Desktop tests drive typed core events through the

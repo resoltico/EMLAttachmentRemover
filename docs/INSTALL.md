@@ -172,21 +172,26 @@ program. An update requires intact ownership state and every remaining managed
 file to match its receipt. The receipt must list exactly the current installer's
 legal-file names; see [ownership requirements](#ownership-and-unmanaged-installations).
 
-Select a release explicitly, for example:
+To pin the installer and payload together, replace `X.Y.Z` with the numeric
+version from a [published stable release](https://github.com/resoltico/EMLAttachmentRemover/releases).
 
 ```sh
-curl --proto '=https' --proto-redir '=https' -fL -o ./install-emlattachmentremover.sh https://github.com/resoltico/EMLAttachmentRemover/releases/download/v10.0.0/install.sh &&
-  sh ./install-emlattachmentremover.sh --version 10.0.0
+version=X.Y.Z
+curl --proto '=https' --proto-redir '=https' -fL -o ./install-emlattachmentremover.sh \
+  "https://github.com/resoltico/EMLAttachmentRemover/releases/download/v${version}/install.sh" &&
+  sh ./install-emlattachmentremover.sh --version "$version"
 ```
 
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
+    $version = 'X.Y.Z'
     $startingLocation = Get-Location
     Set-Location -LiteralPath $HOME
     try {
-        Invoke-WebRequest -UseBasicParsing -Uri https://github.com/resoltico/EMLAttachmentRemover/releases/download/v10.0.0/install.ps1 -OutFile .\install-emlattachmentremover.ps1 -ErrorAction Stop
-        powershell -NoProfile -ExecutionPolicy ByPass -File .\install-emlattachmentremover.ps1 -Version 10.0.0
+        $uri = "https://github.com/resoltico/EMLAttachmentRemover/releases/download/v$version/install.ps1"
+        Invoke-WebRequest -UseBasicParsing -Uri $uri -OutFile .\install-emlattachmentremover.ps1 -ErrorAction Stop
+        powershell -NoProfile -ExecutionPolicy ByPass -File .\install-emlattachmentremover.ps1 -Version $version
         if ($LASTEXITCODE -ne 0) { throw "Installer failed ($LASTEXITCODE)." }
     } finally {
         Set-Location -LiteralPath $startingLocation.Path
@@ -194,10 +199,9 @@ curl --proto '=https' --proto-redir '=https' -fL -o ./install-emlattachmentremov
 }
 ```
 
-These commands pin installer and payload to 10.0.0. Replace both version values
-together to select another stable release. Alternatively,
-`EMLATTACHMENTREMOVER_VERSION` supplies the payload version when no option is
-given. That environment pin remains set in the session; clear it to return to latest:
+`EMLATTACHMENTREMOVER_VERSION` supplies the payload version when no version
+option is given. That environment pin remains set in the session. Clear it to
+return to latest:
 
 ```sh
 unset EMLATTACHMENTREMOVER_VERSION
