@@ -1267,7 +1267,9 @@ fn fail_existing_read<const REMOVE: bool, const REPLACE: bool>(
             fs::create_dir(path).unwrap();
         }
     }
-    Err(std::io::Error::from_raw_os_error(libc::EIO))
+    Err(std::io::Error::from_raw_os_error(
+        rustix::io::Errno::IO.raw_os_error(),
+    ))
 }
 
 #[cfg(unix)]
@@ -1290,7 +1292,7 @@ fn existing_copy_read_failure_stops_check_and_create_only_when_the_save_folder_i
                     item.error()
                         .native_error()
                         .and_then(std::io::Error::raw_os_error),
-                    Some(libc::EIO)
+                    Some(rustix::io::Errno::IO.raw_os_error())
                 );
                 let observed = item.existing().expect("The existing copy was opened");
                 assert_eq!(observed.bytes_equal, None);
