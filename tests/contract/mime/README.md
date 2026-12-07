@@ -4,6 +4,11 @@ Inputs 01–14 and the disposition corpus cover body retention, attachment
 classification and supported/refused MIME structures; exact golden bytes define
 successful copies.
 
+Release smoke discovers every input. An input has one matching file under
+`golden/` or one line in [outcomes.txt](outcomes.txt). `unchanged` expects a
+copy byte-for-byte identical to its input. `refused` expects exit 1 and no copy.
+The smoke compares every original with its input fixture.
+
 | Input | Expected result |
 |---|---|
 | 15-mailbox-export | MAILBOX_FILE; no copy |

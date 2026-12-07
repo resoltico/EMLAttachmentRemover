@@ -1,0 +1,14 @@
+refused 06-smime-signed.eml
+refused 09-attachment-only.eml
+refused 14-multipart-report.eml
+refused 15-mailbox-export.eml
+refused 18-incomplete-multipart.eml
+unchanged 23-named-alternative.eml
+unchanged 24-only-named-text.eml
+unchanged 25-root-named-text.eml
+unchanged 26-bom-and-envelope.eml
+unchanged 27-forwarded-envelope.eml
+unchanged 28-forwarded-bom.eml
+refused 29-forwarded-mailbox.eml
+unchanged 30-alternative-named-plain.eml
+unchanged 31-alternative-named-pair.eml
