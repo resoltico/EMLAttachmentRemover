@@ -238,13 +238,13 @@ impl DesktopController {
         for path in paths {
             if seen.insert(path.clone()) {
                 combined.push(path);
-                if combined.len() > eml_core::MAX_INPUT_PATHS {
+                if combined.len() > eml_core::MAX_COLLECTED_ITEMS {
                     return Err(RequestPathError::TooManyInputs);
                 }
             }
         }
-        RunRequest::from_absolute(
-            combined.clone(),
+        let request = RunRequest::from_absolute(
+            combined,
             runtime
                 .batch
                 .destination
@@ -252,7 +252,7 @@ impl DesktopController {
                 .map_or(OutputLocation::BesideSource, OutputLocation::Directory),
             RunMode::DryRun,
         )?;
-        let effect = runtime.batch.add(combined);
+        let effect = runtime.batch.replace_inputs(request.paths);
         drop(runtime);
         self.changed();
         self.effect(effect);

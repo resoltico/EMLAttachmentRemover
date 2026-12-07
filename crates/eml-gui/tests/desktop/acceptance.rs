@@ -223,12 +223,12 @@ fn admission_notice_is_visible_in_the_empty_window_and_expires() {
     let root = tempfile::tempdir().unwrap();
     let c = controller(root.path(), eml_core::run);
     c.open_documents(
-        (0..4097)
+        (0..=eml_core::MAX_COLLECTED_ITEMS)
             .map(|n| root.path().join(format!("{n}.eml")))
             .collect(),
     );
     c.tick();
-    let text = "Too many input paths. At most 4096 paths are supported at once.";
+    let text = "Selection too large. More than 32,768 emails. Process the folder in parts.";
     assert!(labels(&c.window()).iter().any(|label| label == text));
     mock_elapsed_time(Duration::from_secs(6));
     c.tick();
@@ -933,7 +933,7 @@ fn details_come_only_from_typed_whole_run_failure() {
     c.stage(vec![root.path().join("mail.eml")]).unwrap();
     pump(&c, || !c.is_busy());
     let text = c.window().get_view().diagnostics;
-    assert!(text.contains("Code: BIND_FAILED\nPhase: admission\nDetail: The save folder could not be opened. (OS error 2)"),"{text}");
+    assert!(text.contains("Code: BIND_FAILED\nPhase: admission\nDetail: The save folder could not be opened (OS error 2)"),"{text}");
 }
 
 #[test]
@@ -1100,7 +1100,7 @@ fn invalid_preferences_default_and_next_save_replaces_them() {
 }
 #[test]
 fn selection_admission_preserves_unique_native_operands_and_bounds() {
-    use eml_core::{MAX_INPUT_PATHS, RequestPathError};
+    use eml_core::{MAX_COLLECTED_ITEMS, RequestPathError};
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let file = write(root.path(), "one.eml", ATTACHMENT);
@@ -1108,7 +1108,7 @@ fn selection_admission_preserves_unique_native_operands_and_bounds() {
     let captured = calls.clone();
     let c = controller(root.path(), move |r, ctrl, sink| {
         captured.lock().unwrap().push(r.clone());
-        if r.paths.len() == MAX_INPUT_PATHS {
+        if r.paths.len() == MAX_COLLECTED_ITEMS {
             ctrl.request_stop();
         }
         eml_core::run(r, ctrl, sink)
@@ -1124,7 +1124,7 @@ fn selection_admission_preserves_unique_native_operands_and_bounds() {
         c.stage(vec!["relative.eml".into()]),
         Err(RequestPathError::AbsoluteSelectionRequired)
     ));
-    let paths = (0..=MAX_INPUT_PATHS)
+    let paths = (0..=MAX_COLLECTED_ITEMS)
         .map(|n| root.path().join(format!("{n}.eml")))
         .collect();
     assert!(matches!(
@@ -1132,14 +1132,14 @@ fn selection_admission_preserves_unique_native_operands_and_bounds() {
         Err(RequestPathError::TooManyInputs)
     ));
     assert_eq!(calls.lock().unwrap().len(), 1);
-    let remaining = (0..MAX_INPUT_PATHS - 1)
+    let remaining = (0..MAX_COLLECTED_ITEMS - 1)
         .map(|n| root.path().join(format!("{n}.eml")))
         .collect();
     c.stage(remaining).unwrap();
     pump(&c, || !c.is_busy());
     let calls = calls.lock().unwrap();
     assert_eq!(calls.len(), 2);
-    assert_eq!(calls[1].paths.len(), MAX_INPUT_PATHS);
+    assert_eq!(calls[1].paths.len(), MAX_COLLECTED_ITEMS);
     assert_eq!(calls[1].paths[0], root.path().join("one.eml"));
 }
 #[test]
@@ -1148,7 +1148,11 @@ fn keyboard_navigation_and_actions_use_current_state() {
     let root = tempfile::tempdir().unwrap();
     let c = done(root.path(), &["one.eml", "two.eml", "three.eml"]);
     let ui = c.window();
-    label(&ui, "one.eml, Copy saved, 1 attachment").invoke_accessible_default_action();
+    label(
+        &ui,
+        "The status of one.eml is Copy saved, and it has 1 attachment.",
+    )
+    .invoke_accessible_default_action();
     let first = ui.get_rows().row_data(0).unwrap().key;
     key(&ui, slint::platform::Key::DownArrow);
     assert_ne!(
@@ -1494,7 +1498,10 @@ fn chips_size_and_status_share_row_centre() {
     let root = tempfile::tempdir().unwrap();
     let c = ready(root.path(), &["one.eml"]);
     let ui = c.window();
-    let row = label(&ui, "one.eml, Ready, 1 attachment");
+    let row = label(
+        &ui,
+        "The status of one.eml is Ready, and it has 1 attachment.",
+    );
     let centre = row.absolute_position().y + row.size().height / 2.0;
     for text in ["report.pdf", "1.0 kB → 513 B", "Ready"] {
         let e = label(&ui, text);
@@ -1874,16 +1881,21 @@ fn headers_and_first_row_stay_fixed_across_run_and_filter_states() {
     let (c, release) = gate(root.path());
     let ui = c.window();
     let y = label(&ui, "Email").absolute_position().y;
-    let row_y = label(&ui, "one.eml, Waiting, 1 attachment")
-        .absolute_position()
-        .y;
+    let row_y = label(
+        &ui,
+        "The status of one.eml is Waiting, and it has 1 attachment.",
+    )
+    .absolute_position()
+    .y;
     ui.invoke_toggle_problems();
     assert!((label(&ui, "Email").absolute_position().y - y).abs() <= 1.);
     assert!(
-        (label(&ui, "three.eml, Not an email, —")
-            .absolute_position()
-            .y
-            - row_y)
+        (label(
+            &ui,
+            "The status of three.eml is Not an email, and its attachment count is unknown."
+        )
+        .absolute_position()
+        .y - row_y)
             .abs()
             <= 1.
     );
@@ -1892,10 +1904,12 @@ fn headers_and_first_row_stay_fixed_across_run_and_filter_states() {
     pump(&c, || !c.is_busy());
     assert!((label(&ui, "Email").absolute_position().y - y).abs() <= 1.);
     assert!(
-        (label(&ui, "one.eml, Copy saved, 1 attachment")
-            .absolute_position()
-            .y
-            - row_y)
+        (label(
+            &ui,
+            "The status of one.eml is Copy saved, and it has 1 attachment."
+        )
+        .absolute_position()
+        .y - row_y)
             .abs()
             <= 1.
     );
@@ -1904,10 +1918,12 @@ fn headers_and_first_row_stay_fixed_across_run_and_filter_states() {
     pump(&c, || !c.is_busy());
     assert!((label(&ui, "Email").absolute_position().y - y).abs() <= 1.);
     assert!(
-        (label(&ui, "one.eml, Copy exists, will verify, 1 attachment")
-            .absolute_position()
-            .y
-            - row_y)
+        (label(
+            &ui,
+            "The status of one.eml is Copy exists, will verify, and it has 1 attachment."
+        )
+        .absolute_position()
+        .y - row_y)
             .abs()
             <= 1.
     );
@@ -2117,7 +2133,7 @@ fn collection_refusals_use_core_verdict_and_guidance() {
         "Folders are nested more than 64 levels deep. Process a shallower folder."
     );
     assert!(!c.window().get_view().can_start);
-    assert!(!c.window().get_view().primary.contains("4096"));
+    assert!(c.window().get_view().summary.is_empty());
 }
 #[test]
 fn item_limit_refusal_keeps_the_threshold_in_the_guidance() {
@@ -2147,7 +2163,7 @@ fn item_limit_refusal_keeps_the_threshold_in_the_guidance() {
     assert_eq!(view.title, "Selection too large");
     assert_eq!(
         view.banner,
-        format!("More than {limit} emails. Process the folder in parts.")
+        "More than 32,768 emails. Process the folder in parts."
     );
     assert!(!view.can_start);
 }

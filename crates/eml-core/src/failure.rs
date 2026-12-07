@@ -58,18 +58,22 @@ impl OperationFailure {
         Self {
             code: ErrorCode::OutputFailed,
             phase: ErrorPhase::Delivery,
-            detail: crate::vocabulary::DELIVERY_DETAIL,
+            detail: checked_detail(crate::vocabulary::DELIVERY_DETAIL),
             context: FailureContext::Operation,
             cause: Some(error.into()),
             cleanup: None,
         }
     }
-    /// Cleanup of owned private entries during a run-level admission probe.
+    /// Cleanup observed by the operation that produced this failure.
     pub fn cleanup(&self) -> Option<&crate::CleanupReceipt> {
         self.cleanup.as_deref()
     }
     pub(super) fn with_cleanup(mut self, cleanup: crate::CleanupReceipt) -> Self {
         self.cleanup = Some(Arc::new(cleanup));
+        self
+    }
+    pub(super) fn without_cleanup(mut self) -> Self {
+        self.cleanup = None;
         self
     }
     /// Plain core-owned guidance, preserving the facts responsible for failure.
@@ -78,7 +82,7 @@ impl OperationFailure {
     }
     /// Short human label selected from the same typed context as the explanation.
     pub fn label(&self) -> &'static str {
-        crate::vocabulary::operation_label(self.code, &self.context)
+        crate::vocabulary::operation_label(self.code, self.phase, &self.context)
     }
     /// Whether an explicit work-item count (rather than a path/depth bound) was exceeded.
     pub fn is_selection_limit(&self) -> bool {
@@ -157,7 +161,7 @@ impl OperationFailure {
     ) -> Self {
         self.code = code;
         self.phase = phase;
-        self.detail = detail;
+        self.detail = checked_detail(detail);
         self
     }
     /// Stable semantic code, never inferred from native error prose.
@@ -180,7 +184,7 @@ impl OperationFailure {
         Self {
             code,
             phase,
-            detail,
+            detail: checked_detail(detail),
             context: FailureContext::Operation,
             cause: None,
             cleanup: None,
@@ -195,7 +199,7 @@ impl OperationFailure {
         Self {
             code,
             phase,
-            detail,
+            detail: checked_detail(detail),
             context: FailureContext::Operation,
             cause: Some(Arc::new(error)),
             cleanup: None,
@@ -214,6 +218,52 @@ impl std::fmt::Display for OperationFailure {
 impl std::error::Error for OperationFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         self.cause.as_deref().map(|error| error as _)
+    }
+}
+
+fn checked_detail(detail: &'static str) -> &'static str {
+    debug_assert!(
+        !detail.trim_end().ends_with('.'),
+        "Operation detail ends with a period"
+    );
+    detail
+}
+
+#[cfg(test)]
+#[test]
+#[should_panic(expected = "Operation detail ends with a period")]
+fn a_punctuated_detail_is_rejected_at_construction() {
+    OperationFailure::new(
+        ErrorCode::BindFailed,
+        ErrorPhase::Existing,
+        "Unbound folder.",
+    );
+}
+
+#[test]
+fn destination_phases_avoid_source_read_wording() {
+    for &phase in ErrorPhase::ALL {
+        if !matches!(
+            phase,
+            ErrorPhase::Existing
+                | ErrorPhase::Stage
+                | ErrorPhase::Write
+                | ErrorPhase::Sync
+                | ErrorPhase::Address
+                | ErrorPhase::Cleanup
+        ) {
+            continue;
+        }
+        for &code in ErrorCode::ALL {
+            if code.allows_phase(phase) {
+                let error = OperationFailure::new(code, phase, "Destination operation failed");
+                assert_ne!(error.label(), "Can’t be read", "{code} / {phase}");
+                assert!(
+                    !error.explanation().contains("file couldn’t be read"),
+                    "{code} / {phase}"
+                );
+            }
+        }
     }
 }
 

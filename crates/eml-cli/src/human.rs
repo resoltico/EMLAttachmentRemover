@@ -97,9 +97,6 @@ fn write_error(writer: &mut impl Write, error: &eml_core::OperationFailure) -> i
     writeln!(writer, "]")
 }
 fn write_cleanup(writer: &mut impl Write, cleanup: &eml_core::CleanupReceipt) -> io::Result<()> {
-    if cleanup.state == eml_core::CleanupState::NotNeeded {
-        return Ok(());
-    }
     write!(
         writer,
         "{:PATH_COLUMN$}[{}: {}",
@@ -289,7 +286,11 @@ fn write_item(writer: &mut impl Write, value: &eml_core::ItemEvent<'_>) -> io::R
         for consequence in eml_core::vocabulary::classify(&facts).consequences {
             writeln!(writer, "{:PATH_COLUMN$}{}", "", consequence.text())?;
         }
-        write_cleanup(writer, &facts.cleanup)?;
+        if failure.error().cleanup().is_some()
+            || facts.cleanup.state != eml_core::CleanupState::NotNeeded
+        {
+            write_cleanup(writer, &facts.cleanup)?;
+        }
     }
     if let Some(notice) = eml_core::vocabulary::classify(&facts).related_notice {
         writeln!(writer, "{:PATH_COLUMN$}{notice}", "")?;

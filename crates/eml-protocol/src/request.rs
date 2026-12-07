@@ -122,12 +122,12 @@ pub fn decode_request(
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
     let Object(document): Object<RequestDocument> =
         serde_path_to_error::deserialize(&mut deserializer).map_err(|error| {
-            let path = error.path().to_string();
-            invalid_document(error.into_inner(), &path)
+            let path = error.path().clone();
+            invalid_document(error.into_inner(), Some(&path))
         })?;
     deserializer
         .end()
-        .map_err(|error| invalid_document(error, ""))?;
+        .map_err(|error| invalid_document(error, None))?;
     if document.protocol != u64::from(crate::PROTOCOL_VERSION) {
         return Err(RequestDecodeError::UnsupportedProtocol);
     }
@@ -157,7 +157,10 @@ pub fn decode_request(
     Ok(request)
 }
 
-fn invalid_document(error: serde_json::Error, path: &str) -> RequestDecodeError {
+fn invalid_document(
+    error: serde_json::Error,
+    path: Option<&serde_path_to_error::Path>,
+) -> RequestDecodeError {
     RequestDecodeError::InvalidDocument {
         line: error.line(),
         column: error.column(),
@@ -181,7 +184,7 @@ fn schema_field(path: &str) -> Option<&'static str> {
 
 fn document_reason(
     error: &serde_json::Error,
-    path: &str,
+    path: Option<&serde_path_to_error::Path>,
 ) -> eml_core::vocabulary::RequestDocumentReason {
     use eml_core::vocabulary::RequestDocumentReason as Reason;
     let text = error.to_string();
@@ -213,7 +216,18 @@ fn document_reason(
     match error.classify() {
         serde_json::error::Category::Eof => Reason::EndOfDocument,
         serde_json::error::Category::Data => {
-            schema_field(path).map_or(Reason::Type, Reason::FieldType)
+            use serde_path_to_error::Segment;
+            let Some(path) = path else {
+                return Reason::Type;
+            };
+            let mut segments = path.iter();
+            if let (Some(Segment::Map { key }), Some(Segment::Seq { index }), None) =
+                (segments.next(), segments.next(), segments.next())
+                && key == "paths"
+            {
+                return Reason::InputPathType(*index);
+            }
+            schema_field(&path.to_string()).map_or(Reason::Type, Reason::FieldType)
         }
         _ => Reason::Syntax,
     }

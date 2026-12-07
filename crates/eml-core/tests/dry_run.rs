@@ -646,12 +646,14 @@ fn changed_owned_output_root_after_start_preserves_the_frozen_binding() {
         &mut sink,
     )
     .unwrap();
-    assert_eq!(outcome.counts().failed(), 1);
+    assert_eq!(outcome.counts().not_processed(), 1);
+    assert!(sink.items.is_empty());
+    let failure = outcome.run_error().unwrap();
     assert_eq!(
-        sink.items[0].error,
-        Some((ErrorCode::AddressChanged, ErrorPhase::Address))
+        (failure.code(), failure.phase()),
+        (ErrorCode::BindFailed, ErrorPhase::Existing)
     );
-    assert_eq!(sink.items[0].removals, Some(1));
+    assert_eq!(failure.label(), "Save folder unavailable");
     assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
     assert_eq!(fs::read_dir(&moved).unwrap().count(), 0);
     assert_eq!(fs::read(root.path().join("a.eml")).unwrap(), INPUT);
@@ -844,4 +846,53 @@ fn selected_directory_alias_keeps_reported_spelling_through_preparation_and_comp
         assert_eq!(fs::read_dir(root.path().join("out")).unwrap().count(), 0);
         root.close().unwrap();
     }
+}
+
+#[test]
+fn check_admits_unavailable_folder_but_create_stays_prestream() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = fs::canonicalize(root.path()).unwrap();
+    let input = folder.join("mail.eml");
+    fs::write(&input, b"Subject: Mail\r\n\r\nBody\r\n").unwrap();
+    let missing = folder.join("missing/copies");
+    let file = folder.join("file");
+    fs::write(&file, b"owned").unwrap();
+    let mut request = RunRequest::from_absolute(
+        vec![input],
+        OutputLocation::Directory(missing.clone()),
+        RunMode::DryRun,
+    )
+    .unwrap();
+    let control = RunControl::default();
+    let mut check = Sink::default();
+    let result = eml_core::preview(&request, &control, &mut check).unwrap();
+    assert!(check.start.unwrap().output_unavailable);
+    assert_eq!(result.result(), eml_core::RunResult::Failure);
+    assert_eq!(result.run_error().unwrap().code(), ErrorCode::BindFailed);
+    assert_eq!(check.items.len(), 1);
+    assert_eq!(check.items[0].action, Some(PlanAction::Create));
+    assert!(
+        check.items[0]
+            .destination
+            .as_ref()
+            .unwrap()
+            .starts_with(missing)
+    );
+    request.mode = RunMode::Create;
+    let mut create = Sink::default();
+    assert!(matches!(
+        eml_core::run(&request, &control, &mut create),
+        Err(InvalidRequest::OutputDirectory { .. })
+    ));
+    assert!(create.start.is_none() && create.items.is_empty());
+
+    request.mode = RunMode::DryRun;
+    request.output = OutputLocation::Directory(file);
+    let mut check = Sink::default();
+    assert!(matches!(
+        eml_core::preview(&request, &control, &mut check),
+        Err(InvalidRequest::OutputDirectory { .. })
+    ));
+    assert!(check.start.is_none() && check.items.is_empty());
+    assert!(!folder.join("mail.no-attachments.eml").exists());
 }

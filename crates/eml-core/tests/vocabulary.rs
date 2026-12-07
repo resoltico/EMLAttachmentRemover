@@ -770,7 +770,7 @@ fn typography_issue(message: &str, core: bool) -> Option<&'static str> {
         && (lower.contains("technical details")
             || lower
                 .split(|ch: char| !ch.is_ascii_alphabetic())
-                .any(|word| matches!(word, "added" | "drop" | "choose" | "click")))
+                .any(|word| matches!(word, "added" | "drop" | "picker" | "click")))
     {
         return Some("interface-specific wording");
     }
@@ -796,7 +796,7 @@ fn wording_check_rejects_the_defects_it_guards() {
         ("Waiting...", "ASCII ellipsis"),
         ("The added emails are ready.", "interface-specific wording"),
         ("Drop the emails.", "interface-specific wording"),
-        ("Choose the folder.", "interface-specific wording"),
+        ("Open the folder picker.", "interface-specific wording"),
         ("Click the item.", "interface-specific wording"),
         ("Open the technical details.", "interface-specific wording"),
     ] {
@@ -814,6 +814,30 @@ fn contains_sentence_literal(source: &str) -> bool {
         .any(|literal| literal.contains(' ') && literal.ends_with('.'))
 }
 
+#[test]
+fn operation_detail_sources_use_unpunctuated_fragments() {
+    for source in [
+        include_str!("../src/binding.rs"),
+        include_str!("../src/collection.rs"),
+        include_str!("../src/collection/traversal.rs"),
+        include_str!("../src/destination.rs"),
+        include_str!("../src/failure.rs"),
+        include_str!("../src/request.rs"),
+        include_str!("../src/run.rs"),
+        include_str!("../src/run/existing.rs"),
+        include_str!("../src/run/publication.rs"),
+        include_str!("../src/source.rs"),
+        include_str!("../../eml-message/src/message/parse.rs"),
+        include_str!("../../eml-message/src/plan.rs"),
+        include_str!("../../eml-message/src/verify.rs"),
+    ] {
+        let production = source.split("#[cfg(test)]").next().unwrap();
+        assert!(!contains_sentence_literal(production));
+    }
+    assert!(contains_sentence_literal(
+        r#"check("Folder cannot be inspected.")"#
+    ));
+}
 #[test]
 fn failure_and_request_admission_delegate_sentence_wording() {
     for source in [

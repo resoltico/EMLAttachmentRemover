@@ -11,6 +11,17 @@ pub(crate) fn run() -> Result<()> {
         tool(name, key)?;
     }
     crate::notices::reviewed_slint_notice()?;
+    // Refresh the shared advisory database and each workspace's registry data
+    // before checking the graphs against the same snapshot.
+    command(Command::new("cargo").args(["deny", "--locked", "fetch", "db", "index"]))?;
+    command(Command::new("cargo").args([
+        "deny",
+        "--manifest-path",
+        "fuzz/Cargo.toml",
+        "--locked",
+        "fetch",
+        "index",
+    ]))?;
     // Native backends are platform selections, not an all-features union.
     // Headless covers macOS/Linux; Windows audits core and CLI only.
     for (features, targets) in [
@@ -46,6 +57,7 @@ pub(crate) fn run() -> Result<()> {
             "--manifest-path",
             "crates/eml-cli/Cargo.toml",
             "--locked",
+            "--offline",
             "--target",
             target,
             "check",
@@ -56,6 +68,7 @@ pub(crate) fn run() -> Result<()> {
         "--manifest-path",
         "fuzz/Cargo.toml",
         "--locked",
+        "--offline",
         "check",
     ]))?;
     command(Command::new("cargo").args([
@@ -96,6 +109,7 @@ fn dependency_graph(features: &str, target: &str) -> Result<()> {
     command(Command::new("cargo").args([
         "deny",
         "--locked",
+        "--offline",
         "--no-default-features",
         "--features",
         features,

@@ -38,9 +38,9 @@ fn explicit_files_are_flat_and_walked_files_keep_root_and_relative_layout() {
     assert_eq!(plan.state(), DestinationPlanState::Complete);
     assert_eq!(plan.records().len(), 3);
     let expected = [
+        "out/file.BIN.no-attachments.eml",
         "out/Inbox/a.no-attachments.eml",
         "out/Inbox/nested/b.no-attachments.eml",
-        "out/file.BIN.no-attachments.eml",
     ]
     .map(PathBuf::from);
     assert_eq!(
@@ -51,11 +51,11 @@ fn explicit_files_are_flat_and_walked_files_keep_root_and_relative_layout() {
     );
     assert!(plan.records().iter().all(|row| row.failure().is_none()));
     assert_eq!(
-        plan.records()[2].destination().unwrap().observation(),
+        plan.records()[0].destination().unwrap().observation(),
         DestinationObservation::Missing
     );
     assert_eq!(
-        plan.records()[1].destination().unwrap().observation(),
+        plan.records()[2].destination().unwrap().observation(),
         DestinationObservation::MissingParent
     );
     assert!(plan.reported_path_bytes() > source_bytes);
@@ -132,7 +132,7 @@ fn missing_mirror_tail_reservations_use_the_bound_prefix_for_all_contenders() {
 }
 
 #[test]
-fn source_reservations_include_explicit_generated_names_and_hardlink_identities() {
+fn skipped_copies_do_not_reserve_work_but_selected_hardlink_identities_do() {
     let root = scratch();
     fs::write(root.path().join("a.eml"), b"a").unwrap();
     fs::write(
@@ -145,11 +145,13 @@ fn source_reservations_include_explicit_generated_names_and_hardlink_identities(
         collect_sources(&req, &RunControl::default()).unwrap(),
         &RunControl::default(),
     );
-    assert_eq!(
-        plan.records()[0].failure().unwrap().code(),
-        ErrorCode::SourceDestinationAlias
-    );
-    assert!(plan.records()[1].failure().is_none());
+    assert_eq!(plan.sources().skipped().generated_copy, 1);
+    assert_eq!(plan.records().len(), 1);
+    assert!(plan.records()[0].failure().is_none());
+    assert!(matches!(
+        plan.records()[0].destination().unwrap().observation(),
+        DestinationObservation::Present(_)
+    ));
     drop(plan);
     fs::remove_file(root.path().join("a.no-attachments.eml")).unwrap();
     fs::write(root.path().join("other.eml"), b"other selected source").unwrap();
@@ -534,7 +536,7 @@ fn an_existing_file_used_as_a_mirror_refuses_all_known_contenders() {
 }
 
 #[test]
-fn lexical_reservation_survives_disappearance_of_selected_copy_name_and_parent() {
+fn disappearing_skipped_copy_and_parent_leave_an_unreserved_destination() {
     let root = scratch();
     let planned = "out/Inbox/nested/a.no-attachments.eml";
     fs::create_dir_all(root.path().join("Inbox/nested")).unwrap();
@@ -544,7 +546,8 @@ fn lexical_reservation_survives_disappearance_of_selected_copy_name_and_parent()
     let request = request(root.path(), &["Inbox", planned], Some("out"));
     let control = RunControl::default();
     let sources = collect_sources(&request, &control).unwrap();
-    assert_eq!(sources.items().len(), 2);
+    assert_eq!(sources.items().len(), 1);
+    assert_eq!(sources.skipped().generated_copy, 1);
     fs::remove_file(root.path().join(planned)).unwrap();
     fs::remove_dir(root.path().join("out/Inbox/nested")).unwrap();
     let plan = plan_destinations(sources, &control);
@@ -560,10 +563,7 @@ fn lexical_reservation_survives_disappearance_of_selected_copy_name_and_parent()
         record.destination().unwrap().observation(),
         DestinationObservation::MissingParent
     );
-    assert_eq!(
-        record.failure().map(|error| error.code()),
-        Some(ErrorCode::SourceDestinationAlias)
-    );
+    assert!(record.failure().is_none());
     assert!(!root.path().join(planned).exists());
     assert_eq!(
         fs::read(root.path().join("Inbox/nested/a.eml")).unwrap(),
@@ -573,7 +573,7 @@ fn lexical_reservation_survives_disappearance_of_selected_copy_name_and_parent()
 
 #[cfg(unix)]
 #[test]
-fn a_missing_selected_copy_name_is_reserved_by_its_held_parent() {
+fn an_absolute_skipped_copy_name_leaves_no_relative_destination_reservation() {
     let root = scratch();
     let selected_copy = root.path().join("out/Inbox/a.no-attachments.eml");
     fs::create_dir(root.path().join("Inbox")).unwrap();
@@ -584,7 +584,8 @@ fn a_missing_selected_copy_name_is_reserved_by_its_held_parent() {
     request.paths.push(selected_copy.clone());
     let control = RunControl::default();
     let sources = collect_sources(&request, &control).unwrap();
-    assert_eq!(sources.items().len(), 2);
+    assert_eq!(sources.items().len(), 1);
+    assert_eq!(sources.skipped().generated_copy, 1);
     fs::remove_file(&selected_copy).unwrap();
 
     let plan = plan_destinations(sources, &control);
@@ -599,10 +600,7 @@ fn a_missing_selected_copy_name_is_reserved_by_its_held_parent() {
     let destination = record.destination().unwrap();
     assert!(destination.native_path().is_relative());
     assert_eq!(destination.observation(), DestinationObservation::Missing);
-    assert_eq!(
-        record.failure().map(|error| error.code()),
-        Some(ErrorCode::SourceDestinationAlias)
-    );
+    assert!(record.failure().is_none());
     assert!(selected_copy.parent().unwrap().is_dir());
     assert!(!selected_copy.exists());
     assert_eq!(
@@ -660,4 +658,89 @@ fn one_blocked_mirror_is_refused_without_creating_a_collision() {
     assert!(!record.is_unplanned());
     assert!(record.destination().is_none());
     assert_eq!(fs::read(blocker).unwrap(), b"existing winner");
+}
+
+#[cfg(unix)]
+mod selected_output_links {
+    use super::*;
+    use eml_core::{Event, EventSink, InvalidRequest, RunStart, SettledItem};
+    use std::io;
+    #[derive(Default)]
+    struct BindingEvents {
+        start: Option<RunStart>,
+        items: Vec<SettledItem>,
+    }
+    impl EventSink for BindingEvents {
+        fn emit(&mut self, event: Event<'_>) -> io::Result<()> {
+            match event {
+                Event::Start(s) => self.start = Some(s.clone()),
+                Event::Item(i) => self.items.push(i.into()),
+                Event::Summary(_) => {}
+            }
+            Ok(())
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn the_selected_save_folder_follows_its_final_link() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = fs::canonicalize(root.path()).unwrap();
+        let input = folder.join("mail.eml");
+        let output = folder.join("copies");
+        let alias = folder.join("alias");
+        let file_alias = folder.join("file-alias");
+        fs::write(&input, b"Subject: Mail\r\n\r\nBody\r\n").unwrap();
+        fs::create_dir(&output).unwrap();
+        std::os::unix::fs::symlink(&output, &alias).unwrap();
+        std::os::unix::fs::symlink(&input, &file_alias).unwrap();
+        let control = RunControl::default();
+        let mut request = RunRequest::from_absolute(
+            vec![input.clone()],
+            OutputLocation::Directory(alias),
+            RunMode::DryRun,
+        )
+        .unwrap();
+        for mode in [RunMode::DryRun, RunMode::Create] {
+            request.mode = mode;
+            let result = eml_core::run(&request, &control, &mut BindingEvents::default()).unwrap();
+            assert_eq!(result.result(), eml_core::RunResult::Success);
+            request.output = OutputLocation::Directory(file_alias.clone());
+            let mut capture = BindingEvents::default();
+            let error = eml_core::run(&request, &control, &mut capture).unwrap_err();
+            assert!(
+                error
+                    .into_failure()
+                    .explanation()
+                    .contains("is a link to something")
+            );
+            assert!(capture.start.is_none() && capture.items.is_empty());
+            request.output = OutputLocation::Directory(folder.join("alias"));
+        }
+        assert_eq!(
+            fs::read(output.join("mail.no-attachments.eml")).unwrap(),
+            fs::read(input).unwrap()
+        );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn preview_refuses_an_existing_link_with_a_missing_target() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = fs::canonicalize(root.path()).unwrap();
+        let input = folder.join("mail.eml");
+        let broken = folder.join("broken");
+        fs::write(&input, b"Subject: Mail\r\n\r\nBody\r\n").unwrap();
+        std::os::unix::fs::symlink(folder.join("missing"), &broken).unwrap();
+        let request = RunRequest::from_absolute(
+            vec![input],
+            OutputLocation::Directory(broken),
+            RunMode::DryRun,
+        )
+        .unwrap();
+        let mut sink = BindingEvents::default();
+        assert!(matches!(
+            eml_core::preview(&request, &RunControl::default(), &mut sink),
+            Err(InvalidRequest::OutputDirectory { link: true, .. })
+        ));
+        assert!(sink.start.is_none() && sink.items.is_empty());
+    }
 }

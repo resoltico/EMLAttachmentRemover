@@ -70,6 +70,7 @@ fn named_text(node: &crate::message::Node) -> bool {
 fn visit(
     message: &Message<'_>,
     id: usize,
+    body_position: bool,
     plan: &mut Plan,
     control: &RunControl,
 ) -> Result<(bool, bool), PreparationError> {
@@ -77,12 +78,13 @@ fn visit(
     #[cfg(test)]
     crate::work_bounds::record(crate::work_bounds::Work::Node, 1, control)?;
     let node = &message.nodes[id];
-    if named_text(node)
+    let text_in_body_position =
+        body_position && matches!(node.media.as_str(), "text/plain" | "text/html");
+    if (!text_in_body_position && named_text(node))
         || (!node.root
-            && node
-                .disposition
-                .as_deref()
-                .is_some_and(|token| token != "inline"))
+            && node.disposition.as_deref().is_some_and(|token| {
+                token == "attachment" || (!text_in_body_position && token != "inline")
+            }))
     {
         plan.claims.push(Claim {
             id,
@@ -113,7 +115,7 @@ fn visit(
             };
             let mut keep = false;
             let mut changed = false;
-            for child in children {
+            for (index, child) in children.iter().enumerate() {
                 let before = plan.edits.len();
                 let (child_keep, child_changed) = if selected
                     .is_some_and(|selected| selected != child.id)
@@ -125,7 +127,14 @@ fn visit(
                     });
                     (false, true)
                 } else {
-                    visit(message, child.id, plan, control)?
+                    let child_position = body_position
+                        && match node.media.as_str() {
+                            "multipart/alternative" => true,
+                            "multipart/related" => selected == Some(child.id),
+                            "multipart/digest" | "multipart/parallel" => false,
+                            _ => index == 0,
+                        };
+                    visit(message, child.id, child_position, plan, control)?
                 };
                 if !child_keep {
                     plan.edits.truncate(before);
@@ -146,7 +155,7 @@ fn visit(
             }
             (keep, changed)
         }
-        Kind::Message(child) => visit(message, *child, plan, control)?,
+        Kind::Message(child) => visit(message, *child, true, plan, control)?,
         _ => {
             if id != 0 {
                 plan.claims.push(Claim {
@@ -198,7 +207,7 @@ pub(crate) fn build(message: &Message<'_>, control: &RunControl) -> Result<Plan,
         edits: Vec::new(),
         stripped: BTreeSet::new(),
     };
-    if !visit(message, 0, &mut plan, control)?.0 {
+    if !visit(message, 0, true, &mut plan, control)?.0 {
         return Err(error(
             Refusal::NoBody,
             "No supported text body entity remains",

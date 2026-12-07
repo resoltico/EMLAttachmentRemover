@@ -285,7 +285,7 @@ impl Parser<'_, '_> {
                 kind: Refusal::UnsupportedMime,
                 section: node.section.clone(),
                 forwarded: None,
-                detail: "multipart/report requires parts that the body-only policy would remove.",
+                detail: "Multipart/report requires parts that the body-only policy would remove",
             });
         }
         if node.media.starts_with("multipart/") {

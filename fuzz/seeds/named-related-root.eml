@@ -1,0 +1,14 @@
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary=R; start="<root>"
+
+--R
+Content-Type: text/plain; name="resource.txt"
+Content-ID: <resource>
+
+related resource
+--R
+Content-Type: text/html; name="root.html"
+Content-ID: <root>
+
+<p>related root</p>
+--R--

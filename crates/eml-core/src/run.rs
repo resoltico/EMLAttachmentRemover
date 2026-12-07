@@ -1,7 +1,7 @@
 //! Serial native execution through the typed event/outcome boundary.
 use crate::fs::{
     BoundDirectory, BoundFile, BoundFileError, CleanupReceipt, CleanupState, EntryKind,
-    EntryObservation, FileSignature, Identity,
+    EntryObservation, EntryToCreate, FileSignature, Identity,
 };
 use crate::{
     AddressState, CollectedObservation, CollectionState, Counts, DeliveryFailure, DeliveryPhase,
@@ -20,16 +20,16 @@ pub const MAX_REMOVAL_ENTRIES: usize = 20_000;
 struct RunContext {
     source_ids: HashSet<Identity>,
     output_candidates: HashSet<Identity>,
-    pending_layout: crate::binding::PendingLayout,
+    publication_directories: crate::binding::PublicationDirectories,
     admitted_removals: usize,
-    publication_probes: HashMap<Identity, Result<(), OperationFailure>>,
+    publication_probes: HashMap<u64, Result<(), OperationFailure>>,
 }
 impl RunContext {
     fn new(sources: &crate::CollectedSources<'_>) -> Self {
         Self {
             source_ids: source_identities(sources),
             output_candidates: HashSet::new(),
-            pending_layout: crate::binding::PendingLayout::default(),
+            publication_directories: crate::binding::PublicationDirectories::default(),
             admitted_removals: 0,
             publication_probes: HashMap::new(),
         }
@@ -198,6 +198,7 @@ fn execute_prepared<'a>(
     source: &'a PreparedSource,
     context: &mut RunContext,
     control: &RunControl,
+    publication_checks: &PublicationChecks,
 ) -> ItemResult<'a> {
     let data = match admit_metadata(source, control, &mut context.admitted_removals) {
         Ok(data) => data,
@@ -223,11 +224,26 @@ fn execute_prepared<'a>(
         Err(error) => return ItemResult::Failed(error),
     };
     if plan.sources().request.mode == RunMode::DryRun {
+        let action = match &inspection {
+            Inspection::Missing(frame) => {
+                let entry = if frame.complete {
+                    EntryToCreate::File
+                } else {
+                    EntryToCreate::Directory
+                };
+                if let Err(error) =
+                    publication_checks.check_entry_creation_access(&frame.directory, entry)
+                {
+                    let mut item = failure(error);
+                    item.metadata = Some(data);
+                    return ItemResult::Failed(item);
+                }
+                PlanAction::Create
+            }
+            Inspection::Matching(_) => PlanAction::VerifyExisting,
+        };
         return ItemResult::Planned(PlannedCopy {
-            action: match &inspection {
-                Inspection::Missing(_) => PlanAction::Create,
-                Inspection::Matching(_) => PlanAction::VerifyExisting,
-            },
+            action,
             metadata: data,
             existing: inspection.existing(),
         });
@@ -307,7 +323,7 @@ pub fn run(
     control: &RunControl,
     sink: &mut impl EventSink,
 ) -> Result<RunOutcome, InvalidRequest> {
-    run_inner(request, control, sink, false)
+    run_inner(request, control, sink, false, &PublicationChecks::default())
 }
 
 /// Execute a read-only preview even when its configured save folder is missing.
@@ -319,7 +335,7 @@ pub fn preview(
     if request.mode != RunMode::DryRun {
         return Err(InvalidRequest::DryRunModeRequired);
     }
-    run_inner(request, control, sink, true)
+    run_inner(request, control, sink, true, &PublicationChecks::default())
 }
 
 fn run_inner(
@@ -327,6 +343,7 @@ fn run_inner(
     control: &RunControl,
     sink: &mut impl EventSink,
     preview_missing_output: bool,
+    publication_checks: &PublicationChecks,
 ) -> Result<RunOutcome, InvalidRequest> {
     let sources = crate::collection::collect(request, control, preview_missing_output)?;
     let plan = plan_destinations(sources, control);
@@ -353,12 +370,14 @@ fn run_inner(
             "Discovery found no work items",
         ));
     }
-    let probe_refusal = if request.mode == RunMode::Create
-        && outcome.run_error.is_none()
+    let mut context = RunContext::new(plan.sources());
+    let probe_refusal = if outcome.run_error.is_none()
         && !outcome.interrupted
         && let Some(directory) = plan.sources().output.as_ref()
     {
-        probe_destination(directory, control).err()
+        publication_checks
+            .admit(directory, request.mode, &mut context, control)
+            .err()
     } else {
         None
     };
@@ -376,7 +395,6 @@ fn run_inner(
     ) {
         return Ok(outcome);
     }
-    let mut context = RunContext::new(plan.sources());
     for index in 0..total {
         if control.is_stopped() {
             outcome.interrupted = true;
@@ -404,6 +422,17 @@ fn run_inner(
         if output_refused || plan.state() != DestinationPlanState::Complete {
             break;
         }
+        let output_root = if plan.sources().output.is_some() {
+            match plan.rebind_output_root() {
+                Ok(directory) => Some(directory),
+                Err(error) => {
+                    outcome.run_error = Some(error);
+                    break;
+                }
+            }
+        } else {
+            None
+        };
         if let Some(error) = plan.records()[index].failure() {
             if !emit_item(
                 &plan,
@@ -416,14 +445,21 @@ fn run_inner(
             }
             continue;
         }
-        if request.mode == RunMode::Create
-            && matches!(request.output, crate::OutputLocation::BesideSource)
-            && let Err(error) = probe_source_parent(&plan, index, &mut context, control)
-        {
-            if !emit_item(&plan, index, ItemResult::Failed(error), &mut outcome, sink) {
-                break;
+        if plan.sources().output_failure.is_none() {
+            let parent = match output_root {
+                Some(root) => plan.read_parent_from_root(index, root, control),
+                None => plan.read_parent(index, control),
+            };
+            let admission = parent.and_then(|parent| {
+                publication_checks.admit(&parent.directory, request.mode, &mut context, control)
+            });
+            if let Err(error) = admission {
+                let item = publication_admission_failure(error);
+                if !emit_item(&plan, index, ItemResult::Failed(item), &mut outcome, sink) {
+                    break;
+                }
+                continue;
             }
-            continue;
         }
         if request.mode == RunMode::Create
             && let Err(error) = sink.copying(index)
@@ -443,7 +479,23 @@ fn run_inner(
                 continue;
             }
         };
-        let result = execute_prepared(&plan, index, &source, &mut context, control);
+        let result = execute_prepared(
+            &plan,
+            index,
+            &source,
+            &mut context,
+            control,
+            publication_checks,
+        );
+        if let ItemResult::Failed(item) = &result
+            && item.error().phase() == ErrorPhase::Existing
+            && item.error().is_save_folder_unavailable()
+            && let FailureEffect::NotPublished { cleanup, .. } = item.effect()
+            && cleanup.succeeded()
+        {
+            outcome.run_error = Some(item.error().clone().with_cleanup(cleanup.clone()));
+            break;
+        }
         if !emit_item(&plan, index, result, &mut outcome, sink) {
             break;
         }
@@ -482,7 +534,7 @@ fn emit_start(
                     .into_owned(),
             })
             .collect(),
-        skipped: sources.skipped,
+        skipped: sources.skipped(),
         dry_run,
         total: outcome.total,
         collection_complete: outcome.collection_complete,

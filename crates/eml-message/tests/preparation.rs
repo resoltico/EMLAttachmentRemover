@@ -370,7 +370,7 @@ fn cooperative_preparation_control_is_per_run() {
 }
 
 #[test]
-fn field_named_text_and_prefixed_roots() {
+fn named_text_and_prefixed_roots() {
     check(
         fixture!("inputs", "20-named-plain"),
         fixture!("golden", "20-named-plain"),
@@ -404,17 +404,12 @@ fn field_named_text_and_prefixed_roots() {
             Reason::Attachment,
         )],
     );
-    check(
+    for name in [
         fixture!("inputs", "23-named-alternative"),
-        fixture!("golden", "23-named-alternative"),
-        vec![removed(
-            "2",
-            "text/html",
-            Some("alternate.html"),
-            95,
-            Reason::Attachment,
-        )],
-    );
+        fixture!("inputs", "24-only-named-text"),
+    ] {
+        check(name, name, vec![]);
+    }
     check(
         fixture!("inputs", "17-leading-bom"),
         fixture!("golden", "17-leading-bom"),
@@ -446,32 +441,96 @@ fn field_named_text_and_prefixed_roots() {
         fixture!("inputs", "28-forwarded-bom"),
         vec![],
     );
-    for (name, input, kind, section) in [
-        (
-            "only named",
-            fixture!("inputs", "24-only-named-text"),
-            Refusal::NoBody,
-            None,
-        ),
-        (
-            "forwarded mailbox",
-            fixture!("inputs", "29-forwarded-mailbox"),
-            Refusal::MailboxFile,
-            Some("2"),
-        ),
-    ] {
-        let Err(PreparationError::Refused {
-            kind: observed,
-            section: observed_section,
+    let input = fixture!("inputs", "29-forwarded-mailbox");
+    assert!(matches!(
+        prepare_message(input, &RunControl::default()),
+        Err(PreparationError::Refused {
+            kind: Refusal::MailboxFile,
+            section: Some(section),
             ..
-        }) = prepare_message(input, &RunControl::default())
-        else {
-            panic!("{name} should be refused");
-        };
-        assert_eq!(
-            (observed, observed_section.as_deref()),
-            (kind, section),
-            "{name}"
-        );
-    }
+        }) if section == "2"
+    ));
+}
+
+#[test]
+fn named_text_follows_mime_body_position() {
+    check(
+        fixture!("inputs", "30-alternative-named-plain"),
+        fixture!("inputs", "30-alternative-named-plain"),
+        vec![],
+    );
+    check(
+        fixture!("inputs", "31-alternative-named-pair"),
+        fixture!("inputs", "31-alternative-named-pair"),
+        vec![],
+    );
+    check(
+        fixture!("inputs", "32-first-inline-filename"),
+        fixture!("golden", "32-first-inline-filename"),
+        vec![removed(
+            "2",
+            "application/pdf",
+            Some("r.pdf"),
+            93,
+            Reason::Attachment,
+        )],
+    );
+    check(
+        fixture!("inputs", "33-first-content-type-name"),
+        fixture!("golden", "33-first-content-type-name"),
+        vec![removed(
+            "2",
+            "application/pdf",
+            Some("r.pdf"),
+            93,
+            Reason::Attachment,
+        )],
+    );
+    check(
+        fixture!("inputs", "34-later-log-and-pdf"),
+        fixture!("golden", "34-later-log-and-pdf"),
+        vec![
+            removed("2", "text/plain", Some("log.txt"), 55, Reason::Attachment),
+            removed(
+                "3",
+                "application/pdf",
+                Some("r.pdf"),
+                93,
+                Reason::Attachment,
+            ),
+        ],
+    );
+    check(
+        fixture!("inputs", "35-first-explicit-attachment"),
+        fixture!("golden", "35-first-explicit-attachment"),
+        vec![removed(
+            "1",
+            "text/plain",
+            Some("a.txt"),
+            91,
+            Reason::Attachment,
+        )],
+    );
+    check(
+        fixture!("inputs", "36-first-nested-alternatives"),
+        fixture!("golden", "36-first-nested-alternatives"),
+        vec![removed(
+            "2",
+            "application/pdf",
+            Some("r.pdf"),
+            93,
+            Reason::Attachment,
+        )],
+    );
+    check(
+        fixture!("inputs", "37-named-related-root"),
+        fixture!("golden", "37-named-related-root"),
+        vec![removed(
+            "1",
+            "text/plain",
+            Some("resource.txt"),
+            89,
+            Reason::Attachment,
+        )],
+    );
 }

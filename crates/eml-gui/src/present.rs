@@ -511,20 +511,18 @@ impl crate::DesktopController {
                     )
                 });
                 let size_text = row.size_text();
-                let description = wording::row_description(
-                    &folder,
-                    row.item.source_bytes.map(|_| row.item.removed.len()),
-                    &size_text,
+                let attachment_count = row.item.source_bytes.map(|_| row.item.removed.len());
+                let description = wording::row_description(&folder, attachment_count, &size_text);
+                let accessible_label = eml_core::vocabulary::accessible_email_label(
+                    &name,
+                    row.label(),
+                    attachment_count,
                 );
-                let attachments = if row.item.source_bytes.is_none() {
-                    wording::UNKNOWN_ATTACHMENTS.into()
-                } else if row.item.removed.is_empty() {
-                    wording::NO_ATTACHMENTS_CHIP.into()
-                } else {
-                    eml_core::vocabulary::attachment_count(row.item.removed.len())
+                let attachments = match attachment_count {
+                    None => wording::UNKNOWN_ATTACHMENTS.into(),
+                    Some(0) => wording::NO_ATTACHMENTS_CHIP.into(),
+                    Some(count) => eml_core::vocabulary::attachment_count(count),
                 };
-                let accessible_label =
-                    wording::row_accessible_label(&name, row.label(), &attachments);
                 EmailRow {
                     source_size: row
                         .item

@@ -2,7 +2,7 @@
 #![cfg(any(unix, windows))]
 use base64::{Engine, engine::general_purpose::STANDARD};
 use eml_core::{
-    MAX_INPUT_PATH_BYTES, MAX_INPUT_PATHS, MAX_PATH_COMPONENTS, MAX_PATH_UNITS, OutputLocation,
+    MAX_COLLECTED_ITEMS, MAX_INPUT_PATH_BYTES, MAX_PATH_COMPONENTS, MAX_PATH_UNITS, OutputLocation,
     PathViolation, RequestPath, RequestPathError, RunMode,
 };
 use eml_protocol::{MAX_REQUEST_BYTES, RequestDecodeError, decode_request};
@@ -338,14 +338,14 @@ fn malformed_utf8_trailing_data_and_excessive_nesting_fail() {
 #[test]
 fn decoded_values_are_subject_to_core_limits_before_use() {
     let path = native(&encode_ascii("m"));
-    let paths = vec![path; MAX_INPUT_PATHS].join(",");
+    let paths = vec![path; MAX_COLLECTED_ITEMS].join(",");
     let input = EMPTY.replace("\"paths\":[]", &format!("\"paths\":[{paths}]"));
     assert_eq!(
         decode_request(input.as_bytes(), root())
             .unwrap()
             .paths
             .len(),
-        MAX_INPUT_PATHS
+        MAX_COLLECTED_ITEMS
     );
     let input = input.replace("]", &format!(",{}]", native("")));
     assert_eq!(
@@ -477,5 +477,31 @@ fn windows_unpaired_surrogates_are_lossless_and_odd_bytes_are_rejected() {
         Err(RequestDecodeError::OddUtf16Bytes {
             path: RequestPath::OutputDirectory
         })
+    );
+}
+
+#[test]
+fn malformed_path_objects_name_the_exact_input_or_output_field() {
+    let one = native(&encode_ascii("a.eml"));
+    let request = document(&format!(r#"{one}, "b.eml""#));
+    let failure = decode_request(request.as_bytes(), root()).unwrap_err();
+    assert!(matches!(
+        failure,
+        RequestDecodeError::InvalidDocument {
+            reason: eml_core::vocabulary::RequestDocumentReason::InputPathType(1),
+            ..
+        }
+    ));
+    assert!(
+        failure
+            .to_string()
+            .ends_with("paths[2] must be a path object with encoding and base64.")
+    );
+    let request = document(&one).replace(r#""output_directory":null"#, r#""output_directory":[] "#);
+    let failure = decode_request(request.as_bytes(), root()).unwrap_err();
+    assert!(
+        failure
+            .to_string()
+            .ends_with("output_directory must be null or a path object with encoding and base64.")
     );
 }

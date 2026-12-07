@@ -163,18 +163,15 @@ impl Batch {
             Kind::Create => self.create.as_mut(),
         }
     }
-    pub(super) fn add(&mut self, paths: Vec<PathBuf>) -> Option<Effect> {
+    /// Install the complete selection after native request admission.
+    pub(super) fn replace_inputs(&mut self, paths: Vec<PathBuf>) -> Option<Effect> {
         if self.state() == State::Removing {
             return Some(Effect::BusyAdding);
         }
         if matches!(self.state(), State::Done | State::Stopped) {
             self.reset();
         }
-        for path in paths {
-            if !self.inputs.contains(&path) {
-                self.inputs.push(path);
-            }
-        }
+        self.inputs = paths;
         self.changed()
     }
     pub(super) fn changed(&mut self) -> Option<Effect> {
@@ -259,7 +256,7 @@ mod tests {
     #[test]
     fn pending_create_after_a_settled_check_is_not_ready() {
         let mut batch = Batch::default();
-        batch.add(vec!["/one.eml".into()]);
+        batch.replace_inputs(vec!["/one.eml".into()]);
         let (kind, generation) = batch.start().unwrap();
         batch.settle(
             kind,
@@ -291,7 +288,7 @@ mod tests {
             capture: crate::worker::ReportCapture::Unavailable,
         };
         let mut batch = Batch::default();
-        batch.add(vec!["/mail.eml".into()]);
+        batch.replace_inputs(vec!["/mail.eml".into()]);
         let (kind, generation) = batch.start().unwrap();
         batch.settle(kind, generation + 1, completion.clone(), false);
         assert_eq!(batch.active, Some((kind, generation)));
@@ -316,7 +313,7 @@ mod tests {
             capture: crate::worker::ReportCapture::Unavailable,
         };
         let mut batch = Batch::default();
-        batch.add(vec!["/mail.eml".into()]);
+        batch.replace_inputs(vec!["/mail.eml".into()]);
         let (kind, generation) = batch.start().unwrap();
         assert_eq!(kind, Kind::Check);
         batch.settle(kind, generation, completion.clone(), false);
@@ -344,9 +341,9 @@ mod tests {
     fn changes_collapse_and_create_waits_for_check_settlement() {
         let mut batch = Batch::default();
         assert_eq!(batch.state(), State::Empty);
-        batch.add(vec!["/a.eml".into()]);
-        batch.add(vec!["/b.eml".into(), "/a.eml".into()]);
-        batch.add(vec!["/c.eml".into()]);
+        batch.replace_inputs(vec!["/a.eml".into()]);
+        batch.replace_inputs(vec!["/a.eml".into(), "/b.eml".into()]);
+        batch.replace_inputs(vec!["/a.eml".into(), "/b.eml".into(), "/c.eml".into()]);
         assert_eq!(batch.inputs.len(), 3);
         assert_eq!(batch.pending, Some(Kind::Check));
         assert_eq!(batch.start(), Some((Kind::Check, 1)));
@@ -357,7 +354,7 @@ mod tests {
         assert_eq!(batch.start(), Some((Kind::Create, 2)));
         assert_eq!(batch.state(), State::Removing);
         assert_eq!(
-            batch.add(vec!["/refused.eml".into()]),
+            batch.replace_inputs(vec!["/refused.eml".into()]),
             Some(Effect::BusyAdding)
         );
         assert_eq!(batch.inputs.len(), 3);
@@ -366,7 +363,7 @@ mod tests {
         assert_eq!(batch.state(), State::Done);
         batch.create.as_mut().unwrap().stopped = true;
         assert_eq!(batch.state(), State::Stopped);
-        batch.add(vec!["/replacement.eml".into()]);
+        batch.replace_inputs(vec!["/replacement.eml".into()]);
         assert_eq!(batch.inputs, vec![PathBuf::from("/replacement.eml")]);
         assert!(batch.create.is_none());
         batch.reset();

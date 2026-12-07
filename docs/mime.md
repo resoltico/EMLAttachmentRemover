@@ -34,21 +34,20 @@ exports are supported. MIME body parts have distinct header requirements; see
 
 ## Retained body and removal policy
 
-Preparation creates body-only copies. All retained text/plain and
-text/html representations remain in source order, including empty bodies and
-their original encoded payload bytes. A non-root text/plain or text/html leaf carrying a nonempty filename is removed
-as an attachment. The filename comes from Content-Disposition `filename` or
-Content-Type `name`, including RFC 2231 forms. A message root keeps its existing
-role. Preparation refuses a message when no supported body remains.
+Text/plain and text/html in body position are retained byte-exact unless
+explicitly marked `attachment`. A filename from Content-Disposition `filename`
+or Content-Type `name`, including RFC 2231 forms, stays on retained text.
+Every message or embedded message root starts in body position. From a container
+in body position, all direct alternatives, the selected related root, and the
+first child of mixed or an unrecognised multipart subtype inherit that position.
 
-An ordinary non-root entity with a present non-inline disposition, including a valid
-extension token such as `x-unknown`, is removed whole before
-its interior is parsed. A multipart/related container selects its direct body root
-by `start`, or its first child when `start` is absent; every other direct child is
-removed whole as a related resource. Other multipart containers classify all
-children in order. Identity-encoded message/rfc822 and message/global parts are
-descended using the embedded root's own rules; encoded or opaque forwarded
-messages follow the non-body rule.
+Named text elsewhere is removed as an attachment. Other ordinary non-root
+entities with a non-inline disposition are removed whole, including valid
+extension tokens such as `x-unknown`. A multipart/related selects its direct
+root by `start`, or its first child if `start` is absent. Other children are
+removed as related resources unless they are named text attachments.
+Identity-encoded message/rfc822 and message/global parts descend using the
+embedded root’s own rules; encoded or opaque forwards follow the non-body rule.
 
 Every other leaf is removed as a non-body part, including inline images outside
 related containers, text/calendar and delivery-status parts. A container without

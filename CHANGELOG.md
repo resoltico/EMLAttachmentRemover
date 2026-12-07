@@ -3,21 +3,25 @@
 ## [Unreleased]
 
 - JSON automation and desktop reports now use [protocol 2](docs/protocol.md). Update requests and read the summary's `result` instead of `exit_code`. CLI exit statuses are unchanged.
-- Text parts that carry a file name are now removed as attachments; an email whose only text is such a file is refused as having no body.
+- Later named text parts are removed as attachments. Text with a filename is kept in body position, including named alternatives and a first inline body.
 - Protocol 2 preserves decoded attachment filename controls, counts skipped entries and reports publication probe cleanup. [Protocol](docs/protocol.md)
 - Human output shows control and invisible characters as `<U+XXXX>` and undecodable filename bytes as `<0xHH>`. A literal `<` doubles.
-- FAT32, exFAT and other drives without no-overwrite renames are refused before any email is prepared, with a clear explanation.
+- FAT32, exFAT and other drives without no-overwrite renames are refused before their emails are prepared, including drives mounted inside the save folder.
+- Check predicts filesystem and folder refusals without writing. It can mark identical copies in unwritable subfolders for verification on a filesystem already admitted for the run.
+- Create stops writing in a folder when probe or copy cleanup leaves residue or cannot be confirmed. Work in other folders can continue.
+- If the save folder disappears during a run, the run stops with “Save folder unavailable” and retains results for emails already processed.
 - Concurrent runs verify identical winning copies and report other occupants at the copy name as conflicts.
 - Unix copies inherit the source’s read and write bits. Mirrored folders follow the process umask.
 - A save folder given through a symbolic link, such as /tmp or a cloud-storage folder, is used; links inside it are still refused.
 - Check and Create both report exit 2 when the requested save folder cannot be bound.
 - A BOM, a single From envelope, or both are preserved at outer and forwarded roots. Refusals inside forwarded messages identify the enclosing part.
-- Collection handles up to 32,768 emails in one run and visits names in numeric order.
-- Skipped hidden files, links, existing copies and non-.eml files are counted in the output.
+- Explicit file selections and folders share the 32,768-email limit. The app avoids repeated comparisons when adding large selections. Counts use digit grouping.
+- Folder contents are ordered case-insensitively with numbers in numeric order.
+- Skipped hidden files, links, existing copies and non-.eml files are counted. Explicit copy selections are skipped once per distinct operand, and missing or nonregular selections are refused.
 - Stopped and finished summaries include all result categories. Removed-byte totals match the listed attachments.
 - Messages no longer refer to app actions in the CLI, name the conflicting copy, and explain depth and size limits in matching units.
 - Requests with no paths or an empty path are refused with exit 2; schema errors name the field. A closed output pipe is explained on stderr.
-- The app shows every known email, identifies unknown attachments, labels its rows for accessibility and asks before discarding the current unsaved report.
+- The app shows every known email, identifies unknown attachments, speaks each row’s status and attachment count and asks before discarding the current unsaved report.
 - Release notice builds fail on license clarifications for crates outside the product.
 - Save Report requires a complete capture of the selected run. Desktop processing and results continue if report capture fails.
 - The app explains how to replace unreadable settings and warns when save options take effect for the current session because settings could not be saved.

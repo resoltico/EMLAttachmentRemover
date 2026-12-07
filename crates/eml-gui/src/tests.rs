@@ -22,7 +22,7 @@ fn rejected_retry_releases_the_previous_create_report() {
     {
         let mut runtime = c.runtime.borrow_mut();
         let batch = &mut runtime.batch;
-        batch.add(vec![root.path().join("sample.eml")]);
+        batch.replace_inputs(vec![root.path().join("sample.eml")]);
         let (kind, generation) = batch.start().unwrap();
         batch.settle(
             kind,

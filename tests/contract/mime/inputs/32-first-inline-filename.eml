@@ -1,0 +1,14 @@
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary=M
+
+--M
+Content-Type: text/plain
+Content-Disposition: inline; filename="message.txt"
+
+retained inline plain
+--M
+Content-Type: application/pdf
+Content-Disposition: attachment; filename="r.pdf"
+
+pdf bytes
+--M--

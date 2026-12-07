@@ -189,17 +189,18 @@ existing default mail application.
 
 ## Limits and filesystem behavior
 
-A source may contain at most 256 MiB. Requests admit 4,096 explicit paths and 4 MiB
-of native input path bytes. Collection admits 32,768 work items, 100,000 visited
-entries, 64 directory levels and 8 MiB of charged reported paths. Split large
+A source may contain at most 256 MiB. The limit of 32,768 applies to explicit
+paths and collected work items. Other bounds are 4 MiB of native input path bytes,
+100,000 visited entries, 64 directory levels and 8 MiB of charged reported paths. Split large
 selections or shorten paths when refused. These bounds govern inputs and reports;
 peak memory also includes prepared copies and retained reports.
 
 Sources are read-only. Copies are written to a fresh staging file, verified,
 synchronized, then published without replacing an existing destination. Filesystem
 synchronization and requested-address observations are reported separately from
-publication. Create checks that the output supports safe publication before
-preparing emails. For FAT32, exFAT or another drive that refuses no-overwrite
+publication. Create probes each destination filesystem before preparing its emails, including
+filesystems mounted inside a save folder. Check predicts publication support and
+access from the facts available without writing. For FAT32, exFAT or another drive that refuses no-overwrite
 publication, save copies to a supported drive and transfer them afterward.
 
 On Unix, a new copy inherits the source file’s read and write permission bits.

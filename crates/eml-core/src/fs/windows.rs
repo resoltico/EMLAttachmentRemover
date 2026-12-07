@@ -1,6 +1,8 @@
 //! Win32 handles and no-replace moves; hostile namespace races are outside the threat model.
 pub(super) mod path;
-use super::{BoundFileError, EntryKind, EntryObservation, FileSignature, Identity};
+use super::{
+    BoundFileError, EntryKind, EntryObservation, FileSignature, Identity, PublicationCapability,
+};
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
@@ -182,6 +184,47 @@ fn flush(file: &File) -> io::Result<()> {
         Ok(())
     }
 }
+pub(super) fn publication_capability(directory: &Directory) -> io::Result<PublicationCapability> {
+    use std::ptr::{from_mut, null_mut};
+    use windows_sys::Win32::System::SystemServices::FILE_READ_ONLY_VOLUME;
+
+    let mut flags = 0;
+    // SAFETY: flags points to writable u32 storage. All other outputs are optional.
+    if unsafe {
+        GetVolumeInformationByHandleW(
+            directory.file.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            from_mut(&mut flags),
+            null_mut(),
+            0,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if flags & FILE_READ_ONLY_VOLUME != 0 {
+        Ok(PublicationCapability::ReadOnly)
+    } else {
+        Ok(PublicationCapability::from_rename_support(true))
+    }
+}
+
+pub(super) fn publication_mount_access(_: &Directory) -> io::Result<PublicationCapability> {
+    // Windows reports read-only volumes through publication_capability.
+    Ok(PublicationCapability::Supported)
+}
+
+pub(super) fn entry_creation_access(
+    _: &Directory,
+    _: super::EntryToCreate,
+) -> io::Result<PublicationCapability> {
+    // The creation probe and stage are responsible for evaluating Windows ACLs.
+    PublicationCapability::from_access(Ok(()))
+}
+
 pub(super) fn sync_directory(directory: &Directory) -> io::Result<()> {
     let writer = open(
         &directory.path,

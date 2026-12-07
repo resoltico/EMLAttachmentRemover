@@ -17,7 +17,7 @@ fn refused(bytes: &[u8], kind: Refusal, section: Option<&str>) {
             if kind == Refusal::UnsupportedMime {
                 assert_eq!(
                     detail,
-                    "multipart/report requires parts that the body-only policy would remove."
+                    "Multipart/report requires parts that the body-only policy would remove"
                 );
             }
         }
