@@ -2,17 +2,18 @@
 
 ## [Unreleased]
 
-- JSON automation and desktop reports now use [protocol 2](docs/protocol.md). Update requests and read the summary's `result` instead of `exit_code`. CLI exit statuses are unchanged.
+## [11.0.0] - 2026-12-07
+
+- JSON automation and desktop reports require protocol 2. Update requests and read the summary’s `result` instead of `exit_code`. Keep checking the CLI process exit status.
 - Later named text parts are removed as attachments. Text with a filename is kept in body position, including named alternatives and a first inline body.
-- Protocol 2 preserves decoded attachment filename controls, counts skipped entries and reports publication probe cleanup. [Protocol](docs/protocol.md)
+- Protocol 2 preserves decoded filename controls, counts skipped entries and reports probe cleanup. [Protocol](https://github.com/resoltico/EMLAttachmentRemover/blob/v11.0.0/docs/protocol.md)
 - Update serde_json to 1.0.157 to include upstream JSON parsing security fixes.
 - Human output shows control and invisible characters as `<U+XXXX>` and undecodable filename bytes as `<0xHH>`. A literal `<` doubles.
 - FAT32, exFAT and other drives without no-overwrite renames are refused before their emails are prepared, including drives mounted inside the save folder.
 - Check predicts filesystem and folder refusals without writing. It can mark identical copies in unwritable subfolders for verification on a filesystem already admitted for the run.
 - Create stops writing in a folder when probe or copy cleanup leaves residue or cannot be confirmed. Work in other folders can continue.
-- If a selected source or save folder disappears mid-run, processing stops with one folder-level error. Results, in-flight copy observations and receipts stay with their emails.
-- Check and Create use the same headline for save-folder refusals. Headline counts are grouped and distinguish saved copies, unchanged copies, failures and results that need checking.
-- The app gives screen readers separate phrases for the email name, status and attachment count.
+- Losing or replacing a selected source or save folder stops the run. Settled results and in-flight observations stay with their emails. Check suppresses plans for a lost save folder.
+- Check and Create share save-folder refusal headlines. Grouped counts distinguish saved copies, unchanged copies, failures, results needing checking and unknown results.
 - Concurrent runs verify identical winning copies and report other occupants at the copy name as conflicts.
 - Unix copies inherit the source’s read and write bits. Mirrored folders follow the process umask.
 - A save folder given through a symbolic link, such as /tmp or a cloud-storage folder, is used; links inside it are still refused.
@@ -24,21 +25,22 @@
 - Stopped and finished summaries include all result categories. Removed-byte totals match the listed attachments.
 - Messages no longer refer to app actions in the CLI, name the conflicting copy, and explain depth and size limits in matching units.
 - Requests with no paths or an empty path are refused with exit 2; schema errors name the field. A closed output pipe is explained on stderr.
-- The app shows every known email, identifies unknown attachments, speaks each row’s status and attachment count and asks before discarding the current unsaved report.
+- The app shows every known email, identifies unknown attachment counts and speaks the name, status and attachment count of each row as separate phrases.
+- The app uses updated AccessKit adapters and includes the upstream fix for incremental accessibility tree updates.
 - Release notice builds fail on license clarifications for crates outside the product.
-- Save Report requires a complete capture of the selected run. Desktop processing and results continue if report capture fails.
+- Save Report requires a complete capture. Processing and results continue if capture fails. The app asks before discarding an unsaved Create or Continue report when starting another batch.
 - The app explains how to replace unreadable settings and warns when save options take effect for the current session because settings could not be saved.
 - The CLI and app reject an email as malformed if removing stale MIME headers would change retained line endings.
 - The desktop app prints usage and exits when launched with `--help` or `-h`.
 - The CLI quick start leaves no installer script after success. Save a reviewed copy separately for offline uninstall. A failed Windows installer run keeps a temporary copy for recovery.
-- The Windows CLI installer warns when another executable wins on PATH and prints the full path of the installed copy. [Installation](docs/INSTALL.md#troubleshooting)
+- The Windows installer warns about PATH conflicts and prints the installed executable’s path. [Help](https://github.com/resoltico/EMLAttachmentRemover/blob/v11.0.0/docs/INSTALL.md#troubleshooting)
 - App notices identify Slint 1.19.1 and its source commit. Builds refuse to package app notices when the release, commit, or embedded graphics disagree with the reviewed inputs.
 - The Licenses window shows the project notice's paragraphs without ragged line breaks.
 - The locks select Slint 1.19.1, clap 4.6.10, mail-parser 1.0.4, ctrlc 3.5.4, windows-sys 0.101.0 and zip 9.9.0. Slint uses url 2.5.9 with the RUSTSEC-2026-0592 fix.
 - Corresponding Source vendors Slint's published spin_on executor and drops the project's unused royalty-free license copy. Slint remains GPL-3.0-only.
 - Dependency checks reject yanked crates and record an exception for the unmaintained pin-utils used by Slint's build tools.
 - The Cargo patch guard checks both workspace manifests, repository Cargo configs and their includes. It detects case aliases and rejects symlinks into the worktree.
-- Builds use Rust 1.100.1. CI uses cargo-deny 0.22.2, install-action v2.90.12 and the 2026-11-30 fuzz compiler.
+- Builds use Rust 1.100.1. CI uses cargo-deny 0.22.3, install-action v2.90.16 and the 2026-11-30 fuzz compiler.
 - Weekly verifies all 32 mutation shards against discovery and reports incomplete evidence separately from survivors and timeouts.
 
 ## [10.0.0] - 2026-11-16
@@ -380,7 +382,8 @@ This tagged candidate's release workflow stopped before asset publication; its c
 
 - First public release.
 
-[Unreleased]: https://github.com/resoltico/EMLAttachmentRemover/compare/v7.0.0...HEAD
+[Unreleased]: https://github.com/resoltico/EMLAttachmentRemover/compare/v11.0.0...HEAD
+[11.0.0]: https://github.com/resoltico/EMLAttachmentRemover/compare/v10.0.0...v11.0.0
 [6.0.0]: https://github.com/resoltico/EMLAttachmentRemover/compare/v5.0.0...v6.0.0
 [5.0.0]: https://github.com/resoltico/EMLAttachmentRemover/compare/v4.0.0...v5.0.0
 [4.0.0]: https://github.com/resoltico/EMLAttachmentRemover/compare/v3.0.6...v4.0.0
