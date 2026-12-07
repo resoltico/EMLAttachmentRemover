@@ -61,9 +61,11 @@ when its cleanup state is other than `not_needed`. The summary carries
 `BIND_FAILED` in phase `existing` with `cleanup: null`. If a selected source
 directory disappears or is replaced mid-run, the summary carries `BIND_FAILED`
 in phase `read` with `cleanup: null`. The source directory is checked again
-before publication and at item completion. Any cleanup receipt stays with its
-item. Losing a subfolder or individually selected file remains an item failure. Settled items remain in the stream and the
-remaining work contributes to `not_processed`.
+before publication and at item completion. If a copy has already qualified at
+its requested destination, its settled item and receipts remain in the stream
+alongside the source-folder error in the summary. Losing a subfolder or
+individually selected file remains an item failure. Remaining work contributes
+to `not_processed`.
 Unobserved nullable fields are present as explicit null. Nested records and enums
 are defined in [records.rs](../crates/eml-protocol/src/records.rs), with independent
 [contract fixtures](../tests/contract/protocol). Consumers can ignore additive

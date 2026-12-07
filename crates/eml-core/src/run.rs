@@ -25,6 +25,8 @@ struct RunContext {
     publication_probes: HashMap<u64, Result<(), OperationFailure>>,
     #[cfg(test)]
     after_staging: fn(&DestinationPlan<'_>, usize),
+    #[cfg(test)]
+    after_destination_sync: fn(&DestinationPlan<'_>, usize),
 }
 impl RunContext {
     fn new(sources: &crate::CollectedSources<'_>) -> Self {
@@ -36,6 +38,8 @@ impl RunContext {
             publication_probes: HashMap::new(),
             #[cfg(test)]
             after_staging: |_, _| {},
+            #[cfg(test)]
+            after_destination_sync: |_, _| {},
         }
     }
 }
@@ -380,6 +384,7 @@ fn run_inner(
     #[cfg(test)]
     {
         context.after_staging = publication_checks.after_staging;
+        context.after_destination_sync = publication_checks.after_destination_sync;
     }
     let probe_refusal = if outcome.run_error.is_none()
         && !outcome.interrupted
@@ -516,6 +521,7 @@ fn finish_item(
     outcome: &mut RunOutcome,
     sink: &mut impl EventSink,
 ) -> bool {
+    // Check the source route independently of any destination qualification.
     let folder_loss = match &mut result {
         ItemResult::Failed(item) if item.error().is_lost_source_folder() => {
             Some(item.error().clone().with_context(

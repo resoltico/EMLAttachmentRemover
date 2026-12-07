@@ -6,6 +6,8 @@ pub(super) struct PublicationChecks {
     pub(super) after_staging: fn(&DestinationPlan<'_>, usize),
     #[cfg(test)]
     pub(super) after_inspection: fn(&DestinationPlan<'_>, usize),
+    #[cfg(test)]
+    pub(super) after_destination_sync: fn(&DestinationPlan<'_>, usize),
     pub(super) filesystem: fn(&BoundDirectory) -> u64,
     pub(super) probe: fn(&BoundDirectory, &RunControl) -> Result<(), OperationFailure>,
     pub(super) capability: fn(&BoundDirectory) -> std::io::Result<crate::fs::PublicationCapability>,
@@ -20,6 +22,8 @@ impl Default for PublicationChecks {
             after_staging: |_, _| {},
             #[cfg(test)]
             after_inspection: |_, _| {},
+            #[cfg(test)]
+            after_destination_sync: |_, _| {},
             filesystem: |directory| directory.identity().filesystem(),
             probe: probe_destination,
             capability: BoundDirectory::publication_capability,
@@ -439,7 +443,6 @@ pub(super) fn verify_published_address(
         final_address_error(existing_error(ExistingComparisonError::Existing(error)))
     })?;
     source_before_publication(source)?;
-    rebind_source_root(plan.sources(), index, ErrorPhase::Read)?;
     Ok(())
 }
 pub(super) fn publish_item<'a>(
@@ -497,6 +500,8 @@ pub(super) fn publish_item<'a>(
     evidence.observe_effect(source, &mut binding, context);
     // Keep the candidate alive through final identity observations. Stop cannot roll back the edge.
     if evidence.state != crate::fs::PublicationState::NotPublished {
+        #[cfg(test)]
+        (context.after_destination_sync)(plan, index);
         evidence.record_address(plan, index, &binding, source);
     }
     let cleanup = candidate.cleanup();
