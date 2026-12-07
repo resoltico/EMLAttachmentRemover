@@ -9,6 +9,9 @@ pub(super) struct PublicationChecks {
     #[cfg(test)]
     pub(super) after_destination_sync: fn(&DestinationPlan<'_>, usize),
     #[cfg(test)]
+    pub(super) read_existing:
+        fn(&DestinationPlan<'_>, &BoundFile, &mut [u8], u64) -> std::io::Result<usize>,
+    #[cfg(test)]
     pub(super) existing_file_sync:
         fn(&DestinationPlan<'_>, &crate::ComparedExisting) -> crate::fs::SyncReceipt,
     pub(super) filesystem: fn(&BoundDirectory) -> u64,
@@ -27,6 +30,8 @@ impl Default for PublicationChecks {
             after_inspection: |_, _| {},
             #[cfg(test)]
             after_destination_sync: |_, _| {},
+            #[cfg(test)]
+            read_existing: |_, file, buffer, offset| file.read_at(buffer, offset),
             #[cfg(test)]
             existing_file_sync: |_, compared| compared.sync_file(),
             filesystem: |directory| directory.identity().filesystem(),
@@ -193,17 +198,8 @@ pub(super) fn lost_save_folder(
     let crate::OutputLocation::Directory(path) = &plan.sources().request.output else {
         return None;
     };
-    if !matches!(
-        item.error.phase(),
-        ErrorPhase::Stage
-            | ErrorPhase::Write
-            | ErrorPhase::Sync
-            | ErrorPhase::Publish
-            | ErrorPhase::Address
-    ) && item.error.code() != ErrorCode::ExistingSyncFailed
-    {
-        return None;
-    }
+    // Any failure can end work before the next destination qualification.
+    plan.sources().output.as_ref()?;
     let root_error = plan.rebind_output_root().err()?;
     item.error = item.error.clone().for_lost_save_folder(path.clone());
     Some(root_error)
@@ -560,15 +556,7 @@ fn reconcile_winner<'a>(
             cleanup,
         ));
     }
-    match inspect_existing(
-        plan,
-        index,
-        source,
-        &context.source_ids,
-        &context.output_candidates,
-        control,
-        data,
-    ) {
+    match inspect_existing(plan, index, source, context, control, data) {
         Ok(Inspection::Matching(matched)) => {
             resynchronize_item(plan, index, source, *matched, context, control, data)
         }
@@ -982,15 +970,7 @@ mod tests {
             let source = bind_source(&plan, 0, &control).unwrap();
             let data = metadata(&source);
             assert!(matches!(
-                inspect_existing(
-                    &plan,
-                    0,
-                    &source,
-                    &context.source_ids,
-                    &context.output_candidates,
-                    &control,
-                    data
-                ),
+                inspect_existing(&plan, 0, &source, &context, &control, data),
                 Ok(Inspection::Missing(_))
             ));
             let contents = if identical {

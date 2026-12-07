@@ -1249,3 +1249,119 @@ fn existing_file_sync_failure_stops_the_run_only_when_the_save_folder_is_lost() 
         }
     }
 }
+
+#[cfg(unix)]
+fn fail_existing_read<const REMOVE: bool, const REPLACE: bool>(
+    plan: &DestinationPlan<'_>,
+    _: &BoundFile,
+    _: &mut [u8],
+    offset: u64,
+) -> std::io::Result<usize> {
+    assert_eq!(offset, 0);
+    if REMOVE {
+        let crate::OutputLocation::Directory(path) = &plan.sources().request.output else {
+            panic!("Expected a chosen save folder");
+        };
+        fs::rename(path, path.with_file_name("moved")).unwrap();
+        if REPLACE {
+            fs::create_dir(path).unwrap();
+        }
+    }
+    Err(std::io::Error::from_raw_os_error(libc::EIO))
+}
+
+#[cfg(unix)]
+#[test]
+fn existing_copy_read_failure_stops_check_and_create_only_when_the_save_folder_is_lost() {
+    struct ReadFailureSink(Option<Identity>);
+
+    impl EventSink for ReadFailureSink {
+        fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
+            if let Event::Item(event) = event {
+                assert_eq!(event.index, 0);
+                let ItemResult::Failed(item) = &event.result else {
+                    panic!("Expected an existing-copy read failure");
+                };
+                assert_eq!(
+                    (item.error().code(), item.error().phase()),
+                    (ErrorCode::ReadFailed, ErrorPhase::Existing)
+                );
+                assert_eq!(
+                    item.error()
+                        .native_error()
+                        .and_then(std::io::Error::raw_os_error),
+                    Some(libc::EIO)
+                );
+                let observed = item.existing().expect("The existing copy was opened");
+                assert_eq!(observed.bytes_equal, None);
+                assert!(!observed.stable);
+                assert_eq!(observed.address, AddressState::NotChecked);
+                assert!(observed.file_sync.is_none());
+                assert!(observed.namespace_sync.receipt.is_none());
+                assert!(self.0.replace(observed.identity.unwrap()).is_none());
+            }
+            Ok(())
+        }
+    }
+
+    for mode in [RunMode::DryRun, RunMode::Create] {
+        for (lose_output, read_existing) in [
+            (false, fail_existing_read::<false, false> as _),
+            (true, fail_existing_read::<true, false> as _),
+            (true, fail_existing_read::<true, true> as _),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let source = root.path().join("a.eml");
+            let output = root.path().join("out");
+            fs::create_dir(&output).unwrap();
+            let bytes = b"Subject: example\r\n\r\nbody\r\n";
+            let copy = "a.no-attachments.eml";
+            fs::write(&source, bytes).unwrap();
+            fs::write(output.join(copy), bytes).unwrap();
+            let identity = BoundDirectory::open(&output)
+                .unwrap()
+                .observe_child(std::ffi::OsStr::new(copy))
+                .unwrap()
+                .identity;
+            let request = RunRequest::from_absolute(
+                vec![source],
+                crate::OutputLocation::Directory(output.clone()),
+                mode,
+            )
+            .unwrap();
+            let mut sink = ReadFailureSink(None);
+            let result = run_inner(
+                &request,
+                &RunControl::default(),
+                &mut sink,
+                false,
+                &PublicationChecks {
+                    read_existing,
+                    ..PublicationChecks::default()
+                },
+            )
+            .unwrap();
+            if lose_output {
+                let error = result
+                    .run_error()
+                    .expect("A lost save folder must stop the run");
+                assert_eq!(
+                    (error.code(), error.phase()),
+                    (ErrorCode::BindFailed, ErrorPhase::Existing)
+                );
+                assert_eq!(error.label(), "Save folder unavailable");
+                assert!(error.cleanup().is_none());
+                assert_eq!(
+                    fs::read(output.with_file_name("moved").join(copy)).unwrap(),
+                    bytes
+                );
+            } else {
+                assert!(result.run_error().is_none());
+                assert_eq!(fs::read(output.join(copy)).unwrap(), bytes);
+            }
+            assert_eq!(sink.0, Some(identity));
+            assert_eq!(result.counts().failed(), 1);
+            assert_eq!(result.counts().not_processed(), 0);
+        }
+    }
+}

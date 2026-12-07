@@ -9,7 +9,7 @@
 - FAT32, exFAT and other drives without no-overwrite renames are refused before their emails are prepared, including drives mounted inside the save folder.
 - Check predicts filesystem and folder refusals without writing. It can mark identical copies in unwritable subfolders for verification on a filesystem already admitted for the run.
 - Create stops writing in a folder when probe or copy cleanup leaves residue or cannot be confirmed. Work in other folders can continue.
-- If a selected source or save folder disappears mid-run, processing stops with one folder-level error. Results and any in-flight sync or cleanup receipts stay with their emails.
+- If a selected source or save folder disappears mid-run, processing stops with one folder-level error. Results, in-flight copy observations and receipts stay with their emails.
 - Check and Create use the same headline for save-folder refusals. Headline counts are grouped and distinguish saved copies, unchanged copies, failures and results that need checking.
 - The app gives screen readers separate phrases for the email name, status and attachment count.
 - Concurrent runs verify identical winning copies and report other occupants at the copy name as conflicts.

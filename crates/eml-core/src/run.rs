@@ -28,6 +28,8 @@ struct RunContext {
     #[cfg(test)]
     after_destination_sync: fn(&DestinationPlan<'_>, usize),
     #[cfg(test)]
+    read_existing: fn(&DestinationPlan<'_>, &BoundFile, &mut [u8], u64) -> std::io::Result<usize>,
+    #[cfg(test)]
     existing_file_sync:
         fn(&DestinationPlan<'_>, &crate::ComparedExisting) -> crate::fs::SyncReceipt,
 }
@@ -43,6 +45,8 @@ impl RunContext {
             after_staging: |_, _| {},
             #[cfg(test)]
             after_destination_sync: |_, _| {},
+            #[cfg(test)]
+            read_existing: |_, file, buffer, offset| file.read_at(buffer, offset),
             #[cfg(test)]
             existing_file_sync: |_, compared| compared.sync_file(),
         }
@@ -224,15 +228,7 @@ fn execute_prepared<'a>(
             existing: None,
         });
     }
-    let inspection = match inspect_existing(
-        plan,
-        index,
-        source,
-        &context.source_ids,
-        &context.output_candidates,
-        control,
-        data,
-    ) {
+    let inspection = match inspect_existing(plan, index, source, context, control, data) {
         Ok(value) => value,
         Err(error) => return ItemResult::Failed(error),
     };
@@ -390,6 +386,7 @@ fn run_inner(
     {
         context.after_staging = publication_checks.after_staging;
         context.after_destination_sync = publication_checks.after_destination_sync;
+        context.read_existing = publication_checks.read_existing;
         context.existing_file_sync = publication_checks.existing_file_sync;
     }
     let probe_refusal = if outcome.run_error.is_none()
@@ -547,10 +544,13 @@ fn finish_item(
         return emit_item(plan, index, result, outcome, sink);
     };
     outcome.run_error = Some(error);
-    // Keep settled results and actual receipts when the run stops.
+    // Keep settled results, actual receipts, and existing-copy observations on save-folder loss.
     let retain = match &result {
         ItemResult::Planned(_) => false,
-        ItemResult::Failed(item) => item_touched_destination(item),
+        ItemResult::Failed(item) => {
+            item_touched_destination(item)
+                || (item.error().is_lost_save_folder() && item.existing().is_some())
+        }
         ItemResult::Created(..) | ItemResult::UpToDate(..) => true,
     };
     if retain {
