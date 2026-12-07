@@ -5,8 +5,9 @@ The workspace manifest owns the only maintained release version;
 The CLI and GUI accept `--help` for usage and `--version` for version information.
 Their version output retains a supplied full source revision. About uses its first
 12 characters. There is no separate manually maintained build counter.
-The compiler comes from rust-toolchain.toml and developer tools from xtask/tools.toml. Distribution requires native platform
-linkers; macOS uses Command Line Tools rather than a full Xcode installation.
+Distribution requires native platform linkers. On macOS, install Command Line
+Tools. The repository pins the [Rust toolchain](../rust-toolchain.toml) and the
+[developer tools](../xtask/tools.toml).
 
 ## Upgrade Slint
 
@@ -27,15 +28,22 @@ filenames and containing its own attribution, license links and upstream source 
 
 ## Build and inspect locally
 
+Use local builds to investigate packaging or smoke failures. Use the tagged
+Release workflow's downloads for the public release checks.
+
 ```sh
+set -eu
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
+dist=$(mktemp -d)
 for mac_arch in aarch64 x86_64; do
-  cargo xtask dist --cli --app --target "$mac_arch-apple-darwin" --out target/dist
+  cargo xtask dist --cli --app --target "$mac_arch-apple-darwin" --out "$dist"
 done
+printf 'Archives: %s\n' "$dist"
 ```
 
-Run the exact-archive checks on the matching Mac. The example selects Apple
-Silicon. On Intel set `mac_arch=x86_64` and `mac_macho_arch=x86_64`; each
+Run the exact-archive checks on the matching Mac. Set `dist` to the archive
+directory if you are using a different shell or Mac. The example selects Apple
+Silicon. On Intel set `mac_arch=x86_64` and `mac_macho_arch=x86_64`. Each
 architecture needs its own native run. The checks reject wrong-CPU or
 multi-architecture binaries and a Rosetta-translated shell before execution.
 
@@ -44,23 +52,27 @@ set -eu
 mac_arch=aarch64
 mac_macho_arch=arm64
 mac_target="$mac_arch-apple-darwin"
-mkdir -p "target/smoke/$mac_arch"
-tar -xzf target/dist/emlattachmentremover-*-macos-"$mac_arch".tar.gz -C "target/smoke/$mac_arch"
-ditto -x -k target/dist/emlattachmentremover-gui-*-macos-"$mac_arch".zip "target/smoke/$mac_arch"
-host_arch=$(uname -m)
-test "$host_arch" = "$mac_macho_arch"
-translated=$(sysctl -in sysctl.proc_translated)
-test "$translated" != "1"
-cli_arch=$(lipo -archs "target/smoke/$mac_arch/emlattachmentremover")
-test "$cli_arch" = "$mac_macho_arch"
+smoke=$(mktemp -d)
+app="$smoke/EML Attachment Remover.app"
+cli="$smoke/emlattachmentremover"
+tar -xzf "$dist"/emlattachmentremover-*-macos-"$mac_arch".tar.gz -C "$smoke"
+ditto -x -k "$dist"/emlattachmentremover-gui-*-macos-"$mac_arch".zip "$smoke"
+test "$(uname -m)" = "$mac_macho_arch"
+test "$(sysctl -in sysctl.proc_translated)" != "1"
+test "$(lipo -archs "$cli")" = "$mac_macho_arch"
 revision=$(git rev-parse HEAD)
-app_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "target/smoke/$mac_arch/EML Attachment Remover.app/Contents/Info.plist")
-cli_version=$("target/smoke/$mac_arch/emlattachmentremover" --version)
-test "$cli_version" = "emlattachmentremover $app_version ($revision)"
-scripts/smoke-cli.sh "target/smoke/$mac_arch/emlattachmentremover" tests/contract/mime
-EML_SOURCE_REVISION="$revision" MACOSX_DEPLOYMENT_TARGET=15.0 cargo build --locked --profile dist --target "$mac_target" -p eml-gui --bin eml-gui-document-probe --features desktop
+app_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
+test "$("$cli" --version)" = "emlattachmentremover $app_version ($revision)"
+scripts/smoke-cli.sh "$cli" tests/contract/mime
+
+deployment_target=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")
+EML_SOURCE_REVISION="$revision" MACOSX_DEPLOYMENT_TARGET="$deployment_target" \
+  cargo build --locked --profile dist --target "$mac_target" -p eml-gui --bin eml-gui-document-probe --features desktop
 cargo_artifacts=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
-EML_SOURCE_REVISION="$revision" scripts/smoke-macos-app.sh "target/smoke/$mac_arch/EML Attachment Remover.app" tests/contract/mime/inputs/01-gmail-attachment.eml "$cargo_artifacts/$mac_target/dist/eml-gui-document-probe" "$mac_macho_arch"
+EML_SOURCE_REVISION="$revision" scripts/smoke-macos-app.sh "$app" \
+  tests/contract/mime/inputs/01-gmail-attachment.eml \
+  "$cargo_artifacts/$mac_target/dist/eml-gui-document-probe" "$mac_macho_arch"
+printf 'Extracted archives: %s\n' "$smoke"
 ```
 
 Distribution uses the `dist` Cargo profile: checked release arithmetic, Thin LTO,
@@ -146,85 +158,89 @@ runtime dependency on the other repository.
 
 ## CI and owner release steps
 
-Public release requires two successful workflows at the same final merged `main`
-commit: automatic [CI](../.github/workflows/ci.yml) for the full merge gate, and
-[Release](../.github/workflows/release.yml) on its version tag for archive
-qualification and the draft. Release does not invoke the CI workflow. The tag
-build may run in parallel with automatic main CI; publish the draft only after
-both succeed for that exact commit. A separate branch build rehearsal is not
-required before the tag build.
+1. Confirm the workspace version and review the release notes. Move the
+   `Unreleased` bullets into a single dated `## [VERSION] - YYYY-MM-DD` entry
+   and leave an empty `Unreleased` above it. The draft uses that entry from the
+   tagged commit as its release notes.
+2. Merge the reviewed release commit into `main`. Tag that exact merged commit
+   as `vVERSION` and push the tag. Merge starts automatic main CI, and pushing
+   the tag starts archive qualification. The runs can proceed in parallel.
+   Track both by commit SHA. A branch build or a manually dispatched CI run
+   adds another run and does not qualify the tagged assets.
+   [CI workflow](../.github/workflows/ci.yml) · [Release workflow](../.github/workflows/release.yml)
+3. Complete the manual Mac checks below using the tagged Release workflow's
+   app archives. Start as soon as the build jobs upload the archives while
+   downstream jobs run. Once the draft is available, compare the archives
+   you tested with the corresponding draft assets by SHA-256.
+4. Confirm successful main CI and tagged Release runs for the same commit.
+   Review the draft, its notes and the complete asset set. Verify the draft's
+   checksums and attestations.
+5. Publish the existing draft as the stable release from GitHub Releases or
+   with `gh release edit "$tag" --draft=false --latest`. Confirm the public
+   release points to the intended tag and includes the qualified assets.
 
-The [release workflow](../.github/workflows/release.yml) builds archives once,
-smokes those exact bytes, and runs the Apple Silicon CLI/app on macos-15 and the
-Intel CLI/app on macos-15-intel. CLI smoke compares every MIME fixture with its
-golden bytes or expected refusal and checks original bytes. App smoke verifies
-signatures and the exact single CPU architecture, launches with two selected paths
-and requests idle Quit without writing copies, and rejects a Helpers directory.
-CLI archives own their independent golden copy check. It does not automate Finder, Dock, file dialogs or other OS UI.
+Use the reviewed merged commit for `revision` and the matching version tag for
+`tag`. These commands inspect only the main push and tag push runs for that
+commit.
 
-The floor smoke also runs [the native document-event probe](../scripts/smoke-macos-document-event.sh),
-which requires Python 3 (standard library only; tested with 3.9 and 3.15).
-After the exact archive checks, it makes a separate ad hoc signed copy with an
-isolated bundle identifier and a recording runner that executes real core in
-process and refuses create requests. The separate `eml-gui-document-probe` test
-binary uses the same native startup and the controller's single runner seam. Its
-source identity must match the production app. It is never packaged or released. The first check establishes startup;
-one `open -a` delivery must then produce a request containing both native paths.
-The probe checks source preservation and unregisters its temporary bundle. It
-stays outside the merge gate and does not replace manual Dock acceptance.
-Pass the matching probe binary as its third argument. The release workflow builds
-a separate matching probe for each Mac target, deriving its minimum OS from the
-app plist. Product artifact selection explicitly excludes this fixture. Passing
-`--omit-delivery` to the probe is a negative control: it must fail because no
-second request arrives. There are no delivery retries.
+```sh
+gh run list --workflow ci.yml --branch main --event push --commit "$revision"
+gh run list --workflow release.yml --branch "$tag" --event push --commit "$revision"
+```
 
-A branch `workflow_dispatch` builds, smokes and uploads archives and SHA256SUMS.
-The checksum job requires exactly nine archives: six CLI archives (macOS, Linux
-and Windows, each for both CPUs), two macOS app ZIPs and matching vendored source. The
-architecture-matched document probes are separate test artifacts and are excluded
-from this set. The checksum job also stages both standalone installers, producing
-an eleven-entry manifest. All six native installer jobs consume those checksum-bound
-files. After they pass, the tag-only draft job downloads the complete set and
-checks every manifest entry before attestation and drafting.
-Producer archives and CLI extraction folders use runner-temporary directories
-outside restored Cargo caches. A branch run skips attestation and draft-release
-creation. On an existing `v*` tag, successful
-build/floor jobs also attest artifacts and create a draft GitHub release using
-`--verify-tag`. Draft notes come from the dated `CHANGELOG.md` entry matching the
-tag version in the checked-out release commit, passed through `--notes-file`.
-A missing, duplicate, undated or whitespace-only entry fails before attestation
-or draft creation. The workflow never creates tags. Publishing the draft is an
-owner action. Caches restore on producers; only main can save caches.
+The tagged Release workflow builds nine archives. Six are CLI archives for
+macOS, Linux and Windows on both supported CPUs. Two are Mac app ZIPs. The
+ninth is the matching vendored Corresponding Source archive. It stages both
+standalone installers and hashes the eleven files into `SHA256SUMS`. All six
+native installer jobs qualify those same files. The draft job verifies the
+manifest again and attests all twelve assets, including `SHA256SUMS`, before
+creating the draft. The workflow uses an existing tag. Branch dispatches produce
+diagnostic build and smoke artifacts.
 
-Before the owner tags or publishes:
+The Release workflow smokes the exact Mac archives on `macos-15` and
+`macos-15-intel`, with native architecture, signature and source-identity
+checks. CLI smoke compares MIME fixtures against golden bytes or the expected
+refusal and checks original bytes. App smoke checks launch with operands and
+idle Quit without writing copies and rejects a `Helpers` directory.
 
-1. Confirm the intended source revision, version and release notes.
-   Move the reviewed `Unreleased` bullets into `## [VERSION] - YYYY-MM-DD`, leaving
-   an empty `Unreleased` section above it. Commit that entry before creating the
-   matching `vVERSION` tag; tag annotations do not supply the release notes.
-   Merge the release commit to `main`, then tag that exact commit. Before publishing
-   the draft, confirm its automatic main CI and tagged Release run both succeeded,
-   including native CI, all installer jobs and both macOS floor-smoke results.
-2. On Intel and Apple Silicon, manually check real window drag delivery, native
-   file/folder dialogs, automatic preview, Remove Attachments and destination selection,
-   keyboard navigation, appearance,
-   AboutSlint, Stop/Continue, busy Quit/Quit Now and exact report export. Check
-   Finder Open With for an email and a folder, Dock drops and launch-by-document. Check
-   non-Unicode/long paths and a realistic mailbox selection where practical.
-3. Review the software-renderer screenshots and retained upstream license texts.
-   Check the full icon at normal/high display scale. Real OS interaction and
-   visual review belong in this manual checklist, outside the merge gate.
-4. Verify downloaded archive checksums against SHA256SUMS. On macOS use
-   `shasum -a 256 -c SHA256SUMS`; on Linux use `sha256sum -c SHA256SUMS`.
-   GitHub artifact attestations can be checked with
-   `gh attestation verify <archive> --repo resoltico/EMLAttachmentRemover`.
-5. Test first launch of the downloaded ad hoc app using the
-   [README opening steps](../README.md#manual-downloads). Preserve corresponding AGPL source
-   availability and notices when redistributing.
+The floor smoke also runs a [native document-event probe](../scripts/smoke-macos-document-event.sh).
+It requires Python 3 and a separately built architecture-matched probe binary
+with the same source revision as the app. It launches an isolated, ad hoc
+signed copy with a recording runner that invokes real core in process and
+refuses create requests. After startup, one `open -a` delivery must produce a
+request with both native paths. The probe checks source preservation and
+unregisters its temporary bundle. It is a test artifact excluded from the
+release. Passing `--omit-delivery` must fail when the second request does not
+arrive. Manual Finder and Dock checks are separate.
 
-The scheduled Weekly workflow runs full fuzz and mutation campaigns once a week,
-separately from the merge gate. Only the owner may dispatch it manually. Development
-is limited to fuzz micro runs of at most 120 seconds (10 minutes total) and mutation
-runs of at most 60 selected mutants. See [CONTRIBUTING](../CONTRIBUTING.md) for commands.
-Intel Macs have their own builds and macOS 15 Intel archive smoke coverage.
-The full fuzz and mutation campaigns run on Ubuntu 26.04.
+### Verify the draft and test the Mac apps
+
+Download all twelve draft assets to a fresh directory. From that directory,
+use `shasum -a 256 -c SHA256SUMS` on macOS or `sha256sum --check --strict SHA256SUMS`
+on Linux. Check each asset's GitHub attestation, including the checksum manifest,
+against the expected repository, workflow, tag and revision.
+
+```sh
+set -eu
+for asset in ./*; do
+  gh attestation verify "$asset" --repo resoltico/EMLAttachmentRemover \
+    --signer-workflow resoltico/EMLAttachmentRemover/.github/workflows/release.yml \
+    --source-ref "refs/tags/$tag" --source-digest "$revision"
+done
+```
+
+On Intel and Apple Silicon, manually check the downloaded ad hoc app's
+[first launch](../README.md#manual-downloads) and these interactions:
+
+- Drop files onto the window and onto the Dock icon. Use Finder's Open With
+  for an email and a folder, including launch with the app closed.
+- Use the native selection dialogs, automatic preview, Remove Attachments and
+  destination selection. Check keyboard navigation and appearance.
+- Check About, its Slint notice and Licenses, Stop and Continue, busy Quit and
+  Quit Now, and exact report export. Exercise non-Unicode and long paths and
+  a realistic mailbox selection where practical.
+- Review the [software-renderer screenshots](gui-screenshots/README.md) and
+  upstream license material. Check the full icon at normal and high display
+  scale.
+
+Preserve corresponding AGPL source availability and notices when redistributing.
