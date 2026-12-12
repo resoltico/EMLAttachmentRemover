@@ -670,9 +670,20 @@ fn hidden_and_dot_count_once_and_system_alone_is_eligible() {
             .open(root.path().join(name))
             .unwrap();
     }
-    let req = request(root.path(), &[".", "hidden.eml"]);
+    let branch = root.path().join("private");
+    fs::create_dir_all(branch.join("out")).unwrap();
+    fs::write(branch.join("nested.eml"), b"Subject: test\n\nbody").unwrap();
+    assert!(
+        std::process::Command::new("attrib.exe")
+            .arg("+H")
+            .arg(&branch)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut req = request(root.path(), &[".", "hidden.eml"]);
     let found = collect_sources(&req, &RunControl::default()).unwrap();
-    assert_eq!(found.skipped().hidden, 2);
+    assert_eq!(found.skipped().hidden, 3);
     assert_eq!(found.items().len(), 2);
     assert!(
         found
@@ -686,6 +697,10 @@ fn hidden_and_dot_count_once_and_system_alone_is_eligible() {
             .iter()
             .any(|item| item.native_path().ends_with("hidden.eml"))
     );
+    drop(found);
+    req.output = OutputLocation::Directory(branch.join("out"));
+    let blocked = collect_sources(&req, &RunControl::default()).unwrap();
+    assert_eq!(blocked.state(), CollectionState::OutputOverlap);
 }
 
 #[test]
