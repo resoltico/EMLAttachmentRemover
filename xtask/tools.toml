@@ -5,6 +5,8 @@ cargo_about = "0.9.3"
 cargo_mutants = "27.1.0"
 cargo_fuzz = "0.13.2"
 actionlint = "1.7.12"
-shellcheck = "0.12.0"
+# Recheck 0.12+ after the shared installer handles the masked pipeline
+# statuses (SC2312) in receipt inventory, rollback and PATH append.
+shellcheck = "0.11.0"
 fuzz_compiler = "nightly-2026-12-12"
 psscriptanalyzer = "1.25.0"

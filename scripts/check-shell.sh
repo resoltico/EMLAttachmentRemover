@@ -9,4 +9,4 @@ while IFS= read -r -d '' path; do
   [[ ! -f "${path}" ]] || files+=("${path}")
 done < "${listing}"
 [[ ${#files[@]} -gt 0 ]] || { echo 'No shell inputs were discovered' >&2; exit 1; }
-shellcheck -- "${files[@]}"
+shellcheck --severity=style -- "${files[@]}"
