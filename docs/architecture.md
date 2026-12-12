@@ -227,7 +227,10 @@ geometry. `BatchPane` is a bounded viewport; its filled internal layout keeps
 responsive-column and scrollable-content constraints local to the pane.
 The list uses fixed 44 px virtual rows,
 centred cells and separators. The header reserves a 32 px summary line even when
-there is no problems chip. Band backgrounds span the window; content stays in a
+there is no problems chip. A refusal count has its own slot before the
+elidable supporting facts. The Removals column includes attachments and
+other removed content; core counts each reason separately from byte totals.
+Band backgrounds span the window; content stays in a
 centred column at most 980 px wide. Below 900 px the Size column and naming hint
 are hidden. The visible detail pane has a fixed preferred height of 200 px, capped
 at 30% of the window, keeps its actions beside the email name and scrolls its body

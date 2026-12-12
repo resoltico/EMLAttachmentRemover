@@ -641,6 +641,7 @@ impl crate::DesktopController {
             state: state.into(),
             editing: matches!(state, State::Checking | State::Ready),
             title: header.title.into(),
+            problem: header.problem.into(),
             summary: header.summary.into(),
             problems: header.problems.into(),
             banner: banner(&r.batch).into(),
