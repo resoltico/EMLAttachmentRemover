@@ -241,27 +241,32 @@ fn differing_existing_bytes_keep_the_comparison_and_fail_without_overwrite() {
     root.close().unwrap();
 }
 #[test]
-fn failed_explicit_root_emits_only_its_gapped_known_position() {
+fn failed_explicit_roots_emit_all_and_only_their_gapped_known_positions() {
     let root = root();
     fs::write(root.path().join("a.eml"), INPUT).unwrap();
     fs::write(root.path().join("b.eml"), INPUT).unwrap();
     let mut sink = Sink::default();
     let outcome = dry_run(
-        &request(root.path(), &["a.eml", "missing.eml", "b.eml"], None),
+        &request(
+            root.path(),
+            &["a.eml", "missing.eml", "b.eml", "absent"],
+            None,
+        ),
         &RunControl::default(),
         &mut sink,
     )
     .unwrap();
-    assert_eq!(outcome.total(), 3);
+    assert_eq!(outcome.total(), 4);
     assert!(!outcome.collection_complete());
     assert_eq!(
         outcome.run_error().unwrap().code(),
         ErrorCode::InputAdmissionFailed
     );
-    assert_eq!(outcome.counts().failed(), 1);
+    assert_eq!(outcome.counts().failed(), 2);
     assert_eq!(outcome.counts().not_processed(), 2);
-    assert_eq!(sink.items.len(), 1);
-    assert_eq!(sink.items[0].index, 2);
+    assert_eq!(sink.items.len(), 2);
+    assert_eq!(sink.items[0].index, 1);
+    assert_eq!(sink.items[1].index, 3);
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
     root.close().unwrap();
 }
