@@ -963,8 +963,11 @@ fn cli_final_line_uses_shared_verdict_and_parts() {
                     } else {
                         Outcome::CopySaved
                     }),
-                    1,
-                    Some(eml_test_pdf_part_bytes()),
+                    eml_core::vocabulary::Removals {
+                        attachments: 1,
+                        other: 0,
+                        bytes: eml_test_pdf_part_bytes(),
+                    },
                 ),
                 (
                     Some(if dry {
@@ -972,13 +975,11 @@ fn cli_final_line_uses_shared_verdict_and_parts() {
                     } else {
                         Outcome::CopiedAsIs
                     }),
-                    0,
-                    None,
+                    Default::default(),
                 ),
                 (
                     Some(Outcome::Failed(eml_core::ErrorCode::Malformed)),
-                    0,
-                    None,
+                    Default::default(),
                 ),
             ],
             0,

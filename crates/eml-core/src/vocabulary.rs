@@ -1066,6 +1066,62 @@ pub fn part_name(part: &crate::RemovedPart) -> crate::display::DisplayText<'_> {
         crate::display::DisplayText::filename,
     )
 }
+/// Column heading for both attachments and other removed content.
+pub const REMOVALS: &str = "Removals";
+/// Counts and original section bytes, independent of copy size reduction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Removals {
+    /// Sections classified as attachments.
+    pub attachments: usize,
+    /// Other removed sections, including multipart epilogues.
+    pub other: usize,
+    /// Total entity-content bytes across both categories.
+    pub bytes: u64,
+}
+impl Removals {
+    /// Summarize in source order without changing the section evidence.
+    pub fn from_parts(parts: &[crate::RemovedPart]) -> Self {
+        use crate::RemovalReason::*;
+        let mut counts = Self::default();
+        for part in parts {
+            match part.reason {
+                Attachment => counts.attachments += 1,
+                RelatedResource | NonBodyPart | AfterMessageEnd => counts.other += 1,
+            }
+            counts.bytes += part.bytes;
+        }
+        counts
+    }
+    /// Shared row, spoken and aggregate counts.
+    pub fn counts(self) -> String {
+        if self.other == 0 {
+            return attachment_count(self.attachments);
+        }
+        let n = format_count(self.other);
+        let other = if self.other == 1 {
+            format!("{n} other removal")
+        } else {
+            format!("{n} other removals")
+        };
+        if self.attachments == 0 {
+            other
+        } else {
+            format!("{} and {other}", attachment_count(self.attachments))
+        }
+    }
+    /// Fallback chip when individual names are unavailable.
+    pub fn chip(counts: Option<Self>) -> String {
+        match counts {
+            None => "—".into(),
+            Some(Self {
+                attachments: 0,
+                other: 0,
+                ..
+            }) => "None".into(),
+            Some(counts) => counts.counts(),
+        }
+    }
+}
 /// Aggregate of human outcomes; no report or UI dependency.
 #[derive(Clone, Debug, Default)]
 pub struct BatchTotals {
@@ -1073,10 +1129,8 @@ pub struct BatchTotals {
     pub emails: usize,
     /// Counts by the single user outcome.
     pub counts: std::collections::BTreeMap<Outcome, usize>,
-    /// Attachments selected for removal or removed in qualified copies.
-    pub attachments: usize,
-    /// Bytes selected for removal or removed in qualified copies.
-    pub bytes_removed: u64,
+    /// Sections selected for removal or removed in qualified copies.
+    pub removals: Removals,
     /// Represented positions without an outcome because their interface failed.
     unclassified_failures: usize,
 }
@@ -1084,19 +1138,20 @@ impl BatchTotals {
     /// Aggregate accepted outcomes, metadata and remaining work without item events.
     /// Row-only projections pass zero; remaining work must not also appear as rows.
     pub fn from(
-        items: impl IntoIterator<Item = (Option<Outcome>, usize, Option<u64>)>,
+        items: impl IntoIterator<Item = (Option<Outcome>, Removals)>,
         unprocessed: usize,
     ) -> Self {
         let mut totals = Self::default();
-        for (outcome, parts, bytes) in items {
+        for (outcome, parts) in items {
             totals.emails += 1;
             let Some(outcome) = outcome else {
                 continue;
             };
             *totals.counts.entry(outcome).or_default() += 1;
             if matches!(outcome, Outcome::Ready | Outcome::CopySaved) {
-                totals.attachments += parts;
-                totals.bytes_removed += bytes.unwrap_or_default();
+                totals.removals.attachments += parts.attachments;
+                totals.removals.other += parts.other;
+                totals.removals.bytes += parts.bytes;
             }
         }
         totals.emails += unprocessed;
@@ -1142,7 +1197,7 @@ impl BatchTotals {
     pub fn removal_summary(&self, checking: bool) -> String {
         format!(
             "{} {}",
-            format_bytes(self.bytes_removed),
+            format_bytes(self.removals.bytes),
             if checking {
                 "would be removed"
             } else {
@@ -1190,10 +1245,10 @@ impl BatchTotals {
                 parts.push(outcome.count_label(count));
             }
         }
-        if checking && self.attachments > 0 {
-            parts.push(attachment_count(self.attachments));
+        if self.removals.attachments + self.removals.other > 0 {
+            parts.push(self.removals.counts());
         }
-        if self.bytes_removed > 0 {
+        if self.removals.bytes > 0 {
             parts.push(self.removal_summary(checking));
         }
         let remaining = self.count(Outcome::NotProcessed);
@@ -1733,14 +1788,14 @@ pub(super) fn request_path_error(
     }
 }
 
-/// Spoken label with separate sentences for the name, status, and attachment count.
-pub fn accessible_email_label(name: &str, status: &str, attachments: Option<usize>) -> String {
-    match attachments {
+/// Spoken label with separate sentences for the name, status and removal counts.
+pub fn accessible_email_label(name: &str, status: &str, removals: Option<Removals>) -> String {
+    match removals {
         Some(count) => {
-            let count = attachment_count(count);
+            let count = count.counts();
             format!("{name}. {status}. {count}.")
         }
-        None => format!("{name}. {status}. Attachment count is unknown."),
+        None => format!("{name}. {status}. Removals are unknown."),
     }
 }
 

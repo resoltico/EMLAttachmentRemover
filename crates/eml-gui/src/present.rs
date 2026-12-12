@@ -437,10 +437,7 @@ impl crate::DesktopController {
                         RowStatus::UnprocessedAfterFailure => Some(Outcome::NotProcessed),
                         _ => None,
                     },
-                    row.item.removed.len(),
-                    row.item
-                        .source_bytes
-                        .map(|_| row.item.removed.iter().map(|part| part.bytes).sum()),
+                    row.item.removals().unwrap_or_default(),
                 )
             }),
             0,
@@ -518,18 +515,14 @@ impl crate::DesktopController {
                     )
                 });
                 let size_text = row.size_text();
-                let attachment_count = row.item.source_bytes.map(|_| row.item.removed.len());
-                let description = wording::row_description(&folder, attachment_count, &size_text);
+                let removals = row.item.removals();
+                let description = format!("{folder}; {size_text}");
                 let accessible_label = eml_core::vocabulary::accessible_email_label(
                     &name,
                     row.spoken_status(),
-                    attachment_count,
+                    removals,
                 );
-                let attachments = match attachment_count {
-                    None => wording::UNKNOWN_ATTACHMENTS.into(),
-                    Some(0) => wording::NO_ATTACHMENTS_CHIP.into(),
-                    Some(count) => eml_core::vocabulary::attachment_count(count),
-                };
+                let removals_chip = eml_core::vocabulary::Removals::chip(removals);
                 EmailRow {
                     source_size: row
                         .item
@@ -561,7 +554,7 @@ impl crate::DesktopController {
                         .into(),
                     folder_suffix: folder.rsplit('/').next().unwrap_or(&folder).into(),
                     folder: folder.into(),
-                    chip1: names.first().cloned().unwrap_or(attachments).into(),
+                    chip1: names.first().cloned().unwrap_or(removals_chip).into(),
                     chip2: names.get(1).cloned().unwrap_or_default().into(),
                     more: if row.item.removed.len() > 2 {
                         format!("+{}", row.item.removed.len() - 2)
