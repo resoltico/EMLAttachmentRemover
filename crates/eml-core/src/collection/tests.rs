@@ -129,6 +129,14 @@ fn actual_uninspectable_entry_blocks_explicit_output_without_fabricating_root_fa
             assert_eq!(found.items().len(), 1);
             let error = found.run_error().unwrap();
             assert_eq!(error.code(), ErrorCode::BindFailed);
+            assert!(
+                error
+                    .discovery_path()
+                    .unwrap()
+                    .ends_with("source/z-removed")
+            );
+            assert!(error.explanation().contains("z-removed"));
+            assert!(error.explanation().contains("incomplete"));
             assert_eq!(error.phase(), ErrorPhase::Admission);
             assert_eq!(
                 error.native_error().unwrap().kind(),

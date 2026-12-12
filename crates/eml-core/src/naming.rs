@@ -62,10 +62,16 @@ pub fn copy_basename(source: &OsStr, max_units: usize) -> Result<OsString, Namin
     #[cfg(windows)]
     {
         use std::os::windows::ffi::{OsStrExt, OsStringExt};
-        Ok(OsString::from_wide(&copy_utf16(
-            &source.encode_wide().collect::<Vec<_>>(),
-            max_units,
-        )?))
+        let units = source.encode_wide().collect::<Vec<_>>();
+        let mut name = copy_utf16(&units, max_units)?;
+        if crate::fs::reserved(&name).map_err(|_| NamingError::InvalidComponent)? {
+            name = copy_utf16(&units, max_units - 1)?;
+            name.insert(0, u16::from(b'_'));
+        }
+        let name = OsString::from_wide(&name);
+        crate::fs::validate_component(&name, max_units)
+            .map_err(|_| NamingError::InvalidComponent)?;
+        Ok(name)
     }
 }
 
@@ -112,6 +118,15 @@ fn copy_utf16(source: &[u16], max_units: usize) -> Result<Vec<u16>, NamingError>
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn truncation_can_expose_a_device_stem() {
+        use super::*;
+        assert_eq!(
+            copy_basename(OsStr::new("CONifer.eml"), COPY_SUFFIX.len() + 3).unwrap(),
+            "_CO.no-attachments.eml"
+        );
+    }
     use super::*;
     #[test]
     fn names_use_the_final_extension_fallback_and_fixed_suffix_only() {

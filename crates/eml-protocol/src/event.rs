@@ -69,6 +69,8 @@ struct ErrorFields<'a> {
 }
 #[derive(Serialize)]
 struct RunErrorFields<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<PathValue<'a>>,
     #[serde(flatten)]
     error: ErrorFields<'a>,
     cleanup: Option<CleanupFields>,
@@ -417,6 +419,9 @@ fn summary(value: &RunOutcome) -> Summary<'_> {
         interrupted: value.interrupted(),
         collection_complete: value.collection_complete(),
         run_error: value.run_error().map(|value| RunErrorFields {
+            path: value
+                .discovery_path()
+                .map(|path| PathValue::new(path, path)),
             error: error(value, None),
             cleanup: value.cleanup().map(cleanup),
         }),

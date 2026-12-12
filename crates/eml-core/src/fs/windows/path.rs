@@ -56,6 +56,21 @@ fn structural_component(value: &[u16], maximum: usize) -> io::Result<()> {
 }
 fn component_units(value: &[u16], maximum: usize) -> io::Result<()> {
     structural_component(value, maximum)?;
+    if reserved(value)? {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, DeviceName));
+    }
+    Ok(())
+}
+#[derive(Debug)]
+pub(crate) struct DeviceName;
+impl std::fmt::Display for DeviceName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Windows reserves this name for a device")
+    }
+}
+impl std::error::Error for DeviceName {}
+
+pub(crate) fn reserved(value: &[u16]) -> io::Result<bool> {
     let mut end = value
         .iter()
         .position(|unit| *unit == 46)
@@ -66,18 +81,17 @@ fn component_units(value: &[u16], maximum: usize) -> io::Result<()> {
     let stem = &value[..end];
     for name in ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"] {
         if ordinal_eq(stem, name)? {
-            return Err(invalid());
+            return Ok(true);
         }
     }
-    if stem.len() == 4
+    Ok(stem.len() == 4
         && (ordinal_eq(&stem[..3], "COM")? || ordinal_eq(&stem[..3], "LPT")?)
-        && ((48..=57).contains(&stem[3]) || [0xb9, 0xb2, 0xb3].contains(&stem[3]))
-    {
-        return Err(invalid());
-    }
-    Ok(())
+        && ((48..=57).contains(&stem[3]) || [0xb9, 0xb2, 0xb3].contains(&stem[3])))
 }
-/// Validate one native component before an open/create, including generated
+pub(crate) fn literal_component(name: &OsStr) -> io::Result<()> {
+    structural_component(&name.encode_wide().collect::<Vec<_>>(), MAX_UNITS)
+}
+/// Validate one ordinary or generated component, including generated
 /// components after truncation. COM0/LPT0 and CLOCK$ are conservative exclusions
 /// in addition to documented reserved stems and console aliases.
 pub fn validate_component(value: &OsStr, maximum: usize) -> io::Result<()> {
@@ -134,6 +148,7 @@ fn inspect(path: &Path, verbatim: bool) -> io::Result<()> {
                 }
                 _ => return Err(invalid()),
             },
+            Component::Normal(name) if verbatim => literal_component(name)?,
             Component::Normal(name) => validate_component(name, MAX_UNITS)?,
             Component::CurDir | Component::ParentDir if verbatim => return Err(invalid()),
             _ => {}
@@ -332,6 +347,7 @@ pub(super) fn absolute(path: &Path) -> io::Result<PathBuf> {
         inspect(path, true)?;
         Ok(path.to_owned())
     } else {
+        inspect(path, false)?;
         extended(&full_path(path)?)
     }
 }

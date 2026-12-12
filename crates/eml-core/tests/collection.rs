@@ -636,16 +636,54 @@ fn explicit_generated_copy_suffix_does_not_skip_a_fifo() {
         rustix::fs::Mode::RUSR,
     )
     .unwrap();
-    let req = request(root.path(), &[fifo]);
+    fs::write(root.path().join("good.eml"), b"Subject: Test\n\nbody").unwrap();
+    let req = request(root.path(), &[fifo, "good.eml"]);
     let found = collect_sources(&req, &RunControl::default()).unwrap();
-    assert_eq!(found.state(), CollectionState::InputAdmissionFailed);
+    assert_eq!(found.state(), CollectionState::Collected);
+    assert!(found.collection_complete());
     assert_eq!(found.skipped().generated_copy, 0);
-    assert_eq!(displays(&found), [PathBuf::from(fifo)]);
+    assert_eq!(displays(&found), [fifo, "good.eml"].map(PathBuf::from));
     let CollectedObservation::Failed(error) = found.items()[0].observation() else {
         panic!("Expected a nonregular-source refusal");
     };
     assert_eq!(error.code(), ErrorCode::SourceNotRegular);
     assert_eq!(error.phase(), ErrorPhase::Admission);
+}
+
+#[cfg(windows)]
+#[test]
+fn hidden_and_dot_count_once_and_system_alone_is_eligible() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM};
+    let root = scratch();
+    for (name, flags) in [
+        (".both.eml", FILE_ATTRIBUTE_HIDDEN),
+        ("hidden.eml", FILE_ATTRIBUTE_HIDDEN),
+        ("visible.eml", FILE_ATTRIBUTE_SYSTEM),
+    ] {
+        fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .attributes(flags)
+            .open(root.path().join(name))
+            .unwrap();
+    }
+    let req = request(root.path(), &[".", "hidden.eml"]);
+    let found = collect_sources(&req, &RunControl::default()).unwrap();
+    assert_eq!(found.skipped().hidden, 2);
+    assert_eq!(found.items().len(), 2);
+    assert!(
+        found
+            .items()
+            .iter()
+            .any(|item| item.native_path().ends_with("visible.eml"))
+    );
+    assert!(
+        found
+            .items()
+            .iter()
+            .any(|item| item.native_path().ends_with("hidden.eml"))
+    );
 }
 
 #[test]

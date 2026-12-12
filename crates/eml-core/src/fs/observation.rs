@@ -95,6 +95,8 @@ pub enum EntryKind {
 /// Metadata observation, revalidated through a later held handle before processing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EntryObservation {
+    /// Windows Hidden attribute from the observed handle, independent of spelling.
+    pub hidden: bool,
     /// Physical native object identity.
     pub identity: Identity,
     /// Native kind, not derived from filename extension.

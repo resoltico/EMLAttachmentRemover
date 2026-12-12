@@ -82,6 +82,12 @@ impl WorkingContext {
                 .observe_selected(&self.paths.resolve(expression)?)?)
         }
     }
+    pub(super) fn inspect_operand(
+        &self,
+        operand: &Path,
+    ) -> Result<EntryObservation, crate::fs::InspectionFailure> {
+        self.cwd.inspect_selected(operand)
+    }
     pub(super) fn directory(&self, expression: &Path) -> Result<BoundDirectory, SelectionError> {
         #[cfg(unix)]
         {
@@ -251,7 +257,7 @@ mod tests {
         assert!(
             context
                 .operand(Path::new(r"\\?\C:\owned"), Path::new("NUL.eml"))
-                .is_err()
+                .is_ok()
         );
         drop(context);
         fixture.close().unwrap();

@@ -43,6 +43,9 @@ pub enum DestinationObservation {
 /// publication receipt, stable absence promise or writable capability.
 pub struct DestinationInfo {
     native: PathBuf,
+    route: PathBuf,
+    #[cfg(windows)]
+    sensitive: Option<bool>,
     unbound_parents: usize,
     limit: usize,
     existing_prefix: Vec<Identity>,
@@ -72,24 +75,6 @@ impl DestinationInfo {
     }
     fn all_parents_observed(&self) -> bool {
         self.unbound_parents == 0
-    }
-    fn reservation_tail(&self) -> OsString {
-        if self.existing_prefix.is_empty() {
-            return self.native.as_os_str().to_owned();
-        }
-        let mut parts: Vec<_> = self
-            .native
-            .components()
-            .rev()
-            .take(self.unbound_parents + 1)
-            .collect();
-        parts.reverse();
-        parts
-            .into_iter()
-            .fold(PathBuf::new(), |tail, component| {
-                append(&tail, Path::new(component.as_os_str()))
-            })
-            .into_os_string()
     }
 }
 enum Row {
@@ -149,7 +134,7 @@ impl DestinationPlan<'_> {
         Some(display_destination(
             &self.sources,
             index,
-            &self.labels,
+            &info.route,
             info.basename(),
         ))
     }
@@ -166,10 +151,91 @@ impl DestinationPlan<'_> {
         self.error.as_ref()
     }
 }
-#[derive(PartialEq, Eq, Hash)]
-struct DestinationKey {
-    closest: Option<Identity>,
-    tail: OsString,
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Parent {
+    Bound(Identity),
+    Missing(usize),
+    Unavailable,
+}
+#[derive(Default)]
+struct Reservations {
+    edges: HashMap<(Parent, OsString), usize>,
+    claims: Vec<Claims>,
+}
+#[derive(Default)]
+struct Claims {
+    files: Vec<usize>,
+    mirrors: Vec<usize>,
+    #[cfg(windows)]
+    owner: Option<(usize, OsString)>,
+    merged: bool,
+}
+impl Reservations {
+    // Intern each missing edge once. A mirror shared by many rows must not
+    // cause repeated scans of that group for each descendant.
+    fn reserve(&mut self, plan: &DestinationPlan<'_>, index: usize, info: &DestinationInfo) {
+        let mut parent = info
+            .existing_prefix
+            .first()
+            .copied()
+            .map_or(Parent::Unavailable, Parent::Bound);
+        let item = &plan.sources.items()[index];
+        let original = plan
+            .labels
+            .get(&item.root)
+            .and_then(Option::as_deref)
+            .into_iter()
+            .chain(
+                item.relative_path()
+                    .parent()
+                    .into_iter()
+                    .flat_map(Path::iter),
+            );
+        for (depth, (name, _source)) in info.route.iter().zip(original).enumerate() {
+            let next = info.existing_prefix.get(depth + 1).copied();
+            // Existing mirrors are identified by the child itself, even via aliases.
+            let key = match next {
+                Some(id) => (Parent::Bound(id), OsString::new()),
+                None => (parent, info.key(name)),
+            };
+            let edge = self.edge(key);
+            let claims = &mut self.claims[edge];
+            claims.mirrors.push(index);
+            #[cfg(windows)]
+            {
+                let owner = claims
+                    .owner
+                    .get_or_insert_with(|| (item.root, _source.to_owned()));
+                claims.merged |= owner.0 != item.root || owner.1 != _source;
+            }
+            parent = next.map_or(Parent::Missing(edge), Parent::Bound);
+        }
+        let edge = match info.observation {
+            DestinationObservation::Present(entry) if entry.kind == EntryKind::Directory => {
+                self.edge((Parent::Bound(entry.identity), OsString::new()))
+            }
+            _ => self.edge((parent, info.key(info.basename()))),
+        };
+        self.claims[edge].files.push(index);
+    }
+    fn edge(&mut self, key: (Parent, OsString)) -> usize {
+        *self.edges.entry(key).or_insert_with(|| {
+            self.claims.push(Claims::default());
+            self.claims.len() - 1
+        })
+    }
+}
+impl DestinationInfo {
+    fn key(&self, name: &OsStr) -> OsString {
+        #[cfg(windows)]
+        {
+            crate::fs::reservation_name(name, self.sensitive)
+        }
+        #[cfg(unix)]
+        {
+            name.to_owned()
+        }
+    }
 }
 
 struct PlanningFailure {
@@ -227,7 +293,7 @@ pub fn plan_destinations<'a>(
         return result;
     }
     let source_entries = SourceReservations::new(&result.sources);
-    let mut reservations: HashMap<DestinationKey, Vec<usize>> = HashMap::new();
+    let mut reservations = Reservations::default();
     let mut blocked: HashMap<Identity, Vec<usize>> = HashMap::new();
     for index in 0..result.records.len() {
         if control.is_stopped() {
@@ -284,33 +350,23 @@ pub fn plan_destinations<'a>(
             conflicts.extend(members.into_iter().chain(others.iter().copied()));
         }
     }
-    for contenders in reservations
-        .values()
-        .chain(existing.values())
-        .filter(|group| group.len() > 1)
-    {
+    for contenders in existing.values().filter(|group| group.len() > 1) {
         conflicts.extend(contenders.iter().copied());
     }
-    for (key, contenders) in &reservations {
-        for parent in Path::new(&key.tail)
-            .ancestors()
-            .skip(1)
-            .filter(|parent| !parent.as_os_str().is_empty())
+    for claims in reservations.claims {
+        if claims.merged
+            || claims.files.len() > 1
+            || (!claims.files.is_empty() && !claims.mirrors.is_empty())
         {
-            let ancestor = DestinationKey {
-                closest: key.closest,
-                tail: parent.as_os_str().to_owned(),
-            };
-            if let Some(other) = reservations.get(&ancestor) {
-                conflicts.extend(contenders.iter().chain(other).copied());
-            }
+            conflicts.extend(claims.files);
+            conflicts.extend(claims.mirrors);
         }
     }
     for index in conflicts {
         let error = OperationFailure::new(
             ErrorCode::DestinationCollision,
             ErrorPhase::Admission,
-            "Distinct sources contend for the same destination edge or identity",
+            "Distinct sources may share a destination name, mirror or identity",
         );
         match &mut result.records[index].0 {
             Row::Known { failure, .. } => *failure = Some(error),
@@ -329,7 +385,7 @@ impl DestinationPlan<'_> {
         index: usize,
         planned: (DestinationInfo, PathBuf, Option<OperationFailure>),
         source_entries: &SourceReservations,
-        reservations: &mut HashMap<DestinationKey, Vec<usize>>,
+        reservations: &mut Reservations,
         control: &RunControl,
     ) -> bool {
         let (info, display, mut failure) = planned;
@@ -365,13 +421,9 @@ impl DestinationPlan<'_> {
             self.state = DestinationPlanState::Interrupted;
             return false;
         }
-        let key = DestinationKey {
-            closest: info.closest_parent(),
-            tail: info.reservation_tail(),
-        };
         // Keep valid keys even if inspection/binding rejected the item.
         // All contenders become collisions in a separate complete pass.
-        reservations.entry(key).or_default().push(index);
+        reservations.reserve(self, index, &info);
         // Presence is an observation, never inferred from failure=None.
         if let DestinationObservation::Present(observed) = info.observation
             && observed.kind != EntryKind::File
@@ -599,7 +651,7 @@ fn mirrored_route(
     sources: &CollectedSources<'_>,
     index: usize,
     labels: &HashMap<usize, Option<OsString>>,
-) -> PathBuf {
+) -> Result<PathBuf, OperationFailure> {
     let item = &sources.items()[index];
     let mut route = PathBuf::new();
     if item.origin() == SourceOrigin::Walked {
@@ -608,18 +660,34 @@ fn mirrored_route(
             .expect("walked root label frozen before destination")
             .as_deref()
         {
-            route = append(&route, Path::new(label));
+            route.push(mirror_name(label)?);
         }
         if let Some(parent) = item.relative_path().parent() {
-            route = append(&route, parent);
+            for name in parent.iter() {
+                route.push(mirror_name(name)?);
+            }
         }
     }
-    route
+    Ok(route)
+}
+fn mirror_name(name: &OsStr) -> Result<OsString, OperationFailure> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        if crate::fs::reserved(&name.encode_wide().collect::<Vec<_>>()).map_err(|e| {
+            native_failure(ErrorPhase::Admission, "Mirror name could not be checked", e)
+        })? {
+            let mut escaped = OsString::from("_");
+            escaped.push(name);
+            return Ok(escaped);
+        }
+    }
+    Ok(name.to_owned())
 }
 fn display_destination(
     sources: &CollectedSources<'_>,
     index: usize,
-    labels: &HashMap<usize, Option<OsString>>,
+    route: &Path,
     basename: &OsStr,
 ) -> PathBuf {
     match &sources.request.output {
@@ -630,10 +698,7 @@ fn display_destination(
                 Path::new(basename),
             )
         }
-        OutputLocation::Directory(root) => append(
-            root,
-            &append(&mirrored_route(sources, index, labels), Path::new(basename)),
-        ),
+        OutputLocation::Directory(root) => append(root, &append(route, Path::new(basename))),
     }
 }
 // A spelling-only prediction has no observed root and cannot be acquired for writing.
@@ -647,7 +712,8 @@ fn plan_unavailable(
     if source.origin() == SourceOrigin::Walked && !labels.contains_key(&source.root) {
         labels.insert(source.root, root_label(sources, source.root)?);
     }
-    let route = mirrored_route(sources, index, labels);
+    let route = mirrored_route(sources, index, labels)?;
+    validate_mirrors(&route, 255)?;
     let basename = copy_basename(
         source
             .native_path()
@@ -663,11 +729,14 @@ fn plan_unavailable(
         )
     })?;
     let native = native_destination_path(sources, index, &route, &basename)?;
-    let display = display_destination(sources, index, labels, &basename);
+    let display = display_destination(sources, index, &route, &basename);
     Ok((
         DestinationInfo {
             native,
             unbound_parents: route.components().count() + 1,
+            route,
+            #[cfg(windows)]
+            sensitive: None,
             limit: 255,
             existing_prefix: Vec::new(),
             observation: DestinationObservation::Unobserved,
@@ -698,7 +767,7 @@ fn plan_one(
             {
                 entry.insert(root_label(sources, item.root)?);
             }
-            route = mirrored_route(sources, index, labels);
+            route = mirrored_route(sources, index, labels)?;
             sources
                 .output
                 .as_ref()
@@ -744,15 +813,10 @@ fn plan_one(
             io::Error::new(io::ErrorKind::InvalidInput, error),
         )
     })?;
-    #[cfg(windows)]
-    crate::fs::validate_component(&basename, limit).map_err(|error| {
-        native_failure(
-            ErrorPhase::Admission,
-            "Copy name is unsupported after truncation",
-            error,
-        )
-    })?;
-    let display = display_destination(sources, index, labels, &basename);
+    if missing {
+        validate_mirrors(&route, limit)?;
+    }
+    let display = display_destination(sources, index, &route, &basename);
     let native = native_destination_path(sources, index, &route, &basename)?;
     let observation = if missing {
         DestinationObservation::MissingParent
@@ -775,6 +839,9 @@ fn plan_one(
         DestinationInfo {
             native,
             unbound_parents,
+            route,
+            #[cfg(windows)]
+            sensitive: directory.case_sensitive(),
             limit,
             existing_prefix: prefix,
             observation,
@@ -782,6 +849,19 @@ fn plan_one(
         display,
         failure,
     ))
+}
+fn validate_mirrors(_route: &Path, _limit: usize) -> Result<(), OperationFailure> {
+    #[cfg(windows)]
+    for name in _route.iter() {
+        crate::fs::validate_component(name, _limit).map_err(|e| {
+            native_failure(
+                ErrorPhase::Admission,
+                "Mirror name cannot fit the destination",
+                e,
+            )
+        })?;
+    }
+    Ok(())
 }
 fn native_destination_path(
     sources: &CollectedSources<'_>,
@@ -985,11 +1065,11 @@ impl DestinationInfo {
     }
 }
 impl DestinationPlan<'_> {
-    pub(super) fn mirror_route(&self, index: usize) -> PathBuf {
-        match self.sources.request.output {
-            OutputLocation::BesideSource => PathBuf::new(),
-            OutputLocation::Directory(_) => mirrored_route(&self.sources, index, &self.labels),
-        }
+    pub(super) fn mirror_route(&self, index: usize) -> &Path {
+        &self.records[index]
+            .destination()
+            .expect("planned destination")
+            .route
     }
     pub(super) fn rebind_root(
         &self,

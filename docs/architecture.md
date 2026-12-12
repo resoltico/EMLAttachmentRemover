@@ -72,13 +72,27 @@ Requests admit 4 MiB of native input path bytes. Collection also bounds work at
 A source is bounded by 256 MiB. MIME limits also bound entity count, nesting, headers, parameters and metadata; see
 [the source constants](../crates/eml-message/src/lib.rs) and [MIME policy](mime.md).
 
-Destination preflight groups exact native names, existing object identities and
+An unknown directory edge stops explicit-output processing even under a skipped
+branch. A handle or stat result proving a non-directory before a signature
+failure permits an item refusal. Neither the extension nor an enumeration hint
+proves that distinction. On Windows, Hidden is read from the observed handle.
+
+Destination preflight groups native names, existing object identities and
 file/mirror-prefix conflicts. All known contenders are refused. Explicit files
 are flat beneath an existing output root; walked files retain their selected-root
 and relative layout. Without an output root, copies stay beside sources. Names
 use `.no-attachments.eml`, shortening stems to native component limits without
 retry counters or hashes. Existing generated names and source aliases participate
 in conflict checks.
+
+Windows validates ordinary operands before normalization and keeps structurally
+validated extended DOS/UNC addresses literal. Copy and mirror components escape
+device stems with `_`, including after truncation. The plan freezes the route
+for display and execution. Reservations index existing directory identities and
+missing edges. Missing edges inherit the nearest held parent's case setting;
+unless `FileCaseSensitiveInfo` confirms sensitivity, Windows native uppercase
+keys group potential case aliases. Provider-specific mappings can differ from
+the host table. Publication still requires an atomic no-replace operation.
 
 Sources are opened read-only. A bounded read checks identity, size and modification
 time before and after. Preparation produces expected bytes without rewriting

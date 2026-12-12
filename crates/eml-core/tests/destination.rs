@@ -12,6 +12,43 @@ fn scratch() -> tempfile::TempDir {
     fs::create_dir_all(&parent).unwrap();
     tempfile::tempdir_in(parent).unwrap()
 }
+
+#[cfg(windows)]
+#[test]
+fn literal_mirrors_and_copy_names_cannot_merge_with_ordinary_names() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(temp.path()).unwrap();
+    for folder in ["in\\AUX", "in\\_AUX", "out"] {
+        fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    for source in ["AUX\\first", "_AUX\\second", "CON", "_CON", "good"] {
+        fs::write(
+            root.join(format!("in\\{source}.eml")),
+            b"Subject: test\n\nbody",
+        )
+        .unwrap();
+    }
+    let req = request(&root, &["in"], Some("out"));
+    let control = RunControl::default();
+    let plan = plan_destinations(collect_sources(&req, &control).unwrap(), &control);
+    assert_eq!(plan.records().len(), 5);
+    for row in plan.records() {
+        let path = row.destination().unwrap().native_path();
+        if path.ends_with("good.no-attachments.eml") {
+            assert!(row.failure().is_none());
+        } else {
+            assert!(
+                path.ends_with("_CON.no-attachments.eml")
+                    || path.parent().unwrap().ends_with("_AUX")
+            );
+            assert_eq!(
+                row.failure().unwrap().code(),
+                ErrorCode::DestinationCollision
+            );
+        }
+    }
+    assert!(!root.join("out\\in").exists());
+}
 fn request(root: &Path, paths: &[&str], output: Option<&str>) -> RunRequest {
     RunRequest {
         paths: paths.iter().map(PathBuf::from).collect(),

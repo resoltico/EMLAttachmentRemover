@@ -40,6 +40,9 @@ pub(super) enum FailureContext {
     LostSaveFolder(PathBuf),
     LostSourceFolder(PathBuf),
     WorkingFolder(PathBuf),
+    Discovery(PathBuf),
+    #[cfg(windows)]
+    DeviceName,
 }
 
 /// Typed operation failure, independent of output, publication or cleanup facts.
@@ -54,6 +57,27 @@ pub struct OperationFailure {
     cleanup: Option<Arc<crate::CleanupReceipt>>,
 }
 impl OperationFailure {
+    pub(super) fn at_discovery(mut self, path: PathBuf) -> Self {
+        self.context = FailureContext::Discovery(path);
+        self
+    }
+    /// Native selection or entry whose unresolved topology stopped discovery.
+    pub fn discovery_path(&self) -> Option<&std::path::Path> {
+        match &self.context {
+            FailureContext::Discovery(path) => Some(path),
+            _ => None,
+        }
+    }
+    #[cfg(windows)]
+    pub(super) fn device_name() -> Self {
+        let mut failure = Self::new(
+            ErrorCode::ReadFailed,
+            ErrorPhase::Admission,
+            "Windows reserves this name for a device; rename it or select its containing folder",
+        );
+        failure.context = FailureContext::DeviceName;
+        failure
+    }
     /// A frontend event/report adapter failed. This grants no publication facts
     /// and cannot erase receipts already observed before delivery ended.
     pub fn delivery(error: impl Into<Arc<io::Error>>) -> Self {

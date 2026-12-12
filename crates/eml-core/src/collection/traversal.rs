@@ -68,7 +68,11 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
     ) {
         self.unknown = true;
         if self.result.output.is_some() {
-            self.unverified(detail, error);
+            self.block_discovery(
+                root,
+                &suffix,
+                OperationFailure::io(ErrorCode::BindFailed, ErrorPhase::Admission, detail, error),
+            );
         } else {
             self.push(
                 root,
@@ -83,6 +87,22 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
             );
         }
     }
+    fn block_discovery(&mut self, root: usize, suffix: &Path, failure: OperationFailure) {
+        let expression = self.expression(root);
+        let path = self
+            .context()
+            .operand(expression, suffix)
+            .unwrap_or_else(|_| append(expression, suffix));
+        let Some(total) = path_total(self.result.path_bytes, 0, native_bytes(&path))
+            .filter(|_| validate_native_path(&path).is_ok())
+        else {
+            self.limit("Discovery failure path exceeds run bounds");
+            return;
+        };
+        self.result.path_bytes = total;
+        self.result.complete = false;
+        self.block(CollectionState::Unverified, failure.at_discovery(path));
+    }
     fn walk_entry(
         &mut self,
         root: usize,
@@ -95,15 +115,14 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
         if matches!(name.as_encoded_bytes(), b"." | b"..") {
             return;
         }
-        if eligible {
-            if name.as_encoded_bytes().starts_with(b".") {
+        let dot = name.as_encoded_bytes().starts_with(b".");
+        let generated = generated_copy_name(&name);
+        if self.result.output.is_none() && (dot || (!cfg!(windows) && generated)) {
+            if dot {
                 self.result.skipped.hidden += 1;
-            } else if generated_copy_name(&name) {
+            } else {
                 self.result.skipped.generated_copy += 1;
             }
-        }
-        let child_eligible = eligible && !skipped(&name);
-        if !child_eligible && self.result.output.is_none() {
             return;
         }
         let child_suffix = append(suffix, Path::new(&name));
@@ -111,15 +130,49 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
             self.limit("Discovered path exceeds native spelling bounds");
             return;
         }
-        let observed = match directory.observe_child(&name) {
-            Ok(observed) => observed,
-            Err(error) => {
+        let (hidden, observed) = match directory.inspect_child(&name) {
+            Ok(observed) => (observed.hidden, Ok(observed)),
+            Err(crate::fs::InspectionFailure::Leaf { error, hidden }) => (hidden, Err(error)),
+            Err(crate::fs::InspectionFailure::Unknown(error)) => {
                 self.discovery_error(
                     root,
                     child_suffix,
                     "Directory entry could not be inspected",
                     error,
                 );
+                return;
+            }
+        };
+        let hidden = dot || hidden;
+        if eligible {
+            if hidden {
+                self.result.skipped.hidden += 1;
+            } else if generated {
+                self.result.skipped.generated_copy += 1;
+            }
+        }
+        let child_eligible = eligible && !hidden && !generated;
+        if !child_eligible && self.result.output.is_none() {
+            return;
+        }
+        let observed = match observed {
+            Ok(entry) => entry,
+            Err(error) => {
+                if child_eligible && eml_name(&name) {
+                    self.push(
+                        root,
+                        child_suffix,
+                        SourceOrigin::Walked,
+                        CollectedObservation::Failed(OperationFailure::io(
+                            ErrorCode::ReadFailed,
+                            ErrorPhase::Collection,
+                            "File metadata could not be read",
+                            error,
+                        )),
+                    );
+                } else if child_eligible {
+                    self.result.skipped.other_extension += 1;
+                }
                 return;
             }
         };
@@ -194,7 +247,7 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                     "Discovered directory identity changed before descent",
                 );
                 if self.result.output.is_some() {
-                    self.block(CollectionState::Unverified, OperationFailure::new(
+                    self.block_discovery(root, &child_suffix, OperationFailure::new(
                                     ErrorCode::BindFailed, ErrorPhase::Admission,
                                     "Output separation could not be qualified after a directory identity changed",
                                 ));
