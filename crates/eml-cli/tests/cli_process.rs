@@ -15,6 +15,39 @@ use std::{
 const BIN: &str = env!("CARGO_BIN_EXE_emlattachmentremover");
 const INPUT: &[u8] = include_bytes!("../../../tests/contract/mime/inputs/01-gmail-attachment.eml");
 const GOLDEN: &[u8] = include_bytes!("../../../tests/contract/mime/golden/01-gmail-attachment.eml");
+
+#[cfg(windows)]
+#[test]
+fn literal_and_ordinary_device_names_have_distinct_streams_and_effects() {
+    let temp = root();
+    let cwd = fs::canonicalize(temp.path()).unwrap();
+    let source = cwd.join("mail");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("CON.eml"), INPUT).unwrap();
+    fs::write(source.join("last.eml"), INPUT).unwrap();
+    let target = source.join("_CON.no-attachments.eml");
+    let check = invoke(&cwd, &["--dry-run", "--format", "json", "--", "mail"], None);
+    assert!(check.status.success());
+    assert_eq!(
+        events(&check.stdout).last().unwrap()["counts"]["planned"],
+        2
+    );
+    assert!(!target.exists());
+    let create = invoke(&cwd, &["--format", "json", "--", "mail"], None);
+    assert!(create.status.success());
+    let records = events(&create.stdout);
+    assert_eq!(records[1]["publication"]["state"], "published");
+    assert_eq!(records[3]["counts"]["created"], 2);
+    assert_eq!(fs::read(target).unwrap(), GOLDEN);
+    assert_eq!(fs::read(source.join("CON.eml")).unwrap(), INPUT);
+    let ordinary = invoke(&cwd, &["--dry-run", "--", "mail\\CON.eml"], None);
+    assert_eq!(ordinary.status.code(), Some(1));
+    let diagnostic = String::from_utf8(ordinary.stdout).unwrap();
+    assert!(
+        diagnostic.contains("mail\\CON.eml") && diagnostic.contains("select its containing folder")
+    );
+}
+
 fn root() -> tempfile::TempDir {
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/cli-tests");
     fs::create_dir_all(&base).unwrap();
