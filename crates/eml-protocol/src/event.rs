@@ -610,7 +610,14 @@ mod tests {
             // not selected by these conservative metadata/path dimensions.
             total += serde_json::to_vec(&item).unwrap().len() + 1 + 2048;
         }
-        // Independent generous start/summary allowance plus their LF framing.
+        // A failed selection can appear in both an item and the summary.
+        // Charge a maximum escaped path in addition to the fixed envelopes.
+        let failure_path = PathBuf::from("\u{1}".repeat(32_768));
+        let encoded_path =
+            serde_json::to_vec(&PathValue::new(&failure_path, &failure_path)).unwrap();
+        assert!(encoded_path.len() + 16_384 < 64 * 1024 * 1024);
+        total += encoded_path.len();
+        // Independent start/summary allowance plus their LF framing.
         total += 2 * 16_384;
         assert!(total < 256 * 1024 * 1024, "{total} encoded bytes");
     }
