@@ -48,6 +48,11 @@ impl From<&ItemEvent<'_>> for SettledItem {
     }
 }
 impl SettledItem {
+    /// Counts are known only for an item with admitted metadata.
+    pub fn removals(&self) -> Option<vocabulary::Removals> {
+        self.source_bytes
+            .map(|_| vocabulary::Removals::from_parts(&self.removed))
+    }
     /// Canonical interpretation of this item and its removal metadata.
     pub fn outcome(&self) -> Outcome {
         Outcome::from(&self.facts, self.removed.len())
@@ -143,14 +148,9 @@ impl RunOutcome {
     /// Human totals from terminal observations and never-started positions, counted once.
     pub fn settled_totals(&self, items: &[SettledItem]) -> BatchTotals {
         BatchTotals::from(
-            items.iter().map(|i| {
-                (
-                    Some(i.outcome()),
-                    i.removed.len(),
-                    i.source_bytes
-                        .map(|_| i.removed.iter().map(|part| part.bytes).sum()),
-                )
-            }),
+            items
+                .iter()
+                .map(|i| (Some(i.outcome()), i.removals().unwrap_or_default())),
             self.counts().not_processed(),
         )
     }

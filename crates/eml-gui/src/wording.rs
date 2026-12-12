@@ -1,7 +1,7 @@
 //! One-list product language; protocol diagnostics remain verbatim in exports.
 use crate::state::{Batch, State};
 use eml_core::vocabulary::{
-    BatchTotals, HeadlineMode, ORIGINALS_UNCHANGED, attachment_count, format_bytes,
+    BatchTotals, HeadlineMode, ORIGINALS_UNCHANGED, REMOVALS, format_bytes,
 };
 pub(super) struct Header {
     pub title: String,
@@ -164,7 +164,7 @@ pub(super) fn controls() -> crate::AppWords {
         email: "Email".into(),
         emails: "Emails".into(),
         details_label: "Email details".into(),
-        attachments: "Attachments".into(),
+        attachments: REMOVALS.into(),
         size: "Size".into(),
         status: eml_core::vocabulary::fields::STATUS.into(),
         show_copy: "Show Copy".into(),
@@ -240,17 +240,9 @@ pub(super) fn attachment(part: &eml_core::RemovedPart) -> crate::AttachmentView 
 }
 
 pub(super) const NOTHING_ADDED: &str = "Nothing was added.";
-pub(super) const NO_ATTACHMENTS_CHIP: &str = "None";
 
 pub(super) fn request_error(error: &eml_core::RequestPathError) -> String {
     error.to_string()
-}
-
-pub(super) fn row_description(folder: &str, count: Option<usize>, size: &str) -> String {
-    format!(
-        "{folder}; {}; {size}",
-        count.map_or_else(|| "attachments unknown".into(), attachment_count)
-    )
 }
 
 #[cfg(any(feature = "native", test))]
@@ -385,4 +377,3 @@ fn suggested_report_name_keeps_the_supplied_date_and_jsonl_suffix() {
 pub(super) const COPYING: &str = "Copying…";
 pub(super) const COPYING_SPOKEN: &str = "Copying";
 pub(super) const COPYING_DETAIL: &str = "Processing this email.";
-pub(super) const UNKNOWN_ATTACHMENTS: &str = "—";

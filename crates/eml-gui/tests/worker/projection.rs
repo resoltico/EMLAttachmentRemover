@@ -737,7 +737,7 @@ fn row_attachment_evidence_controls_chips_size_and_accessible_count() {
             true,
             "3 attachments",
         ),
-        (true, "report.pdf", "", "", false, "attachments unknown"),
+        (true, "report.pdf", "", "", false, "Removals are unknown"),
         (true, "report.pdf", "", "", false, "1 attachment"),
     ]
     .into_iter()
@@ -749,7 +749,8 @@ fn row_attachment_evidence_controls_chips_size_and_accessible_count() {
         assert_eq!(row.chip2, second);
         assert_eq!(row.more, more);
         assert_eq!(row.size_reduction_known, reduction);
-        assert_eq!(row.description.split("; ").nth(1), Some(count));
+        assert!(row.accessible_label.contains(count));
+        assert!(!row.description.contains(count));
     }
     let row = c.window().get_rows().row_data(1).unwrap();
     c.window().invoke_select_email(row.key);

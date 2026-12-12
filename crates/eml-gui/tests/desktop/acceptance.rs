@@ -1880,7 +1880,7 @@ fn headers_and_first_row_stay_fixed_across_run_and_filter_states() {
     ui.invoke_toggle_problems();
     assert!((label(&ui, "Email").absolute_position().y - y).abs() <= 1.);
     assert!(
-        (label(&ui, "three.eml. Not an email. Attachment count is unknown.")
+        (label(&ui, "three.eml. Not an email. Removals are unknown.")
             .absolute_position()
             .y
             - row_y)

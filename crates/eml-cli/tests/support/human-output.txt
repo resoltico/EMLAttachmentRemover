@@ -9,7 +9,7 @@ emlattachmentremover @VERSION@ — 2 emails
 Copy saved               one.eml → one.no-attachments.eml · 1 attachment · 1.0 kB → 513 B
                          report.pdf · 507 B
 Copied as is             plain.eml · 24 B
-Finished · 1 copy saved · 1 copied as is · 507 B removed. Exit 0
+Finished · 1 copy saved · 1 copied as is · 1 attachment · 507 B removed. Exit 0
 $ -- one.eml plain.eml
 emlattachmentremover @VERSION@ — 2 emails
 Copy already exists      one.eml → one.no-attachments.eml · 1 attachment · 1.0 kB → 513 B

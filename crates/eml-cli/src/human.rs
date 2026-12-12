@@ -2,14 +2,14 @@
 use eml_core::{
     Event, EventSink,
     vocabulary::{
-        BatchTotals, HeadlineMode, Outcome, OutcomeFacts, Severity, fields, format_bytes,
+        BatchTotals, HeadlineMode, Outcome, OutcomeFacts, Removals, Severity, fields, format_bytes,
     },
 };
 use eml_protocol::{BoundedEventBuffer, MAX_LINE_BYTES};
 use std::io::{self, Write};
 const LABEL_WIDTH: usize = 24;
 const PATH_COLUMN: usize = LABEL_WIDTH + 1;
-type HumanItem = (Outcome, usize, Option<u64>);
+type HumanItem = (Outcome, Removals);
 pub(crate) struct HumanSink<W> {
     writer: W,
     failed: bool,
@@ -69,8 +69,8 @@ impl<W: Write> EventSink for HumanSink<W> {
                     let parts = data.map_or(0, |d| d.removed.len());
                     self.items.push((
                         Outcome::from(facts.as_ref().unwrap(), parts),
-                        parts,
-                        data.map(|d| d.removed.iter().map(|part| part.bytes).sum()),
+                        data.map(|d| Removals::from_parts(d.removed))
+                            .unwrap_or_default(),
                     ));
                 }
                 Event::Summary(_) => {}
@@ -175,9 +175,7 @@ fn write_human(
                     )
                 })?;
             let totals = BatchTotals::from(
-                items
-                    .iter()
-                    .map(|&(outcome, parts, bytes)| (Some(outcome), parts, bytes)),
+                items.iter().map(|&(outcome, parts)| (Some(outcome), parts)),
                 counts.not_processed(),
             );
             let headline = totals.run_headline(
@@ -257,7 +255,7 @@ fn write_item(writer: &mut impl Write, value: &eml_core::ItemEvent<'_>) -> io::R
             write!(
                 writer,
                 " · {} · {} → {}",
-                eml_core::vocabulary::attachment_count(data.removed.len()),
+                Removals::from_parts(data.removed).counts(),
                 format_bytes(data.source_bytes),
                 format_bytes(data.copy_bytes)
             )?;
@@ -471,7 +469,7 @@ mod tests {
         let text = String::from_utf8(sink.human.into_inner()).unwrap();
         assert_eq!(
             text.lines().last().unwrap(),
-            "Stopped · 1 copy saved · 1 copied as is · 507 B removed · 1 not processed. Exit 130; interrupted"
+            "Stopped · 1 copy saved · 1 copied as is · 1 attachment · 507 B removed · 1 not processed. Exit 130; interrupted"
         );
     }
     fn root() -> tempfile::TempDir {

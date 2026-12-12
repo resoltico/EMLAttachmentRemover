@@ -46,6 +46,42 @@ fn display_name(filename: Option<&str>, reason: eml_core::RemovalReason, media: 
 }
 
 #[test]
+fn counts_follow_mime_reasons_and_keep_non_attachment_changes() {
+    let body =
+        "Content-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: text/plain\n\nbody\n";
+    let attachment = "--b\nContent-Disposition: attachment; filename=x\n\nabc\n";
+    let other = "--b\nContent-Type: application/octet-stream\n\nabc\n";
+    for (part, tail, count) in [
+        ("", "", "0 attachments"),
+        (attachment, "end", "1 attachment and 1 other removal"),
+        ("", "end", "1 other removal"),
+        (other, "end", "2 other removals"),
+    ] {
+        let mail = format!("{body}{part}--b--\n{tail}");
+        let prepared = eml_core::prepare_message(mail.as_bytes(), &Default::default()).unwrap();
+        let removed = Removals::from_parts(prepared.removed());
+        assert_eq!(removed.counts(), count);
+        // Entity accounting includes its headers but excludes "--b\n" and framing LF.
+        assert_eq!(
+            removed.bytes,
+            (part.len().saturating_sub(5) + tail.len()) as u64
+        );
+        if !tail.is_empty() {
+            assert_eq!(
+                Outcome::from(&facts(), prepared.removed().len()),
+                Outcome::CopySaved
+            );
+        }
+    }
+    let related = b"Content-Type: multipart/related; boundary=b\n\n--b\nContent-Type: text/html\n\nbody\n--b\nContent-Type: image/png\n\nabc\n--b--\n";
+    let prepared = eml_core::prepare_message(related, &Default::default()).unwrap();
+    assert_eq!(
+        Removals::from_parts(prepared.removed()).counts(),
+        "1 other removal"
+    );
+}
+
+#[test]
 fn outcomes_preserve_qualified_rules_and_typed_failures() {
     let mut f = facts();
     assert_eq!(Outcome::from(&f, 1), Outcome::CopySaved);
@@ -145,14 +181,23 @@ fn totals_sizes_and_unnamed_parts() {
             (Outcome::AlreadyExists, 4, Some(100)),
             (Outcome::NotProcessed, 0, None),
         ]
-        .map(|(outcome, parts, bytes)| (Some(outcome), parts, bytes)),
+        .map(|(outcome, attachments, bytes)| {
+            (
+                Some(outcome),
+                Removals {
+                    attachments,
+                    other: 0,
+                    bytes: bytes.unwrap_or_default(),
+                },
+            )
+        }),
         0,
     );
     assert_eq!(
         (
             totals.emails,
-            totals.attachments,
-            totals.bytes_removed,
+            totals.removals.attachments,
+            totals.removals.bytes,
             totals.problems()
         ),
         (6, 5, 1300, 2)
@@ -162,7 +207,7 @@ fn totals_sizes_and_unnamed_parts() {
 
 #[test]
 fn unresolved_emails_have_no_invented_terminal_outcome() {
-    let totals = BatchTotals::from([(None, 0, None)], 0);
+    let totals = BatchTotals::from([(None, Removals::default())], 0);
     assert_eq!(totals.emails, 1);
     assert!(totals.counts.is_empty());
     assert_eq!(totals.problems(), 0);
@@ -283,7 +328,7 @@ fn completed_cleanup_with_a_native_error_is_not_reported_as_unconfirmed() {
 
 #[test]
 fn remaining_work_and_explicitly_interrupted_items_are_counted_once() {
-    let totals = BatchTotals::from([(Some(Outcome::NotProcessed), 0, None)], 4);
+    let totals = BatchTotals::from([(Some(Outcome::NotProcessed), Removals::default())], 4);
     assert_eq!(totals.emails, 5);
     assert_eq!(totals.count(Outcome::NotProcessed), 5);
     assert_eq!(totals.problems(), 0);
@@ -374,7 +419,8 @@ fn preview_offers_and_complete_results_are_domain_decisions_not_tones() {
 
 #[test]
 fn represented_preexecution_failures_count_without_inventing_outcomes() {
-    let totals = BatchTotals::from([(None, 0, None); 2], 0).with_unclassified_failures(2);
+    let totals =
+        BatchTotals::from([(None, Removals::default()); 2], 0).with_unclassified_failures(2);
     assert_eq!(totals.emails, 2);
     assert_eq!(totals.problems(), 2);
     assert!(totals.counts.is_empty());
@@ -393,7 +439,19 @@ fn represented_preexecution_failures_count_without_inventing_outcomes() {
 }
 
 fn assert_headline(outcomes: &[Outcome], mode: HeadlineMode, verdict: &str, parts: &[&str]) {
-    let totals = BatchTotals::from(outcomes.iter().map(|o| (Some(*o), 1, Some(100))), 0);
+    let totals = BatchTotals::from(
+        outcomes.iter().map(|o| {
+            (
+                Some(*o),
+                Removals {
+                    attachments: 1,
+                    other: 0,
+                    bytes: 100,
+                },
+            )
+        }),
+        0,
+    );
     let headline = totals.headline(mode);
     assert_eq!(headline.verdict, verdict);
     assert_eq!(headline.parts, parts);
@@ -443,6 +501,7 @@ fn headline_done_counts_copied_as_is_in_verdict() {
             "1 copy saved",
             "1 copied as is",
             "1 already existed",
+            "1 attachment",
             "100 B removed",
             "1 can’t be copied",
         ],
@@ -507,6 +566,7 @@ fn headline_stopped_omits_zero_counts() {
         &[
             "1 copy saved",
             "1 copied as is",
+            "1 attachment",
             "100 B removed",
             "1 not processed",
         ],
@@ -536,7 +596,7 @@ fn plain_failure_has_no_redundant_no_publication() {
 
 #[test]
 fn existing_headline_does_not_repeat_its_count() {
-    let totals = BatchTotals::from([(Some(Outcome::AlreadyExists), 0, None); 2], 0);
+    let totals = BatchTotals::from([(Some(Outcome::AlreadyExists), Removals::default()); 2], 0);
     let h = totals.headline(HeadlineMode::Done {
         incomplete_create: false,
     });
@@ -552,11 +612,21 @@ fn headlines_count_failures_and_keep_existing_success() {
         } else {
             Outcome::CopySaved
         };
-        let items = std::iter::repeat_n((Some(good), 1, Some(50)), 17).chain(std::iter::repeat_n(
+        let items = std::iter::repeat_n(
+            (
+                Some(good),
+                Removals {
+                    attachments: 1,
+                    other: 0,
+                    bytes: 50,
+                },
+            ),
+            17,
+        )
+        .chain(std::iter::repeat_n(
             (
                 Some(Outcome::Failed(eml_core::ErrorCode::Malformed)),
-                0,
-                None,
+                Removals::default(),
             ),
             6,
         ));
@@ -868,7 +938,10 @@ fn headline_keeps_grouped_failures_separate_from_attention_outcomes() {
         Outcome::NeedsChecking,
         Outcome::Unknown,
     ]);
-    let totals = BatchTotals::from(outcomes.map(|outcome| (Some(outcome), 0, None)), 0);
+    let totals = BatchTotals::from(
+        outcomes.map(|outcome| (Some(outcome), Removals::default())),
+        0,
+    );
     assert_eq!(
         totals
             .headline(HeadlineMode::Done {
@@ -911,7 +984,9 @@ fn headline_outcome_counts_partition_the_inventory() {
         let items = outcomes
             .into_iter()
             .zip(counts)
-            .flat_map(|(outcome, count)| std::iter::repeat_n((Some(outcome), 0, None), count));
+            .flat_map(|(outcome, count)| {
+                std::iter::repeat_n((Some(outcome), Removals::default()), count)
+            });
         let totals = BatchTotals::from(items, remaining);
         let headline = totals.headline(HeadlineMode::Stopped);
         let mut represented = 0;
