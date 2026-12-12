@@ -16,6 +16,25 @@ fn mixed(parts: &[&[u8]]) -> Vec<u8> {
     wire
 }
 #[test]
+fn an_empty_filename_does_not_hide_the_first_named_text_in_digest_or_parallel() {
+    for kind in ["digest", "parallel", "mixed"] {
+        let wire = format!(
+            "Content-Type: multipart/{kind}; boundary=B\n\n--B\nContent-Type: text/plain; name=first.txt\nContent-Disposition: inline; filename=\"\"\n\nfirst\n--B\nContent-Type: text/plain\n\nbody\n--B--\n"
+        );
+        let prepared = prepare_message(wire.as_bytes(), &RunControl::default()).unwrap();
+        if kind == "mixed" {
+            assert_eq!(prepared.as_bytes(), wire.as_bytes());
+        } else {
+            let [part] = prepared.removed() else {
+                panic!("expected one removed part")
+            };
+            assert_eq!(part.reason, RemovalReason::Attachment);
+            assert_eq!(part.filename.as_ref().unwrap().as_bytes(), b"first.txt");
+            assert!(prepared.as_bytes().ends_with(b"\nbody\n--B--\n"));
+        }
+    }
+}
+#[test]
 fn physical_header_names_use_ftext_and_the_first_colon() {
     for byte in (0x21_u8..=0x7e).filter(|byte| *byte != b':') {
         let mut valid = vec![byte];

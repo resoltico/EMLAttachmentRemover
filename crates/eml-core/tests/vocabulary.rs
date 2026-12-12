@@ -786,6 +786,21 @@ fn failure_wording_preserves_the_specific_cause() {
 
 #[test]
 fn summary_nouns_and_action_labels_preserve_counts_and_cleanup_state() {
+    assert_eq!(Outcome::Unknown.count_label(2), "2 results unknown");
+    assert_eq!(
+        Outcome::NeedsChecking.count_label(2),
+        "2 saved, need checking"
+    );
+    assert_eq!(
+        skipped_summary(eml_core::SkippedEntries {
+            hidden: 2,
+            link: 1,
+            generated_copy: 3,
+            other_extension: 4
+        })
+        .unwrap(),
+        "Skipped 10: 2 hidden, 1 link, 3 existing copies, 4 not .eml"
+    );
     assert_eq!(Outcome::CopySaved.count_label(1), "1 copy saved");
     assert_eq!(Outcome::CopySaved.count_label(2), "2 copies saved");
     assert_eq!(Outcome::WillVerify.count_label(1), "1 copy to verify");

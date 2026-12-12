@@ -404,6 +404,7 @@ fn actual_work_and_depth_boundaries_keep_bounded_known_prefixes() {
     fs::create_dir(leaf.join("overflow")).unwrap();
     let found = collect_sources(&req, &RunControl::default()).unwrap();
     assert_eq!(found.state(), CollectionState::InputLimitExceeded);
+    assert!(!found.run_error().unwrap().is_selection_limit());
     assert_eq!(found.items().len(), 1);
     drop(found);
     let mut overlap = req.clone();
@@ -873,6 +874,8 @@ fn collection_reports_naturally_ordered_work_and_excluded_entries() {
     let folder = fs::canonicalize(root.path()).unwrap();
     for name in [
         "b10.eml",
+        "bA.eml",
+        "b-1.eml",
         "b2.eml",
         "B3.eml",
         "A10.eml",
@@ -908,12 +911,14 @@ fn collection_reports_naturally_ordered_work_and_excluded_entries() {
         [
             "a1.eml",
             "A10.eml",
+            "b-1.eml",
             "b2.eml",
             "b02.eml",
             "B3.eml",
             "b10.eml",
             "b999999999999999999999999999999999999999.eml",
             "b9999999999999999999999999999999999999999.eml",
+            "bA.eml",
         ]
         .map(std::ffi::OsString::from)
     );

@@ -740,6 +740,7 @@ fn inputs_are_refused_during_create_and_replace_a_completed_batch() {
     c.open_documents(vec![another]);
     assert!(c.window().get_view().confirm_ingress);
     c.window().invoke_cancel_ingress();
+    assert!(!c.window().get_view().confirm_ingress);
     assert_eq!(c.window().get_rows().row_count(), before);
     let incoming = root.path().join("another.eml");
     c.open_documents(vec![incoming]);
@@ -2274,6 +2275,7 @@ fn refusal_before_create_preparation_preserves_check_facts_without_unknown_resul
     let row = c.window().get_rows().row_data(0).unwrap();
     assert_eq!(row.status, "Not processed");
     assert_eq!(row.chip1, "report.pdf");
+    assert_eq!(c.window().get_view().summary, "1 not processed");
     c.window().invoke_select_email(row.key);
     assert!(
         c.window()
