@@ -61,6 +61,7 @@ export component BatchPane inherits Rectangle {
                     if root.view.editing: ActionButton { text: root.words.start-over; enabled: root.view.can-reset; clicked => { root.reset(); } }
                 }
                 HorizontalBox { height: Theme.control-height; padding: 0px; spacing: Theme.space-2;
+                    if root.view.problem != "": Label { text: root.view.problem; width: self.preferred-width; color: Theme.warn; font-weight: 600; }
                     Label { text: root.view.summary; color: Theme.muted; overflow: elide; horizontal-stretch: 1; }
                     if root.view.problems != "": Chip { text: root.view.problems; selected: root.view.filtered; clicked => { root.filter(); } }
                 }

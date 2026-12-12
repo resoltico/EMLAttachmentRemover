@@ -6,6 +6,7 @@ use eml_core::vocabulary::{
 pub(super) struct Header {
     pub title: String,
     pub summary: String,
+    pub problem: String,
     pub problems: String,
 }
 pub(super) fn header(
@@ -40,6 +41,7 @@ pub(super) fn header(
                     | crate::worker::WorkerState::Panicked
             )
         });
+    let mut problem = None;
     let (title, parts) = match batch.state() {
         State::Empty => (String::new(), vec![]),
         State::Checking => (
@@ -63,7 +65,7 @@ pub(super) fn header(
                 .unwrap_or_default(),
         ),
         State::Ready => {
-            let h = totals.run_headline(
+            let mut h = totals.run_headline(
                 HeadlineMode::Check {
                     total: inventory
                         .filter(|(n, complete)| *complete || *n > 0)
@@ -71,6 +73,7 @@ pub(super) fn header(
                 },
                 failure,
             );
+            problem = h.take_problem();
             let mut parts = h.parts;
             if let Some(count) = total
                 .and_then(|total| {
@@ -94,13 +97,15 @@ pub(super) fn header(
             vec![ORIGINALS_UNCHANGED.into()],
         ),
         State::Stopped => {
-            let h = stopped_totals
+            let mut h = stopped_totals
                 .unwrap_or(totals)
                 .run_headline(HeadlineMode::Stopped, failure);
+            problem = h.take_problem();
             (h.verdict, h.parts)
         }
         State::Done => {
             let mut h = totals.run_headline(HeadlineMode::Done { incomplete_create }, failure);
+            problem = h.take_problem();
             if missing > 0 {
                 h.parts.push(format!(
                     "{} no longer found",
@@ -112,6 +117,7 @@ pub(super) fn header(
     };
     Header {
         title,
+        problem: problem.unwrap_or_default(),
         summary: parts.join(" · "),
         problems: pill,
     }

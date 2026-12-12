@@ -1215,6 +1215,7 @@ impl BatchTotals {
             return Headline {
                 verdict,
                 parts: Vec::new(),
+                has_problem: false,
             };
         }
         let mut headline = self.headline(mode);
@@ -1284,7 +1285,11 @@ impl BatchTotals {
             }
             HeadlineMode::Done { .. } => "Finished".into(),
         };
-        Headline { verdict, parts }
+        Headline {
+            verdict,
+            parts,
+            has_problem: failed + unknown + needs_checking > 0,
+        }
     }
 }
 /// Settled batch context, independent of presentation and transport.
@@ -1310,6 +1315,18 @@ pub struct Headline {
     pub verdict: String,
     /// Supporting facts in their shared order.
     pub parts: Vec<String>,
+    has_problem: bool,
+}
+impl Headline {
+    /// Separate the refusal count (or most urgent attention count) for a
+    /// bounded header. Removing it keeps the spoken summary free of repeats.
+    pub fn take_problem(&mut self) -> Option<String> {
+        if std::mem::take(&mut self.has_problem) {
+            self.parts.pop()
+        } else {
+            None
+        }
+    }
 }
 /// Copy Details field labels shared with human diagnostic renderers.
 pub mod fields {

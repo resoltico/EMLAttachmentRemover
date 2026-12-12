@@ -554,7 +554,7 @@ fn real_core_rows_and_headlines_for_check_done_and_rerun() {
             }
             let runs = observations.lock().unwrap();
             let (mode, items, outcome) = runs.last().unwrap();
-            let h = outcome
+            let mut h = outcome
                 .settled_totals(items)
                 .headline(if *mode == RunMode::DryRun {
                     HeadlineMode::Check {
@@ -566,6 +566,10 @@ fn real_core_rows_and_headlines_for_check_done_and_rerun() {
                     }
                 });
             assert_eq!(c.window().get_view().title, h.verdict);
+            assert_eq!(
+                c.window().get_view().problem,
+                h.take_problem().unwrap_or_default()
+            );
             let mut expected = h.parts;
             if *mode == RunMode::DryRun {
                 expected.insert(0, "2 emails will be copied".into());
@@ -1465,6 +1469,9 @@ fn capture_one_list_states() {
         pump(&c, || !c.is_busy());
         select_first(&c);
         capture(&ui, &directory, &format!("done-{theme}"));
+        ui.window().set_size(slint::LogicalSize::new(760., 520.));
+        capture(&ui, &directory, &format!("done-{theme}-narrow"));
+        ui.window().set_size(slint::LogicalSize::new(1080., 700.));
         c.start_over();
         capture(&ui, &directory, &format!("empty-{theme}"));
         fs::remove_file(root.path().join("one.no-attachments.eml")).unwrap();
@@ -1473,10 +1480,8 @@ fn capture_one_list_states() {
         pump(&c, || !c.is_busy());
         select_first(&c);
         capture(&ui, &directory, &format!("ready-{theme}"));
-        if theme == "light" {
-            ui.window().set_size(slint::LogicalSize::new(760., 520.));
-            capture(&ui, &directory, "ready-light-narrow");
-        }
+        ui.window().set_size(slint::LogicalSize::new(760., 520.));
+        capture(&ui, &directory, &format!("ready-{theme}-narrow"));
         c.start_over();
         let empty = root.path().join("empty");
         fs::create_dir(&empty).unwrap();
@@ -2167,11 +2172,12 @@ fn gui_saved_and_existing_failures_share_the_core_headline() {
     let c = controller(root.path(), eml_core::run);
     c.stage(vec![root.path().to_owned()]).unwrap();
     pump(&c, || !c.is_busy());
-    assert!(c.window().get_view().summary.contains("6 can’t be copied"));
+    assert_eq!(c.window().get_view().problem, "6 can’t be copied");
+    assert!(!c.window().get_view().summary.contains("6 can’t be copied"));
     c.start_selection();
     pump(&c, || !c.is_busy());
     assert_eq!(c.window().get_view().title, "Finished");
-    assert!(c.window().get_view().summary.contains("6 can’t be copied"));
+    assert_eq!(c.window().get_view().problem, "6 can’t be copied");
     c.stage(vec![root.path().to_owned()]).unwrap();
     pump(&c, || !c.is_busy());
     c.start_selection();
@@ -2181,7 +2187,7 @@ fn gui_saved_and_existing_failures_share_the_core_headline() {
         c.window()
             .get_view()
             .summary
-            .starts_with("17 already existed · 6 can’t be copied")
+            .starts_with("17 already existed")
     );
 }
 
