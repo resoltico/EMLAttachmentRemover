@@ -251,7 +251,13 @@ pub(crate) fn write(app: bool, target: &str, out: &Path) -> Result<()> {
             "desktop renderer-software",
         ]);
     }
-    command.arg("legal/about.hbs");
+    // cargo-about refuses redirected stdout when launched from PowerShell.
+    // Keep its output private until all notice checks have succeeded.
+    let generated = tempfile::NamedTempFile::new()?.into_temp_path();
+    command
+        .arg("--output-file")
+        .arg(&generated)
+        .arg("legal/about.hbs");
     let result = command.output()?;
     std::io::stderr().lock().write_all(&result.stderr)?;
     if String::from_utf8_lossy(&result.stderr)
@@ -266,10 +272,11 @@ pub(crate) fn write(app: bool, target: &str, out: &Path) -> Result<()> {
     if !result.status.success() {
         return Err(format!("cargo-about failed: {}", result.status).into());
     }
-    if result.stdout.is_empty() {
+    let notices = fs::read(&generated)?;
+    if notices.is_empty() {
         return Err("cargo-about produced no notices".into());
     }
-    let mut texts = vec![result.stdout];
+    let mut texts = vec![notices];
     if let Some(slint_notice) = slint_notice {
         texts.push(format!("Upstream legal material: {SLINT_GRAPHICS_NOTICE}\n\n").into_bytes());
         texts.push(slint_notice.into_bytes());
