@@ -482,7 +482,7 @@ fn status_header_aligns_with_text() {
     mock_elapsed_time(Duration::from_millis(1));
     for (heading, text) in [
         ("Email", "one"),
-        ("Attachments", "report.pdf"),
+        ("Removals", "report.pdf"),
         ("Size", "1.0 kB → 513 B"),
         ("Status", "Copy saved"),
     ] {

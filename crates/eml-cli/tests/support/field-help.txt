@@ -4,7 +4,7 @@ Keep original messages unchanged.
 Usage: emlattachmentremover [OPTIONS] [PATH]...
 
 Arguments:
-  [PATH]...  EML files or folders to process. Use '--' before filenames starting with '-'
+  [PATH]...  EML files or folders to process. Use '--' before filenames starting with '-'. Select hidden entries directly: scans skip dot names and Windows Hidden entries. On Windows, select the containing folder for literal device names such as CON.eml
 
 Options:
       --output-dir <DIR>  Save copies in an existing folder; mirror selected directory trees
