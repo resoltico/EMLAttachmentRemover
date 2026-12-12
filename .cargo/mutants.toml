@@ -30,7 +30,7 @@ exclude_re = [
     'crates/eml-core/src/binding\.rs:.*replace > with >= in merge_cleanup$',
     # An empty suffix preserves the operand spelling on Unix, so borrowing or
     # owning the identical bytes makes no difference in the Linux campaign.
-    '^crates/eml-core/src/collection\.rs:812:68: replace == with != in Collector<[^>]+>::push$',
+    '^crates/eml-core/src/collection\.rs:896:68: replace == with != in Collector<[^>]+>::push$',
     # These entry points are compiled only with macOS native/desktop features.
     # They have no executable Linux counterpart, so all such mutations are
     # equivalent on this campaign host; keep portable ingress code in scope.

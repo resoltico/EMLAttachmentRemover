@@ -13,7 +13,7 @@
 
 ### Fixed
 
-- Windows processes literal device names such as `CON.eml` from folder scans and extended paths. Copies and mirrors use an `_` prefix for reserved names. Ordinary device operands get a named refusal.
+- Windows processes literal device names such as `CON.eml` from scans and extended paths. Copies and mirrors escape reserved names with `_`. Device and stream operands fail without blocking other inputs.
 - A known failing file no longer blocks independent inputs. An unresolved directory edge still blocks a separate save folder and reports the path and incomplete total.
 - Human results distinguish attachments from other removals, including inline resources and content after the end of a message.
 - The desktop keeps the refusal count visible beside the problems filter at minimum width.

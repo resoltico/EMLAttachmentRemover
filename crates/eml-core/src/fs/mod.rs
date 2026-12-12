@@ -25,9 +25,9 @@ use unix as backend;
 #[cfg(windows)]
 use windows as backend;
 #[cfg(windows)]
-pub(crate) use windows::path::{DeviceName, reserved};
-#[cfg(windows)]
 pub use windows::path::{PathContext, validate_component};
+#[cfg(windows)]
+pub(crate) use windows::path::{PathRefusal, reserved};
 #[cfg(windows)]
 pub(crate) use windows::reservation_name;
 
@@ -461,20 +461,28 @@ impl BoundDirectory {
             }
             PublicationState::NotPublished => cleanup_state(CleanupState::NotNeeded),
         };
-        let original = attempt.candidate.cleanup();
-        let cleanup = if !original.succeeded() || target.state == CleanupState::NotNeeded {
-            original
-        } else {
-            target
-        };
-        match attempt.error {
-            Some(error) => Err((error, cleanup)),
-            None if !cleanup.succeeded() => Err((
-                io::Error::other("Private publication probe cleanup failed"),
-                cleanup,
-            )),
-            None => Ok(()),
-        }
+        settle_probe(attempt.error, attempt.candidate.cleanup(), target)
+    }
+}
+// Both private names need cleanup. Keep a failure at the original name even
+// when the target cleanup succeeded, and preserve the primary publish error.
+fn settle_probe(
+    error: Option<io::Error>,
+    original: CleanupReceipt,
+    target: CleanupReceipt,
+) -> Result<(), (io::Error, CleanupReceipt)> {
+    let cleanup = if !original.succeeded() || target.state == CleanupState::NotNeeded {
+        original
+    } else {
+        target
+    };
+    match error {
+        Some(error) => Err((error, cleanup)),
+        None if !cleanup.succeeded() => Err((
+            io::Error::other("Private publication probe cleanup failed"),
+            cleanup,
+        )),
+        None => Ok(()),
     }
 }
 /// Streaming native directory names.
@@ -786,6 +794,37 @@ fn sync_receipt(result: &io::Result<()>) -> SyncReceipt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_cleanup_must_account_for_both_names_even_on_publish_failure() {
+        use CleanupState::*;
+        for (original, target, expected) in [
+            (Complete, Residual, Residual),
+            (Unknown, Complete, Unknown),
+            (Complete, NotNeeded, Complete),
+        ] {
+            let error = (target == NotNeeded).then(|| io::Error::from_raw_os_error(5));
+            let (cause, cleanup) =
+                settle_probe(error, cleanup_state(original), cleanup_state(target)).unwrap_err();
+            assert_eq!(cleanup.state, expected);
+            assert_eq!(cause.raw_os_error(), (target == NotNeeded).then_some(5));
+        }
+    }
+
+    #[test]
+    fn directory_access_denial_is_distinct_from_a_read_only_volume_and_unknown_errors() {
+        use io::ErrorKind::*;
+        let access = |kind: io::ErrorKind| PublicationCapability::from_access(Err(kind.into()));
+        assert_eq!(
+            access(PermissionDenied).unwrap(),
+            PublicationCapability::Denied
+        );
+        assert_eq!(
+            access(ReadOnlyFilesystem).unwrap(),
+            PublicationCapability::ReadOnly
+        );
+        assert_eq!(access(NotFound).unwrap_err().kind(), NotFound);
+    }
 
     #[test]
     fn native_refusal_is_definite_when_final_observation_succeeds() {

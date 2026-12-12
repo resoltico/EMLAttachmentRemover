@@ -403,11 +403,7 @@ fn collect_with_hash<'a>(
     if !collector.bind_roots() {
         return Ok(collector.result);
     }
-    let failed = collector
-        .result
-        .roots
-        .iter()
-        .any(|root| matches!(root.kind, RootKind::Failed(_)));
+    let mut failed = collector.root_failed();
     for root in 0..collector.result.roots.len() {
         if !collector.checkpoint() {
             break;
@@ -429,7 +425,7 @@ fn collect_with_hash<'a>(
                     CollectedObservation::Failed(error),
                 );
             }
-            RootKind::Directory(expected) if !failed && !collector.root_failed() => {
+            RootKind::Directory(expected) if !failed => {
                 let expected = *expected;
                 let expression = collector.expression(root);
                 match collector.context().directory(expression) {
@@ -448,6 +444,7 @@ fn collect_with_hash<'a>(
                         collector.fail_root(root, selection_failure(ErrorPhase::Collection, error))
                     }
                 }
+                failed = matches!(collector.result.roots[root].kind, RootKind::Failed(_));
             }
             RootKind::Directory(_) => {}
         }
@@ -647,11 +644,16 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
             let kind = (|| -> Result<Option<RootKind>, OperationFailure> {
                 let native = match operand {
                     Ok(path) => path,
-                    #[cfg(windows)]
-                    Err(e) if e.get_ref().is_some_and(|e| e.is::<crate::fs::DeviceName>()) => {
-                        return Ok(Some(RootKind::RefusedItem(OperationFailure::device_name())));
-                    }
                     Err(error) => {
+                        #[cfg(windows)]
+                        if let Some(reason) = error
+                            .get_ref()
+                            .and_then(|e| e.downcast_ref::<crate::fs::PathRefusal>())
+                        {
+                            return Ok(Some(RootKind::RefusedItem(
+                                OperationFailure::windows_path(*reason),
+                            )));
+                        }
                         return Err(OperationFailure::io(
                             ErrorCode::ReadFailed,
                             ErrorPhase::Admission,

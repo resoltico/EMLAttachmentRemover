@@ -534,6 +534,33 @@ fn existing_hardlinked_outputs_refuse_all_contenders_without_changing_bytes() {
 }
 
 #[test]
+#[cfg(windows)]
+fn missing_case_variants_use_the_output_directory_not_the_input_directories() {
+    let root = scratch();
+    for dir in ["left", "right", "out"] {
+        fs::create_dir(root.path().join(dir)).unwrap();
+    }
+    let names = ["left/Letter.eml", "right/letter.eml"];
+    for name in names {
+        fs::write(root.path().join(name), b"source").unwrap();
+    }
+    let probe = root.path().join("out/Case");
+    fs::write(&probe, b"probe").unwrap();
+    let aliases = root.path().join("out/case").exists();
+    fs::remove_file(probe).unwrap();
+    let req = request(root.path(), &names, Some("out"));
+    let control = RunControl::default();
+    let plan = plan_destinations(collect_sources(&req, &control).unwrap(), &control);
+    assert_eq!(plan.records().len(), 2);
+    for record in plan.records() {
+        assert_eq!(
+            record.failure().map(|e| e.code()),
+            aliases.then_some(ErrorCode::DestinationCollision)
+        );
+    }
+}
+
+#[test]
 fn planned_file_and_mirror_prefix_conflicts_refuse_all_contenders_before_writes() {
     let root = scratch();
     fs::create_dir(root.path().join("out")).unwrap();
