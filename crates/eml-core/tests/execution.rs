@@ -486,6 +486,38 @@ fn stop_after_a_published_terminal_item_keeps_its_complete_copy_and_counts() {
     }
 }
 #[test]
+#[cfg(windows)]
+fn refused_namespaces_are_not_opened_and_do_not_suppress_a_walk() {
+    let root = root();
+    fs::create_dir(root.path().join("mail")).unwrap();
+    fs::create_dir(root.path().join("out")).unwrap();
+    fs::write(root.path().join("mail/good.eml"), INPUT).unwrap();
+    let req = request(
+        root.path(),
+        &[
+            "mail",
+            "CON.eml",
+            "CON.eml",
+            r"\\.\CON",
+            "mail/good.eml:stream",
+            r"\\?\GLOBALROOT\Device",
+            r"\\?\C:\a\..\b",
+            r"\\server",
+            r"\\?\UNC\host\pipe\mail",
+        ],
+        Some("out"),
+    );
+    let result = run(&req, &RunControl::default(), &mut Sink::default()).unwrap();
+    assert!(result.collection_complete());
+    assert_eq!(result.counts().failed(), 7);
+    assert_eq!(result.counts().created(), 1);
+    assert_eq!(
+        fs::read(root.path().join("out/mail/good.no-attachments.eml")).unwrap(),
+        GOLDEN
+    );
+}
+
+#[test]
 fn missing_explicit_root_prevents_every_other_copy_before_processing() {
     let root = root();
     fs::write(root.path().join("a.eml"), INPUT).unwrap();

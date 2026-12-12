@@ -42,7 +42,7 @@ pub(super) enum FailureContext {
     WorkingFolder(PathBuf),
     Discovery(PathBuf),
     #[cfg(windows)]
-    DeviceName,
+    WindowsPath(crate::fs::PathRefusal),
 }
 
 /// Typed operation failure, independent of output, publication or cleanup facts.
@@ -69,13 +69,18 @@ impl OperationFailure {
         }
     }
     #[cfg(windows)]
-    pub(super) fn device_name() -> Self {
+    pub(super) fn windows_path(reason: crate::fs::PathRefusal) -> Self {
         let mut failure = Self::new(
             ErrorCode::ReadFailed,
             ErrorPhase::Admission,
-            "Windows reserves this name for a device; rename it or select its containing folder",
+            match reason {
+                crate::fs::PathRefusal::DeviceName => {
+                    "Reserved Windows device name; rename the file or select its containing folder"
+                }
+                crate::fs::PathRefusal::Namespace => "Unsupported Windows path expression",
+            },
         );
-        failure.context = FailureContext::DeviceName;
+        failure.context = FailureContext::WindowsPath(reason);
         failure
     }
     /// A frontend event/report adapter failed. This grants no publication facts

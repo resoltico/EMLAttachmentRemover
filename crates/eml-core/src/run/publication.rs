@@ -159,23 +159,28 @@ fn probe_destination(
                 Ok(())
             }
         })
-        .map_err(|(error, cleanup)| {
-            let code = match error.kind() {
-                ErrorKind::Unsupported | ErrorKind::CrossesDevices => {
-                    ErrorCode::DestinationUnsupported
-                }
-                ErrorKind::Interrupted if control.is_stopped() => ErrorCode::Interrupted,
-                ErrorKind::Other if !cleanup.succeeded() => ErrorCode::CleanupFailed,
-                _ => ErrorCode::StageFailed,
-            };
-            OperationFailure::io(
-                code,
-                ErrorPhase::Admission,
-                "Save folder failed its private publication probe",
-                error,
-            )
-            .with_cleanup(cleanup)
-        })
+        .map_err(|(error, cleanup)| probe_failure(error, cleanup, control.is_stopped()))
+}
+
+fn probe_failure(
+    error: std::io::Error,
+    cleanup: CleanupReceipt,
+    stopped: bool,
+) -> OperationFailure {
+    use std::io::ErrorKind;
+    let code = match error.kind() {
+        ErrorKind::Unsupported | ErrorKind::CrossesDevices => ErrorCode::DestinationUnsupported,
+        ErrorKind::Interrupted if stopped => ErrorCode::Interrupted,
+        ErrorKind::Other if !cleanup.succeeded() => ErrorCode::CleanupFailed,
+        _ => ErrorCode::StageFailed,
+    };
+    OperationFailure::io(
+        code,
+        ErrorPhase::Admission,
+        "Save folder failed its private publication probe",
+        error,
+    )
+    .with_cleanup(cleanup)
 }
 
 pub(super) fn publication_admission_failure(error: OperationFailure) -> Box<ItemFailure<'static>> {
@@ -898,6 +903,48 @@ impl PublicationEvidence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_refusals_keep_cleanup_and_distinguish_native_interrupts_from_stop() {
+        use CleanupState::*;
+        use std::io::ErrorKind;
+        for (cause, state, stopped, code) in [
+            (
+                ErrorKind::CrossesDevices,
+                Complete,
+                false,
+                ErrorCode::DestinationUnsupported,
+            ),
+            (
+                ErrorKind::Unsupported,
+                Unknown,
+                false,
+                ErrorCode::DestinationUnsupported,
+            ),
+            (
+                ErrorKind::Interrupted,
+                NotNeeded,
+                false,
+                ErrorCode::StageFailed,
+            ),
+            (
+                ErrorKind::Interrupted,
+                Complete,
+                true,
+                ErrorCode::Interrupted,
+            ),
+            (ErrorKind::Other, Complete, false, ErrorCode::StageFailed),
+            (ErrorKind::Other, Unknown, false, ErrorCode::CleanupFailed),
+        ] {
+            let receipt = CleanupReceipt {
+                state,
+                ..no_cleanup()
+            };
+            let error = probe_failure(cause.into(), receipt.clone(), stopped);
+            assert_eq!(error.code(), code);
+            assert_eq!(error.cleanup(), Some(&receipt));
+        }
+    }
 
     #[test]
     fn published_file_failures_keep_the_observation_and_native_cause() {

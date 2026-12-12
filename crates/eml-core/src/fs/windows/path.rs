@@ -16,10 +16,7 @@ const MAX_UNITS: usize = 32_768;
 // maximum; it is not a promise every filesystem accepts every length.
 pub(super) const MAX_EXTENDED_CONTENT: usize = 32_766;
 fn invalid() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidInput,
-        "Choose an ordinary DOS/UNC path without device names, streams or unsupported verbatim components",
-    )
+    io::Error::new(io::ErrorKind::InvalidInput, PathRefusal::Namespace)
 }
 fn ordinal_eq(value: &[u16], expected: &str) -> io::Result<bool> {
     let expected: Vec<_> = expected.encode_utf16().collect();
@@ -57,18 +54,29 @@ fn structural_component(value: &[u16], maximum: usize) -> io::Result<()> {
 fn component_units(value: &[u16], maximum: usize) -> io::Result<()> {
     structural_component(value, maximum)?;
     if reserved(value)? {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, DeviceName));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            PathRefusal::DeviceName,
+        ));
     }
     Ok(())
 }
-#[derive(Debug)]
-pub(crate) struct DeviceName;
-impl std::fmt::Display for DeviceName {
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PathRefusal {
+    DeviceName,
+    Namespace,
+}
+impl std::fmt::Display for PathRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Windows reserves this name for a device")
+        f.write_str(match self {
+            Self::DeviceName => "Windows reserves this name for a device",
+            Self::Namespace => {
+                "Expected a DOS or UNC file path without streams or unsupported verbatim components"
+            }
+        })
     }
 }
-impl std::error::Error for DeviceName {}
+impl std::error::Error for PathRefusal {}
 
 pub(crate) fn reserved(value: &[u16]) -> io::Result<bool> {
     let mut end = value
@@ -115,15 +123,19 @@ fn unc_prefix(server: &OsStr, share: &OsStr) -> io::Result<()> {
 }
 fn inspect(path: &Path, verbatim: bool) -> io::Result<()> {
     let units: Vec<_> = path.as_os_str().encode_wide().collect();
-    if units.is_empty()
-        || units.len()
-            > (if verbatim {
-                MAX_EXTENDED_CONTENT
-            } else {
-                MAX_UNITS
-            })
-        || units.contains(&0)
+    if units.len()
+        > (if verbatim {
+            MAX_EXTENDED_CONTENT
+        } else {
+            MAX_UNITS
+        })
     {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Windows operational path is too long",
+        ));
+    }
+    if units.is_empty() || units.contains(&0) {
         return Err(invalid());
     }
     if verbatim
@@ -184,7 +196,10 @@ fn full_path(path: &Path) -> io::Result<PathBuf> {
         return Err(io::Error::last_os_error());
     }
     if written as usize >= output.len() || written as usize > MAX_UNITS {
-        return Err(invalid());
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Windows operational path is too long",
+        ));
     }
     output.truncate(written as usize);
     Ok(PathBuf::from(OsString::from_wide(&output)))

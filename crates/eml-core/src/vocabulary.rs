@@ -910,7 +910,11 @@ pub(super) fn operation_explanation(
             )
         }
         #[cfg(windows)]
-        Context::DeviceName => format!("{}.", failure.detail()),
+        Context::WindowsPath(crate::fs::PathRefusal::DeviceName) =>
+            "Windows reserves this name for a device. Rename the file or select its containing folder.".into(),
+        #[cfg(windows)]
+        Context::WindowsPath(crate::fs::PathRefusal::Namespace) =>
+            "Choose a DOS or UNC file path without device namespaces, streams or unsupported extended components.".into(),
         Context::Message(Refusal::HeaderSyntax { line }, Some(section)) => {
             let line = format_count(*line);
             format!(
@@ -997,7 +1001,9 @@ pub(super) fn operation_label(
         Context::LostSourceFolder(_) => return "Source folder unavailable",
         Context::Discovery(_) => return "Discovery incomplete",
         #[cfg(windows)]
-        Context::DeviceName => return "Reserved device name",
+        Context::WindowsPath(crate::fs::PathRefusal::DeviceName) => return "Reserved device name",
+        #[cfg(windows)]
+        Context::WindowsPath(crate::fs::PathRefusal::Namespace) => return "Unsupported path",
         _ => {}
     }
     if phase == ErrorPhase::Admission

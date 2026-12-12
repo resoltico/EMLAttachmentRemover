@@ -91,7 +91,8 @@ optional field uses the same `display` and `native` shape as an item source.
 Older streams omit it. For example, a relative Unix selection `in` can produce
 `"path":{"display":"in","native":{"encoding":"unix-bytes","base64":"aW4="}}`.
 The numeric OS cause stays in `detail` where available. A refused ordinary
-Windows device name or a known nonregular leaf is an item failure; it does not
+Windows device name, unsupported namespace, stream or known nonregular leaf is
+an item failure; it does not
 make the inventory incomplete. Windows `hidden` includes the Hidden attribute
 and dot names, counting an entry with both once.
 
