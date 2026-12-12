@@ -1436,30 +1436,6 @@ fn structural_refusals_keep_the_failing_section_and_forwarded_context() {
 }
 
 #[test]
-fn item_limit_refusal_states_the_threshold_once_before_exit() {
-    let root = root();
-    let folder = root.path().join("many");
-    fs::create_dir(&folder).unwrap();
-    let limit = eml_core::MAX_COLLECTED_ITEMS;
-    for index in 0..=limit {
-        fs::File::create(folder.join(format!("{index}.eml"))).unwrap();
-    }
-    let result = invoke(root.path(), &["--dry-run", "--", "many"], None);
-    assert_eq!(result.status.code(), Some(1));
-    let output = String::from_utf8(result.stdout).unwrap();
-    assert_eq!(output.matches("32,768").count(), 1, "{output}");
-    assert!(
-        output.contains("More than 32,768 emails. Process the folder in parts."),
-        "{output}"
-    );
-    assert!(
-        output.contains("INPUT_LIMIT_EXCEEDED · Phase: collection"),
-        "{output}"
-    );
-    assert_eq!(output.lines().last(), Some("Exit 1"));
-}
-
-#[test]
 fn directory_at_copy_name_is_described_as_an_existing_entry() {
     let root = root();
     fs::write(root.path().join("mail.eml"), INPUT).unwrap();

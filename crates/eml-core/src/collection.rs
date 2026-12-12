@@ -869,12 +869,10 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
             replace = Some(old);
         }
         if replace.is_none() && self.result.items.len() == MAX_COLLECTED_ITEMS {
-            self.limit("Collected work exceeds the item bound");
-            self.result
-                .error
-                .as_mut()
-                .expect("limit failure")
-                .mark_selection_limit();
+            self.block(
+                CollectionState::InputLimitExceeded,
+                OperationFailure::item_limit(),
+            );
             return;
         }
         let prior_charge = replace.map_or(0, |old| {
