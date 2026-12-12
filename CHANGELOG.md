@@ -20,7 +20,8 @@
 
 ### Contributors
 
-- Use ShellCheck 0.12.0 and the [pinned fuzz nightly](xtask/tools.toml). Under WSL, run Linux checks from an ext4 checkout.
+- Use the [pinned fuzz nightly](xtask/tools.toml). Under WSL, run Linux checks from an ext4 checkout.
+- Windows distribution builds launched from PowerShell now generate dependency notices through cargo-about’s file output.
 
 ## [11.0.0] - 2026-12-07
 

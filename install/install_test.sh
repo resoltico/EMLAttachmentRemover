@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Exact published-script qualification against real archives, in isolated homes.
 set -euo pipefail
+# Bash 4.4 added inheritance of errexit in command substitutions. The macOS
+# system Bash predates it, so keep explicit failure handling in helpers.
+if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
+    shopt -s inherit_errexit
+fi
 
 dist=${1:?usage: install_test.sh DIST_DIR [--verify-primary]}
 case "${2:-}" in '' | --verify-primary) : ;; *) echo 'Unknown installer-test mode' >&2; exit 2 ;; esac
