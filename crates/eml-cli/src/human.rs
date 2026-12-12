@@ -198,12 +198,7 @@ fn write_human(
                 summary += &headline.parts.join(" · ");
             }
             if let Some(error) = value.run_error() {
-                writeln!(writer, "{summary}. {}", error.explanation())?;
-                write_error(writer, error)?;
-                if let Some(cleanup) = error.cleanup() {
-                    write_cleanup(writer, cleanup)?;
-                }
-                writeln!(writer, "Exit {}", crate::cli::status(value.result()))?;
+                write_run_failure(writer, &summary, error, value.result())?;
             } else {
                 writeln!(
                     writer,
@@ -220,6 +215,19 @@ fn write_human(
             Ok(())
         }
     }
+}
+fn write_run_failure(
+    writer: &mut impl Write,
+    summary: &str,
+    error: &eml_core::OperationFailure,
+    result: eml_core::RunResult,
+) -> io::Result<()> {
+    writeln!(writer, "{summary}. {}", error.explanation())?;
+    write_error(writer, error)?;
+    if let Some(cleanup) = error.cleanup() {
+        write_cleanup(writer, cleanup)?;
+    }
+    writeln!(writer, "Exit {}", crate::cli::status(result))
 }
 fn write_item(writer: &mut impl Write, value: &eml_core::ItemEvent<'_>) -> io::Result<()> {
     let facts = OutcomeFacts::from(&value.result);
@@ -313,6 +321,23 @@ mod tests {
             "emlattachmentremover {} — 1 email · check only, nothing is written\n",
             eml_core::product::VERSION_WITH_REVISION.as_str()
         )
+    }
+    #[test]
+    fn item_limit_refusal_states_the_threshold_once_before_exit() {
+        let error = eml_core::OperationFailure::item_limit();
+        let h = BatchTotals::from([], 32768)
+            .run_headline(HeadlineMode::Check { total: Some(32768) }, Some(&error));
+        assert!(h.parts.is_empty());
+        let mut bytes = Vec::new();
+        write_run_failure(&mut bytes, &h.verdict, &error, RunResult::Failure).unwrap();
+        let output = String::from_utf8(bytes).unwrap();
+        assert_eq!(output.matches("32,768").count(), 1);
+        assert!(output.starts_with(
+            "Selection too large. More than 32,768 emails. Process the folder in parts."
+        ));
+        assert!(output.contains("INPUT_LIMIT_EXCEEDED · Phase: collection"));
+        assert_eq!(crate::cli::status(RunResult::Failure), 1);
+        assert_eq!(output.lines().last(), Some("Exit 1"));
     }
     #[test]
     fn partial_write_and_flush_failures_permanently_stop_human_output() {

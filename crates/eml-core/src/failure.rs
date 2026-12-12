@@ -114,8 +114,15 @@ impl OperationFailure {
     pub fn is_selection_limit(&self) -> bool {
         matches!(self.context, FailureContext::SelectionLimit)
     }
-    pub(super) fn mark_selection_limit(&mut self) {
-        self.context = FailureContext::SelectionLimit;
+    /// Refusal for discovery of another item beyond the collection cap.
+    pub fn item_limit() -> Self {
+        let mut error = Self::new(
+            ErrorCode::InputLimitExceeded,
+            ErrorPhase::Collection,
+            "Collected work exceeds the item bound",
+        );
+        error.context = FailureContext::SelectionLimit;
+        error
     }
     pub(super) fn mark_depth_limit(&mut self) {
         self.context = FailureContext::DepthLimit;

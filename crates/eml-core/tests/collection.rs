@@ -374,6 +374,7 @@ fn actual_work_and_depth_boundaries_keep_bounded_known_prefixes() {
     drop(found);
     fs::write(root.path().join("many/32768.eml"), b"").unwrap();
     let found = collect_sources(&req, &RunControl::default()).unwrap();
+    assert!(found.run_error().unwrap().is_selection_limit());
     assert_eq!(found.state(), CollectionState::InputLimitExceeded);
     assert_eq!(found.items().len(), 32768);
     assert_eq!(

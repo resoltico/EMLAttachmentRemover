@@ -22,6 +22,9 @@ On macOS, install Command Line Tools (`xcode-select --install`); full
 Xcode is unnecessary for builds. Linux development and released CLI binaries
 require Ubuntu 26.04 or newer. Headless GUI development needs `pkg-config`,
 `libfontconfig1-dev` and `libwayland-dev`.
+Under WSL, clone into the Linux ext4 filesystem (for example `~/src`).
+Windows-mounted DrvFS paths such as `/mnt/c` can lack the retained directory
+descriptor and FIFO semantics exercised by the Linux tests.
 Windows CLI development uses Visual Studio C++ Build Tools with the native x64
 or ARM64 MSVC tools. CI builds a static CRT.
 
