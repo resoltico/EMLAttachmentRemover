@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+### Action required
+
+- Select Windows Hidden files or folders directly to include them. Folder scans now skip Hidden entries as well as dot-prefixed names.
+- Use distinct Windows copy and mirror names. Check and Create refuse all contenders for case aliases on insensitive destinations, potentially ambiguous names and conflicting mapped folders.
+
+### Changes
+
+- Protocol 2 can include an optional `run_error.path` for incomplete discovery. The native path is separate from the display text.
+
+### Fixed
+
+- Windows processes literal device names such as `CON.eml` from folder scans and extended paths. Copies and mirrors use an `_` prefix for reserved names. Ordinary device operands get a named refusal.
+- A known failing file no longer blocks independent inputs. An unresolved directory edge still blocks a separate save folder and reports the path and incomplete total.
+- Human results distinguish attachments from other removals, including inline resources and content after the end of a message.
+- The desktop keeps the refusal count visible beside the problems filter at minimum width.
+
+### Contributors
+
+- Use ShellCheck 0.12.0 and the [pinned fuzz nightly](xtask/tools.toml). Under WSL, run Linux checks from an ext4 checkout.
+
 ## [11.0.0] - 2026-12-07
 
 - JSON automation and desktop reports require protocol 2. Update requests and read the summary’s `result` instead of `exit_code`. Keep checking the CLI process exit status.
