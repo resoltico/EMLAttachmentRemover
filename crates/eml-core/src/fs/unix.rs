@@ -247,7 +247,7 @@ pub(super) fn observe(
     directory: &Directory,
     path: &Path,
     follow: bool,
-) -> io::Result<EntryObservation> {
+) -> Result<EntryObservation, super::InspectionFailure> {
     let stat = fs::statat(
         &directory.0,
         path,
@@ -256,21 +256,32 @@ pub(super) fn observe(
         } else {
             AtFlags::SYMLINK_NOFOLLOW
         },
-    )?;
+    )
+    .map_err(io::Error::from)?;
     let kind = match FileType::from_raw_mode(stat.st_mode) {
         FileType::RegularFile => EntryKind::File,
         FileType::Directory => EntryKind::Directory,
         FileType::Symlink => EntryKind::Symlink,
         _ => EntryKind::Special,
     };
+    let signature = if kind == EntryKind::File {
+        Some(
+            file_signature(&stat).map_err(|e| super::InspectionFailure::Leaf {
+                error: e.into_io_error(),
+                hidden: false,
+            })?,
+        )
+    } else {
+        None
+    };
     Ok(EntryObservation {
-        identity: identity(&stat)?,
-        kind,
-        file: if kind == EntryKind::File {
-            Some(file_signature(&stat).map_err(BoundFileError::into_io_error)?)
-        } else {
-            None
+        hidden: false,
+        identity: match signature {
+            Some(s) => s.identity,
+            None => identity(&stat)?,
         },
+        kind,
+        file: signature,
     })
 }
 pub(super) fn open_file(directory: &Directory, name: &OsStr, follow: bool) -> io::Result<File> {

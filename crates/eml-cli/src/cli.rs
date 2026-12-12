@@ -38,6 +38,8 @@ struct Arguments {
     #[arg(long,value_name="FILE|-",conflicts_with_all=["paths","output_directory","dry_run"])]
     request: Option<OsString>,
     /// EML files or folders to process. Use '--' before filenames starting with '-'.
+    /// Select hidden entries directly: scans skip dot names and Windows Hidden entries.
+    /// On Windows, select the containing folder for literal device names such as CON.eml.
     #[arg(value_name = "PATH", value_parser = clap::builder::OsStringValueParser::new())]
     paths: Vec<OsString>,
 }

@@ -903,6 +903,14 @@ pub(super) fn operation_explanation(
             )
         }
         Context::WorkingFolder(path) => working_folder_unavailable(path),
+        Context::Discovery(path) => {
+            let path = DisplayPath::new(path);
+            format!(
+                "Discovery stopped at {path}. The total is incomplete. Check that the path is accessible and try again."
+            )
+        }
+        #[cfg(windows)]
+        Context::DeviceName => format!("{}.", failure.detail()),
         Context::Message(Refusal::HeaderSyntax { line }, Some(section)) => {
             let line = format_count(*line);
             format!(
@@ -987,6 +995,9 @@ pub(super) fn operation_label(
     match context {
         Context::LostSaveFolder(_) => return "Save folder unavailable",
         Context::LostSourceFolder(_) => return "Source folder unavailable",
+        Context::Discovery(_) => return "Discovery incomplete",
+        #[cfg(windows)]
+        Context::DeviceName => return "Reserved device name",
         _ => {}
     }
     if phase == ErrorPhase::Admission

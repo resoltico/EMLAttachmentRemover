@@ -117,6 +117,7 @@ record! { /// Bounded diagnostic facts without message payloads.
 }
 record! { /// Run-level diagnostic with a private publication probe receipt when applicable.
     RunErrorRecord {
+        #[serde(default, skip_serializing_if="Option::is_none")] path:Option<ReportPathRecord>,
         code:String,
         #[serde(with="phase")] phase:eml_core::ErrorPhase,
         detail:String,

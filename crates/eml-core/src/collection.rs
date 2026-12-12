@@ -178,6 +178,7 @@ impl CollectedSource<'_> {
     }
 }
 pub(super) enum RootKind {
+    RefusedItem(OperationFailure),
     File(FileSignature, Identity),
     Directory(Identity),
     Failed(OperationFailure),
@@ -419,7 +420,7 @@ fn collect_with_hash<'a>(
                 };
                 collector.push(root, PathBuf::new(), SourceOrigin::Explicit, observation);
             }
-            RootKind::Failed(error) => {
+            RootKind::Failed(error) | RootKind::RefusedItem(error) => {
                 let error = error.clone();
                 collector.push(
                     root,
@@ -492,14 +493,22 @@ struct Collector<'a, 'c, F> {
 }
 impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
     fn finish_admission(&mut self) {
-        if self.active() && self.root_failed() {
+        if self.active()
+            && let Some(root) = self
+                .result
+                .roots
+                .iter()
+                .find(|r| matches!(r.kind, RootKind::Failed(_)))
+        {
+            let path = self.result.request.paths[root.request_index].clone();
             self.block(
                 CollectionState::InputAdmissionFailed,
                 OperationFailure::new(
                     ErrorCode::InputAdmissionFailed,
                     ErrorPhase::Admission,
                     "At least one explicit source root could not bind",
-                ),
+                )
+                .at_discovery(path),
             );
         } else if self.active() {
             self.result.complete = !self.unknown;
@@ -597,12 +606,16 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
     }
     fn bind_roots(&mut self) -> bool {
         let mut seen: HashMap<u64, Vec<usize>> = HashMap::new();
+        let mut rejected = std::collections::HashSet::new();
         'arguments: for request_index in 0..self.result.request.paths.len() {
             if !self.checkpoint() {
                 return false;
             }
             let expression = &self.result.request.paths[request_index];
             let operand = self.context().operand(expression, Path::new(""));
+            if operand.is_err() && !rejected.insert(expression.as_os_str()) {
+                continue;
+            }
             let mut key_hash = None;
             if let Ok(native) = &operand {
                 let key = self.context().key(native);
@@ -631,31 +644,48 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                     }
                 }
             }
-            let observed = operand
-                .map_err(|error| {
-                    OperationFailure::io(
-                        ErrorCode::ReadFailed,
-                        ErrorPhase::Admission,
-                        "Selected expression could not be admitted",
-                        error,
-                    )
-                })
-                .and_then(|_| {
-                    self.context()
-                        .observe(expression)
-                        .map_err(|error| selection_failure(ErrorPhase::Admission, error))
-                });
             let kind = (|| -> Result<Option<RootKind>, OperationFailure> {
-                let observed = observed?;
+                let native = match operand {
+                    Ok(path) => path,
+                    #[cfg(windows)]
+                    Err(e) if e.get_ref().is_some_and(|e| e.is::<crate::fs::DeviceName>()) => {
+                        return Ok(Some(RootKind::RefusedItem(OperationFailure::device_name())));
+                    }
+                    Err(error) => {
+                        return Err(OperationFailure::io(
+                            ErrorCode::ReadFailed,
+                            ErrorPhase::Admission,
+                            "Selected expression could not be admitted",
+                            error,
+                        ));
+                    }
+                };
+                let observed = match self.context().inspect_operand(&native) {
+                    Ok(entry) => entry,
+                    Err(crate::fs::InspectionFailure::Unknown(error)) => {
+                        return Err(selection_failure(ErrorPhase::Admission, error.into()));
+                    }
+                    Err(crate::fs::InspectionFailure::Leaf { error, .. }) => {
+                        return Ok(Some(RootKind::RefusedItem(selection_failure(
+                            ErrorPhase::Admission,
+                            error.into(),
+                        ))));
+                    }
+                };
                 match observed.kind {
                     EntryKind::File if expression.file_name().is_some_and(generated_copy_name) => {
                         Ok(None)
                     }
                     EntryKind::File => {
-                        let parent = self
-                            .context()
-                            .parent_identity(expression)
-                            .map_err(|error| selection_failure(ErrorPhase::Admission, error))?;
+                        let parent = match self.context().parent_identity(&native) {
+                            Ok(parent) => parent,
+                            Err(error) => {
+                                return Ok(Some(RootKind::RefusedItem(selection_failure(
+                                    ErrorPhase::Admission,
+                                    error,
+                                ))));
+                            }
+                        };
                         Ok(Some(RootKind::File(
                             observed.file.expect("ordinary observation has signature"),
                             parent,
@@ -675,11 +705,11 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                         }
                         Ok(Some(RootKind::Directory(observed.identity)))
                     }
-                    _ => Err(OperationFailure::new(
+                    _ => Ok(Some(RootKind::RefusedItem(OperationFailure::new(
                         ErrorCode::SourceNotRegular,
                         ErrorPhase::Admission,
                         "Explicit selection is not an ordinary file or directory",
-                    )),
+                    )))),
                 }
             })();
             if !self.checkpoint() {
@@ -900,9 +930,6 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
             }
         }
     }
-}
-fn skipped(name: &OsStr) -> bool {
-    name.as_encoded_bytes().starts_with(b".") || generated_copy_name(name)
 }
 pub(super) fn path_total(current: usize, display: usize, native: usize) -> Option<usize> {
     current

@@ -127,6 +127,14 @@ and report counts for skipped hidden entries, links, generated copies and non-EM
 files. See [discovery order](docs/architecture.md#execution). Explicit selections
 are checked. Overlapping input/output trees and source/destination aliases are refused.
 
+Folder scans skip dot-prefixed entries and, on Windows, files and folders with
+the Hidden attribute. Select a hidden file or folder directly to include it.
+On Windows, select the containing folder or use an absolute `\\?\` DOS or UNC
+path for literal device names such as `CON.eml`. Ordinary device names are
+refused. Copies and mirrored folders escape reserved names with `_`, for example
+`_CON.no-attachments.eml` and `_AUX`. Check refuses conflicting names, including
+case variants on case-insensitive Windows destinations.
+
 `--dry-run` checks sources and destinations without writes. A later copy run repeats
 admission and verification. `--request FILE|-` accepts an EOF-terminated protocol-2
 JSON request instead of positional paths, output and dry-run options. See the

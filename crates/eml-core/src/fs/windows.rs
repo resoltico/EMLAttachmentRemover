@@ -24,6 +24,43 @@ pub(super) struct Directory {
     follow: bool,
 }
 pub(super) struct Entries(std::fs::ReadDir);
+impl super::BoundDirectory {
+    pub(crate) fn case_sensitive(&self) -> Option<bool> {
+        use windows_sys::Win32::System::SystemServices::FILE_CS_FLAG_CASE_SENSITIVE_DIR;
+        let info: FILE_CASE_SENSITIVE_INFO =
+            information(&self.inner.file, FileCaseSensitiveInfo).ok()?;
+        Some(info.Flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR != 0)
+    }
+}
+
+/// Missing children inherit the nearest existing directory's case setting.
+/// Use native one-unit upcasing, including for unpaired UTF-16. If the provider
+/// cannot establish sensitivity, reserve possible case aliases together.
+pub(crate) fn reservation_name(name: &OsStr, sensitive: Option<bool>) -> OsString {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Wdk::System::SystemServices::RtlUpcaseUnicodeChar;
+    if sensitive == Some(true) {
+        return name.to_owned();
+    }
+    OsString::from_wide(
+        &name
+            .encode_wide()
+            .map(|unit| {
+                // SAFETY: scalar input/output, no pointers or external storage.
+                unsafe { RtlUpcaseUnicodeChar(unit) }
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
+#[test]
+fn only_proven_case_sensitivity_separates_case_variants() {
+    let key = |name: &str, flag| reservation_name(OsStr::new(name), flag);
+    for flag in [None, Some(false)] {
+        assert_eq!(key("Žinutė", flag), key("žINUTĖ", flag));
+    }
+    assert_ne!(key("Letter", Some(true)), key("letter", Some(true)));
+}
 fn open(path: &Path, access: u32, creation: u32, follow: bool) -> io::Result<File> {
     let path = path::openable(path)?;
     let flags = FILE_FLAG_BACKUP_SEMANTICS
@@ -276,7 +313,7 @@ pub(super) fn observe(
     directory: &Directory,
     expression: &Path,
     follow: bool,
-) -> io::Result<EntryObservation> {
+) -> Result<EntryObservation, super::InspectionFailure> {
     if !expression.is_absolute() {
         current_address(directory)?;
     }
@@ -294,14 +331,25 @@ pub(super) fn observe(
     } else {
         EntryKind::File
     };
+    let hidden = attributes & FILE_ATTRIBUTE_HIDDEN != 0;
+    let signature = if kind == EntryKind::File {
+        Some(
+            signature(&file).map_err(|e| super::InspectionFailure::Leaf {
+                error: e.into_io_error(),
+                hidden,
+            })?,
+        )
+    } else {
+        None
+    };
     Ok(EntryObservation {
-        identity: identity(&file)?,
-        kind,
-        file: if kind == EntryKind::File {
-            Some(signature(&file).map_err(BoundFileError::into_io_error)?)
-        } else {
-            None
+        hidden,
+        identity: match signature {
+            Some(s) => s.identity,
+            None => identity(&file)?,
         },
+        kind,
+        file: signature,
     })
 }
 pub(super) fn open_file(directory: &Directory, name: &OsStr, follow: bool) -> io::Result<File> {

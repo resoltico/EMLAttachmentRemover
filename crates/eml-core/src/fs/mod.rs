@@ -25,10 +25,32 @@ use unix as backend;
 #[cfg(windows)]
 use windows as backend;
 #[cfg(windows)]
+pub(crate) use windows::path::{DeviceName, reserved};
+#[cfg(windows)]
 pub use windows::path::{PathContext, validate_component};
+#[cfg(windows)]
+pub(crate) use windows::reservation_name;
 
 // Staging writes and verification use the same work bound between checkpoints.
 const STAGING_BLOCK_BYTES: usize = 64 * 1024;
+
+/// A signature failure after qualification cannot hide a directory edge.
+pub(crate) enum InspectionFailure {
+    Unknown(io::Error),
+    Leaf { error: io::Error, hidden: bool },
+}
+impl From<io::Error> for InspectionFailure {
+    fn from(error: io::Error) -> Self {
+        Self::Unknown(error)
+    }
+}
+impl InspectionFailure {
+    fn error(self) -> io::Error {
+        match self {
+            Self::Unknown(error) | Self::Leaf { error, .. } => error,
+        }
+    }
+}
 
 /// Native object identity, independent of its pathname.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -228,14 +250,27 @@ impl BoundDirectory {
     }
     /// Observe an explicitly selected entry, following its final link.
     pub fn observe_selected(&self, expression: &Path) -> io::Result<EntryObservation> {
+        self.inspect_selected(expression)
+            .map_err(InspectionFailure::error)
+    }
+    pub(crate) fn inspect_selected(
+        &self,
+        expression: &Path,
+    ) -> Result<EntryObservation, InspectionFailure> {
         backend::observe(&self.inner, expression, true)
     }
     /// Observe an admitted expression without following its final link.
     pub(crate) fn observe_entry(&self, expression: &Path) -> io::Result<EntryObservation> {
-        backend::observe(&self.inner, expression, false)
+        backend::observe(&self.inner, expression, false).map_err(InspectionFailure::error)
     }
     /// Observe one child without following links.
     pub fn observe_child(&self, name: &OsStr) -> io::Result<EntryObservation> {
+        self.inspect_child(name).map_err(InspectionFailure::error)
+    }
+    pub(crate) fn inspect_child(
+        &self,
+        name: &OsStr,
+    ) -> Result<EntryObservation, InspectionFailure> {
         component(name)?;
         backend::observe(&self.inner, Path::new(name), false)
     }
@@ -268,7 +303,7 @@ impl BoundDirectory {
             error,
             cleanup: cleanup_state(CleanupState::NotNeeded),
         };
-        component(name).map_err(uncreated)?;
+        generated_component(name).map_err(uncreated)?;
         backend::create_directory(&self.inner, name).map_err(uncreated)?;
         match self.open_child(name) {
             Ok(directory) => Ok(CreatedDirectory {
@@ -491,7 +526,8 @@ impl BoundFile {
     /// Detect source changes through both the file handle and its admitted name.
     pub fn check_binding(&self) -> Result<(), BoundFileError> {
         let observed =
-            backend::observe(&self.parent.inner, Path::new(&self.name), self.follow_final)?;
+            backend::observe(&self.parent.inner, Path::new(&self.name), self.follow_final)
+                .map_err(InspectionFailure::error)?;
         if observed.file != Some(self.initial) || self.current_signature()? != self.initial {
             return Err(BoundFileError::Changed);
         }
@@ -601,7 +637,7 @@ impl ReadyCandidate {
         name: &OsStr,
         publish: impl FnOnce(&backend::Directory, &OsStr, &OsStr) -> io::Result<()>,
     ) -> PublishAttempt {
-        let result = component(name)
+        let result = generated_component(name)
             .and_then(|()| self.check_binding())
             .and_then(|()| publish(&self.directory.inner, &self.name, name));
         let error = result.err();
@@ -682,6 +718,11 @@ impl PublicationCandidate {
         self.0.cleanup()
     }
 }
+fn generated_component(name: &OsStr) -> io::Result<()> {
+    #[cfg(windows)]
+    validate_component(name, 32_768)?;
+    component(name)
+}
 fn component(name: &OsStr) -> io::Result<()> {
     #[cfg(unix)]
     if name.as_encoded_bytes().contains(&b'/') {
@@ -691,7 +732,7 @@ fn component(name: &OsStr) -> io::Result<()> {
         ));
     }
     #[cfg(windows)]
-    validate_component(name, 32_768)?;
+    windows::path::literal_component(name)?;
 
     if name.is_empty()
         || Path::new(name).components().count() != 1

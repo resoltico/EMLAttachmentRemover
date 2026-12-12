@@ -14,6 +14,37 @@ fn hand_authored_records_decode_without_the_producer() {
 }
 
 #[test]
+fn discovery_path_is_additive_to_protocol_two_run_errors() {
+    #[derive(serde::Deserialize)]
+    struct LegacySummary {
+        run_error: eml_protocol::records::ErrorRecord,
+    }
+    let mut summary = created().pop().unwrap();
+    summary["result"] = "failure".into();
+    summary["collection_complete"] = false.into();
+    summary["counts"] =
+        serde_json::json!({"created":0,"failed":0,"planned":0,"up_to_date":0,"not_processed":1});
+    summary["run_error"] = serde_json::json!({"code":"BIND_FAILED","phase":"admission","section":null,"cleanup":null,"detail":"Directory enumeration failed (OS error 5)"});
+    for present in [false, true] {
+        if present {
+            summary["run_error"]["path"] = serde_json::json!({"display":"in","native":{"encoding":"unix-bytes","base64":"aW4="}});
+        }
+        let bytes = serde_json::to_vec(&summary).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<LegacySummary>(&bytes)
+                .unwrap()
+                .run_error
+                .code,
+            "BIND_FAILED"
+        );
+        let EventRecord::Summary(record) = decode_record(&bytes).unwrap() else {
+            panic!("expected summary")
+        };
+        assert_eq!(record.run_error.value().unwrap().path.is_some(), present);
+    }
+}
+
+#[test]
 fn decoded_sync_receipts_expose_null_and_present_native_codes() {
     for (fixture, expected) in [
         (

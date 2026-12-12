@@ -85,6 +85,16 @@ when admission prevents known inputs from starting. A collection-limit refusal
 or collection stop can have no item events. Unknown folder contents are never
 invented as work items. `collection_complete` separately records discovery state.
 
+When discovery cannot establish a selected root or exclude an unknown subtree,
+`summary.run_error.path` can identify the affected expression or entry. This
+optional field uses the same `display` and `native` shape as an item source.
+Older streams omit it. For example, a relative Unix selection `in` can produce
+`"path":{"display":"in","native":{"encoding":"unix-bytes","base64":"aW4="}}`.
+The numeric OS cause stays in `detail` where available. A refused ordinary
+Windows device name or a known nonregular leaf is an item failure; it does not
+make the inventory incomplete. Windows `hidden` includes the Hidden attribute
+and dot names, counting an entry with both once.
+
 In a complete stream, `failed` counts item records with status `failed`, including
 those with an `INTERRUPTED` error. The `not_processed` count covers known work
 positions without an item record, such as pending work at a stop or a plan

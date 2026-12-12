@@ -33,6 +33,6 @@ emlattachmentremover @VERSION@ — 1 email
 Can’t be read            missing.eml
                          The file couldn’t be read. Check that it still exists and that you have permission to open it.
                          [Code: READ_FAILED · Phase: admission · Detail: Selected path could not be inspected or opened (OS error 2)]
-No copies saved · 1 can’t be copied. Some selected files or folders can’t be opened. Check that they still exist.
+No copies saved · 1 can’t be copied. Discovery stopped at missing.eml. The total is incomplete. Check that the path is accessible and try again.
                          [Code: INPUT_ADMISSION_FAILED · Phase: admission · Detail: At least one explicit source root could not bind]
 Exit 1
