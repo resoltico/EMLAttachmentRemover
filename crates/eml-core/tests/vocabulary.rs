@@ -174,20 +174,20 @@ fn totals_sizes_and_unnamed_parts() {
     }
     let totals = BatchTotals::from(
         [
-            (Outcome::Ready, 2, Some(600)),
-            (Outcome::CopySaved, 3, Some(700)),
-            (Outcome::Failed(eml_core::ErrorCode::Malformed), 0, None),
-            (Outcome::Unknown, 0, None),
-            (Outcome::AlreadyExists, 4, Some(100)),
-            (Outcome::NotProcessed, 0, None),
+            (Outcome::Ready, 2, 1, 600),
+            (Outcome::CopySaved, 3, 2, 700),
+            (Outcome::Failed(eml_core::ErrorCode::Malformed), 0, 0, 0),
+            (Outcome::Unknown, 0, 0, 0),
+            (Outcome::AlreadyExists, 4, 3, 100),
+            (Outcome::NotProcessed, 0, 0, 0),
         ]
-        .map(|(outcome, attachments, bytes)| {
+        .map(|(outcome, attachments, other, bytes)| {
             (
                 Some(outcome),
                 Removals {
                     attachments,
-                    other: 0,
-                    bytes: bytes.unwrap_or_default(),
+                    other,
+                    bytes,
                 },
             )
         }),
@@ -197,10 +197,11 @@ fn totals_sizes_and_unnamed_parts() {
         (
             totals.emails,
             totals.removals.attachments,
+            totals.removals.other,
             totals.removals.bytes,
             totals.problems()
         ),
-        (6, 5, 1300, 2)
+        (6, 5, 3, 1300, 2)
     );
     assert_eq!(totals.count(Outcome::Ready), 1);
 }
@@ -464,6 +465,26 @@ fn headline_check_removals() {
         HeadlineMode::Check { total: Some(1) },
         "1 email",
         &["1 ready", "1 attachment", "100 B would be removed"],
+    );
+}
+#[test]
+fn headline_lists_other_removals_without_attachments() {
+    let totals = BatchTotals::from(
+        [(
+            Some(Outcome::Ready),
+            Removals {
+                attachments: 0,
+                other: 2,
+                bytes: 100,
+            },
+        )],
+        0,
+    );
+    assert_eq!(
+        totals
+            .headline(HeadlineMode::Check { total: Some(1) })
+            .parts,
+        ["1 ready", "2 other removals", "100 B would be removed"]
     );
 }
 #[test]

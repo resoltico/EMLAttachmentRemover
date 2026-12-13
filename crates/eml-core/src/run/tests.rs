@@ -1533,10 +1533,15 @@ fn fail_existing_read<const REMOVE: bool, const REPLACE: bool>(
     offset: u64,
 ) -> std::io::Result<usize> {
     assert_eq!(offset, 0);
+    let crate::OutputLocation::Directory(path) = &plan.sources().request.output else {
+        panic!("Expected a chosen save folder");
+    };
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path.with_file_name("read-attempted"))
+        .expect("A failed existing-copy read must not be retried");
     if REMOVE {
-        let crate::OutputLocation::Directory(path) = &plan.sources().request.output else {
-            panic!("Expected a chosen save folder");
-        };
         fs::rename(path, path.with_file_name("moved")).unwrap();
         if REPLACE {
             fs::create_dir(path).unwrap();
