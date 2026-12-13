@@ -24,8 +24,30 @@ profile = "mutants"
 # Twice the measured unmutated product-test duration; compilation is separate.
 timeout_multiplier = 2.0
 exclude_re = [
-    # The working-directory identity comparison is compiled only on Windows.
-    'crates/eml-core/src/selection\.rs:.*replace == with != in WorkingContext::check_working_address$',
+    # These branches cannot run on Linux. Keep the shared functions in scope.
+    'crates/eml-core/src/fs/unix\.rs:.*(?:replace exclusive_rename_supported ->| in exclusive_rename_supported$)',
+    'crates/eml-core/src/fs/unix\.rs:.*replace (?:!= with ==|& with [|^]) in publication_mount_access$',
+    # Both entry_creation_access definitions generate the same mutation names.
+    # Limit the exclusion to the lines of the Darwin definition.
+    '^crates/eml-core/src/fs/unix\.rs:1(?:6[0-9]|7[0-9]|8[0-9]|9[0-4]):[0-9]+: .*entry_creation_access(?: ->|$)',
+    'crates/eml-core/src/failure\.rs:.*replace OperationFailure::windows_path ->',
+    'crates/eml-core/src/vocabulary\.rs:.*delete match arm Context::WindowsPath\(.*\) in operation_(?:explanation|label)$',
+    'crates/eml-core/src/destination\.rs:.*replace (?:\|= with &=|\|\| with &&|!= with ==) in Reservations::reserve$',
+    '^crates/eml-core/src/naming\.rs:68:49: replace - with [+/] in copy_basename$',
+    'crates/eml-core/src/request\.rs:.*(?:replace \* with [+/] in native_bytes|delete match arm Some\(std::path::Component::Prefix\(prefix\)\) in validate_native_path)$',
+    # Keep the forward-slash tests in the same expressions in scope.
+    '^crates/eml-core/src/request\.rs:238:75: replace == with != in validate_native_path$',
+    '^crates/eml-core/src/selection\.rs:(?:174:70|176:38|176:89): replace == with != in append$',
+    '^crates/eml-protocol/src/path\.rs:110:[0-9]+: replace (?:% with [+/]|!= with ==) in NativePath::decode$',
+    '^crates/eml-protocol/src/path\.rs:194:16: delete ! in crate::records::NativePathRecord::native_path$',
+    # The Linux decoder only asks for the host encoding, which uses single bytes.
+    'crates/eml-protocol/src/path\.rs:.*replace NativeEncoding::bytes_per_unit -> usize with 1$',
+    # Native platform hooks return these values on the headless Linux build.
+    'crates/eml-gui/src/platform/mod\.rs:.*replace (?:install -> .* with Ok\(\(\)\)|take_quit -> bool with false|take_opened -> .* with vec!\[\])$',
+    # On Linux this function already returns Ok(()) for every input.
+    'crates/eml-core/src/destination\.rs:.*replace validate_mirrors -> Result<\(\), OperationFailure> with Ok\(\(\)\)$',
+    # Only Windows compares working-directory identities. Unix returns Ok(true).
+    'crates/eml-core/src/selection\.rs:.*(?:replace == with != in WorkingContext::check_working_address|replace WorkingContext::check_working_address -> .* with Ok\(true\))$',
     # Equal ranks identify the same cleanup state, so the extra assignment is a no-op.
     'crates/eml-core/src/binding\.rs:.*replace > with >= in merge_cleanup$',
     # An empty suffix preserves the operand spelling on Unix, so borrowing or
