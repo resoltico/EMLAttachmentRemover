@@ -236,6 +236,42 @@ fn walked_special_entries_are_reported_only_for_eligible_eml_names() {
     assert_eq!(error.phase(), ErrorPhase::Collection);
 }
 
+#[test]
+fn scanning_hidden_subtrees_for_output_overlap_does_not_count_their_contents() {
+    let root = scratch();
+    fs::create_dir_all(root.path().join("selected/.hidden")).unwrap();
+    fs::create_dir(root.path().join("out")).unwrap();
+    for name in [
+        "mail.eml",
+        "copy.no-attachments.eml",
+        "notes.txt",
+        ".hidden/mail.eml",
+        ".hidden/.nested.eml",
+        ".hidden/copy.no-attachments.eml",
+        ".hidden/notes.txt",
+    ] {
+        fs::write(root.path().join("selected").join(name), b"message").unwrap();
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("mail.eml", root.path().join("selected/.hidden/link.eml")).unwrap();
+    let mut req = request(root.path(), &["selected"]);
+    req.output = OutputLocation::Directory(PathBuf::from("out"));
+
+    let found = collect_sources(&req, &RunControl::default()).unwrap();
+
+    assert!(found.collection_complete());
+    assert_eq!(displays(&found), [PathBuf::from("selected/mail.eml")]);
+    assert_eq!(
+        found.skipped(),
+        eml_core::SkippedEntries {
+            hidden: 1,
+            link: 0,
+            generated_copy: 1,
+            other_extension: 1,
+        }
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn largest_admitted_source_spelling_keeps_the_native_refusal() {
