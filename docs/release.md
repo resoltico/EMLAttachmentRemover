@@ -95,8 +95,9 @@ source is an artwork-maintenance task, described in
 
 Each macOS archive contains exactly one architecture: `macos-aarch64` contains
 arm64 Mach-O code; `macos-x86_64` contains x86_64 code. Both have deployment minimum
-15.0. Distribution defaults to the Rust host target; `--target` selects a different
-supported architecture. The app requires a macOS build host and a Darwin target.
+15.0. On macOS, distribution defaults to the Rust host target; `--target` selects
+a different supported architecture. The app requires a macOS build host and a
+Darwin target.
 The app bundle is ad hoc signed, followed by deep strict signature verification.
 Each distribution command resolves `HEAD` once, embeds that full revision in both
 binaries for its CPU target, and uses its UTC committer time for archives.
@@ -121,9 +122,23 @@ and a result representable as a u32. These bounds keep the mapping ordered and
 collision-free. Increase the release version before distributing changed builds;
 changing only the source hash does not increase the native bundle version.
 
-Linux x86_64/aarch64 CLI builds use Ubuntu 26.04 and tar.gz. Windows x86_64/aarch64
-CLI builds use native MSVC with static CRT and ZIP. On Linux run
-`cargo xtask dist --cli --target <native-triple> --out <fresh-folder>`. On Windows
+On a native x86-64 or ARM64 Ubuntu 26.04 host, install the matching Rust musl target
+and build the CLI archive:
+
+```sh
+linux_target="$(uname -m)-unknown-linux-musl"
+rustup target add "$linux_target"
+cargo xtask dist --cli --target "$linux_target" --out target/dist-linux
+```
+
+Linux distribution defaults to the musl target for the host CPU and accepts only
+musl Linux targets. The archives retain the `linux-x86_64` and `linux-aarch64`
+suffixes. Release CI verifies the statically linked ELF and tests the exact archive
+and installer on the matching Ubuntu 26.04 runner and on pinned Alpine 3.24.4.
+See the [Linux qualification script](../scripts/smoke-linux-release.sh) for the
+local command and image pin.
+
+Windows x86_64/aarch64 CLI builds use native MSVC with static CRT and ZIP. On Windows
 run `cargo run --locked -p xtask --target <native-triple> -- dist --cli --target <native-triple> --out <fresh-folder>`
 so host procedural macros are built separately from static-CRT target flags.
 The CLI and GUI are built in separate Cargo invocations so their dependency

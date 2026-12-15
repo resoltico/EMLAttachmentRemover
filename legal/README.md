@@ -10,6 +10,11 @@ copyright HTML from its sysroot. `legal/about.toml` selects accepted licenses. `
 adds clarifications for the Windows CLI dependencies;
 `deny.toml` checks workspace dependency policy, including development inputs.
 
+Linux CLI notices also include the complete [musl 1.2.5 COPYRIGHT](upstream/musl/COPYRIGHT-1.2.5.txt)
+from the upstream release. The pinned Rust toolchain bundles this version with
+upstream Rust's backported fixes. Check the [Rust build recipe](https://github.com/rust-lang/rust/blob/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/src/ci/docker/scripts/musl-toolchain.sh)
+for the selected compiler revision when updating the toolchain.
+
 The [Slint graphics notice](slint/graphics-notices.txt) records the reviewed Slint
 release and upstream commit. The Slint manifest at that commit identifies its
 license options. The generator includes the selected `GPL-3.0-only` text, compatible

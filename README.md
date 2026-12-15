@@ -69,16 +69,19 @@ and recovery. They do not install the Mac desktop app.
 Download from [Releases](https://github.com/resoltico/EMLAttachmentRemover/releases).
 Choose the archive matching your platform and CPU:
 
-| Product | Archive | Minimum platform |
+| Product | Archive | Platforms |
 |---|---|---|
 | CLI, macOS Apple Silicon | `emlattachmentremover-VERSION-macos-aarch64.tar.gz` | macOS 15 |
 | CLI, macOS Intel | `emlattachmentremover-VERSION-macos-x86_64.tar.gz` | macOS 15 |
 | Desktop app, macOS Apple Silicon | `emlattachmentremover-gui-VERSION-macos-aarch64.zip` | macOS 15 |
 | Desktop app, macOS Intel | `emlattachmentremover-gui-VERSION-macos-x86_64.zip` | macOS 15 |
-| CLI, Linux x86-64 | `emlattachmentremover-VERSION-linux-x86_64.tar.gz` | Ubuntu 26.04 |
-| CLI, Linux ARM64 | `emlattachmentremover-VERSION-linux-aarch64.tar.gz` | Ubuntu 26.04 |
+| CLI, Linux x86-64 | `emlattachmentremover-VERSION-linux-x86_64.tar.gz` | Ubuntu 26.04 and Alpine 3.24.4 |
+| CLI, Linux ARM64 | `emlattachmentremover-VERSION-linux-aarch64.tar.gz` | Ubuntu 26.04 and Alpine 3.24.4 |
 | CLI, Windows x64 | `emlattachmentremover-VERSION-windows-x86_64.zip` | Windows 10 |
 | CLI, Windows ARM64 | `emlattachmentremover-VERSION-windows-aarch64.zip` | Windows 10 |
+
+The Linux CLI is statically linked with musl and runs without a system C library
+or loader. Release checks exercise both listed Linux distributions.
 
 On a Mac, open Apple menu → About This Mac: a **Chip** entry identifies Apple
 Silicon (`aarch64`); an Intel **Processor** entry uses `x86_64`. Each Mac archive
