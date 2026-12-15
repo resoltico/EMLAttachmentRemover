@@ -578,13 +578,14 @@ fn decode_filename(bytes: &[u8], encoding: &'static encoding_rs::Encoding) -> cr
     let mut filename = crate::Filename::from(Vec::new());
     let mut offset = 0;
     loop {
+        let remaining = &bytes[offset..];
         decoded.reserve(
             decoder
-                .max_utf8_buffer_length_without_replacement(bytes.len() - offset)
+                .max_utf8_buffer_length_without_replacement(remaining.len())
                 .expect("bounded MIME parameter"),
         );
         let (result, read) =
-            decoder.decode_to_string_without_replacement(&bytes[offset..], &mut decoded, true);
+            decoder.decode_to_string_without_replacement(remaining, &mut decoded, true);
         offset += read;
         match result {
             DecoderResult::InputEmpty => break,
@@ -603,6 +604,15 @@ fn decode_filename(bytes: &[u8], encoding: &'static encoding_rs::Encoding) -> cr
     }
     filename.bytes.extend(decode_words(decoded.as_bytes()));
     filename
+}
+
+#[test]
+fn malformed_stateful_filename_keeps_the_escape_and_following_text() {
+    let bytes = b"a\x1b(X";
+    let filename = decode_filename(bytes, encoding_rs::ISO_2022_JP);
+    assert_eq!(filename.as_bytes(), bytes);
+    assert_eq!(filename.malformed_ranges().len(), 1);
+    assert_eq!(filename.malformed_ranges()[0], 1..2);
 }
 
 pub(crate) fn display_name(

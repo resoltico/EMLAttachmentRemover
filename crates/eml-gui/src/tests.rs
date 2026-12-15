@@ -648,6 +648,7 @@ fn displaying_the_saved_report_text_does_not_enable_reveal() {
     assert!(c.can_show_report());
     assert_eq!(c.ui.get_view().notice, eml_core::vocabulary::REPORT_SAVED);
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(1));
+    assert!(!c.can_show_report());
     c.refresh();
     assert!(c.ui.get_view().notice.is_empty());
     c.tick();

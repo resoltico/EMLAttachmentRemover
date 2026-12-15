@@ -171,15 +171,22 @@ pub(super) fn append(root: &Path, suffix: &Path) -> PathBuf {
     let bytes = root.as_os_str().as_encoded_bytes();
     let terminal_separator = bytes
         .last()
-        .is_some_and(|byte| *byte == b'/' || (cfg!(windows) && *byte == b'\\'));
-    let bare_drive =
-        cfg!(windows) && bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+        .is_some_and(|byte| std::path::is_separator(char::from(*byte)));
+    #[cfg(unix)]
+    let bare_drive = false;
+    #[cfg(windows)]
+    let bare_drive = is_bare_windows_drive(bytes);
     let mut joined = root.as_os_str().to_owned();
     if !bytes.is_empty() && !terminal_separator && !bare_drive {
         joined.push(std::path::MAIN_SEPARATOR_STR);
     }
     joined.push(suffix);
     joined.into()
+}
+
+#[cfg(windows)]
+fn is_bare_windows_drive(bytes: &[u8]) -> bool {
+    matches!(bytes, [letter, b':'] if letter.is_ascii_alphabetic())
 }
 
 #[test]

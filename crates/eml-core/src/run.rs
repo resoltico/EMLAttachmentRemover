@@ -366,7 +366,8 @@ fn run_inner(
             ..Counts::default()
         },
         collection_complete: plan.sources().collection_complete(),
-        interrupted: control.is_stopped() || plan.state() == DestinationPlanState::Interrupted,
+        // Planning only reports interruption after this one-way stop is set.
+        interrupted: control.is_stopped(),
         run_error: plan
             .run_error()
             .or(plan.sources().run_error())

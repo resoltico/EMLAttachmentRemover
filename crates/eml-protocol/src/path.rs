@@ -33,11 +33,12 @@ impl NativeEncoding {
             Self::WindowsUtf16Le
         }
     }
-    const fn bytes_per_unit(&self) -> usize {
-        match self {
-            Self::UnixBytes => 1,
-            Self::WindowsUtf16Le => 2,
-        }
+    const fn max_encoded_bytes(&self) -> usize {
+        let units_bytes = match self {
+            Self::UnixBytes => MAX_PATH_UNITS,
+            Self::WindowsUtf16Le => MAX_PATH_UNITS * 2,
+        };
+        units_bytes.div_ceil(3) * 4
     }
 }
 impl Serialize for NativeEncoding {
@@ -81,14 +82,12 @@ impl NativePath {
     }
     pub(super) fn decode(self, location: RequestPath) -> Result<PathBuf, RequestDecodeError> {
         let host = NativeEncoding::host();
-        let bytes_per_unit = host.bytes_per_unit();
         if self.encoding != host {
             return Err(RequestDecodeError::WrongEncoding { path: location });
         }
         // Bound the allocation before Base64 decoding. Core remains authoritative
         // for the exact native unit count, NUL, component and aggregate bounds.
-        let max_encoded = (MAX_PATH_UNITS * bytes_per_unit).div_ceil(3) * 4;
-        if self.base64.len() > max_encoded {
+        if self.base64.len() > host.max_encoded_bytes() {
             return Err(RequestDecodeError::InvalidRequest(
                 RequestPathError::InvalidPath {
                     path: location,
@@ -105,20 +104,32 @@ impl NativePath {
             Ok(std::ffi::OsString::from_vec(bytes).into())
         }
         #[cfg(windows)]
-        {
-            use std::os::windows::ffi::OsStringExt;
-            if bytes.len() % 2 != 0 {
-                return Err(RequestDecodeError::OddUtf16Bytes { path: location });
-            }
-            let units: Vec<_> = bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|pair| u16::from_le_bytes(*pair))
-                .collect();
-            Ok(std::ffi::OsString::from_wide(&units).into())
-        }
+        decode_windows_request(&bytes, location)
     }
+}
+
+#[cfg(windows)]
+fn decode_windows_request(
+    bytes: &[u8],
+    location: RequestPath,
+) -> Result<PathBuf, RequestDecodeError> {
+    use std::os::windows::ffi::OsStringExt;
+    if !bytes.len().is_multiple_of(2) {
+        return Err(RequestDecodeError::OddUtf16Bytes { path: location });
+    }
+    let units: Vec<_> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .collect();
+    Ok(std::ffi::OsString::from_wide(&units).into())
+}
+
+#[test]
+fn base64_limits_cover_both_native_encodings() {
+    assert_eq!(NativeEncoding::UnixBytes.max_encoded_bytes(), 43_692);
+    assert_eq!(NativeEncoding::WindowsUtf16Le.max_encoded_bytes(), 87_384);
 }
 
 /// Borrowed native-path wire value without human display text.
@@ -189,23 +200,26 @@ impl crate::records::NativePathRecord {
             Some(std::ffi::OsString::from_vec(bytes).into())
         }
         #[cfg(windows)]
-        {
-            use std::os::windows::ffi::OsStringExt;
-            if !bytes.len().is_multiple_of(2) {
-                return None;
-            }
-            let units: Vec<_> = bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|p| u16::from_le_bytes(*p))
-                .collect();
-            if units.contains(&0) {
-                return None;
-            }
-            Some(std::ffi::OsString::from_wide(&units).into())
-        }
+        decode_windows_record(&bytes)
     }
+}
+
+#[cfg(windows)]
+fn decode_windows_record(bytes: &[u8]) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let units: Vec<_> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .collect();
+    if units.contains(&0) {
+        return None;
+    }
+    Some(std::ffi::OsString::from_wide(&units).into())
 }
 impl crate::records::ReportPathRecord {
     /// Native navigation remains absolute and host-matching; display is never authority.

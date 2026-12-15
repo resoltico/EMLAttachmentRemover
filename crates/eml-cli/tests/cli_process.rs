@@ -900,6 +900,20 @@ fn incomplete_collection_does_not_invent_a_read_failure() {
     assert_eq!(text.lines().next(), equal.lines().next());
     assert!(!text.contains("selected paths could not be read"));
     assert_eq!(fs::read_dir(root.path().join("copies")).unwrap().count(), 0);
+
+    let prefix = invoke(
+        root.path(),
+        &["--output-dir", "copies", "--", "one.eml", "."],
+        None,
+    );
+    let text = String::from_utf8(prefix.stdout).unwrap();
+    assert_eq!(prefix.status.code(), Some(1));
+    assert!(!text.contains("1 not processed"), "{text}");
+
+    let empty = invoke(root.path(), &["--dry-run", "--", "copies"], None);
+    let text = String::from_utf8(empty.stdout).unwrap();
+    assert_eq!(empty.status.code(), Some(1));
+    assert!(!text.contains(" · ."), "{text}");
 }
 
 #[test]

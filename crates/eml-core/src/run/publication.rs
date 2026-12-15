@@ -16,6 +16,8 @@ pub(super) struct PublicationChecks {
         fn(&DestinationPlan<'_>, &crate::ComparedExisting) -> crate::fs::SyncReceipt,
     pub(super) filesystem: fn(&BoundDirectory) -> u64,
     pub(super) probe: fn(&BoundDirectory, &RunControl) -> Result<(), OperationFailure>,
+    pub(super) mount_access:
+        fn(&BoundDirectory) -> std::io::Result<crate::fs::PublicationCapability>,
     pub(super) capability: fn(&BoundDirectory) -> std::io::Result<crate::fs::PublicationCapability>,
     pub(super) entry_creation_access:
         fn(&BoundDirectory, EntryToCreate) -> std::io::Result<crate::fs::PublicationCapability>,
@@ -36,6 +38,7 @@ impl Default for PublicationChecks {
             existing_file_sync: |_, compared| compared.sync_file(),
             filesystem: |directory| directory.identity().filesystem(),
             probe: probe_destination,
+            mount_access: BoundDirectory::publication_mount_access,
             capability: BoundDirectory::publication_capability,
             entry_creation_access: BoundDirectory::entry_creation_access,
         }
@@ -51,7 +54,7 @@ impl PublicationChecks {
         control: &RunControl,
     ) -> Result<(), OperationFailure> {
         if mode == RunMode::DryRun {
-            check_capability(directory.publication_mount_access())?;
+            check_capability((self.mount_access)(directory))?;
         }
         let identity = directory.identity();
         context
@@ -469,7 +472,7 @@ pub(super) fn publish_item<'a>(
         ));
     }
     let attempt = ready.publish(info.basename());
-    if attempt.state == crate::fs::PublicationState::NotPublished && attempt.is_name_collision() {
+    if attempt.can_reconcile_winner() {
         let cleanup = attempt.candidate.cleanup();
         context
             .publication_directories

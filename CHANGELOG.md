@@ -17,11 +17,14 @@
 - A known failing file no longer blocks independent inputs. An unresolved directory edge still blocks a separate save folder and reports the path and incomplete total.
 - Human results distinguish attachments from other removals, including inline resources and content after the end of a message.
 - The desktop keeps the refusal count visible beside the problems filter at minimum width.
+- CLI item failures show the cleanup receipt from the failed operation when there is no publication cleanup to report.
 
 ### Contributors
 
 - Use the [pinned fuzz nightly](xtask/tools.toml). Under WSL, run Linux checks from an ext4 checkout.
 - Windows distribution builds launched from PowerShell now generate dependency notices through cargo-about’s file output.
+- Weekly reports incomplete mutation evidence separately from survivors and fails fuzzing on child timeouts and out-of-memory exits.
+- Dependency refresh updates the MIME test parser to mail-parser 1.0.5, the archive tool to tar 0.4.47, and CI to install-action v2.91.1.
 
 ## [11.0.0] - 2026-12-07
 

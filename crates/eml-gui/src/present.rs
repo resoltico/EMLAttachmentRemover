@@ -447,16 +447,6 @@ impl crate::DesktopController {
                 .filter(|row| row.status == RowStatus::StartFailed)
                 .count(),
         );
-        let stopped_totals = (r.batch.state() == State::Stopped)
-            .then(|| {
-                r.batch
-                    .create
-                    .as_ref()?
-                    .report
-                    .as_ref()?
-                    .with_report(crate::worker::RunReport::settled_totals)
-            })
-            .flatten();
         let skipped = r
             .batch
             .create
@@ -469,7 +459,6 @@ impl crate::DesktopController {
             &r.batch,
             &totals,
             inventory,
-            stopped_totals.as_ref(),
             done,
             run_failure(&r.batch).as_ref(),
             rows.iter()

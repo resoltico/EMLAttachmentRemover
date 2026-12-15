@@ -153,7 +153,7 @@ pub(super) fn publication_mount_access(directory: &Directory) -> io::Result<Publ
     unsafe_code,
     reason = "Rustix access flags do not expose Darwin's extended rights"
 )]
-pub(super) fn entry_creation_access(
+pub(super) fn entry_creation_access_macos(
     directory: &Directory,
     entry: EntryToCreate,
 ) -> io::Result<PublicationCapability> {
@@ -192,6 +192,9 @@ pub(super) fn entry_creation_access(
     PublicationCapability::from_access(Err(error))
 }
 
+#[cfg(target_os = "macos")]
+pub(super) use entry_creation_access_macos as entry_creation_access;
+
 #[cfg(not(target_os = "macos"))]
 pub(super) fn entry_creation_access(
     directory: &Directory,
@@ -206,6 +209,27 @@ pub(super) fn entry_creation_access(
         )
         .map_err(Into::into),
     )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn entry_creation_requires_both_write_and_search_permissions() {
+    use std::{fs as std_fs, os::unix::fs::PermissionsExt};
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let directory = open_directory(None, root.path(), true).unwrap();
+    for (mode, expected) in [
+        (0o700, PublicationCapability::Supported),
+        (0o500, PublicationCapability::Denied),
+        (0o600, PublicationCapability::Denied),
+    ] {
+        std_fs::set_permissions(root.path(), std_fs::Permissions::from_mode(mode)).unwrap();
+        let actual = entry_creation_access(&directory, EntryToCreate::File);
+        std_fs::set_permissions(root.path(), std_fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(actual.unwrap(), expected, "permissions {mode:o}");
+    }
 }
 
 pub(super) fn sync_directory(directory: &Directory) -> io::Result<()> {

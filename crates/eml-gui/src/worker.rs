@@ -3,7 +3,7 @@ use eml_core::{
     Event, EventSink, InvalidRequest, OperationFailure, RunControl, RunOutcome, RunRequest,
     RunStart, SettledItem,
 };
-use eml_protocol::{BoundedEventBuffer, JsonSink, MAX_RUN_BYTES};
+use eml_protocol::{BoundedEventBuffer, JsonSink};
 use std::{
     cell::RefCell,
     io,
@@ -161,7 +161,7 @@ impl WorkerRun {
         let task = thread::Builder::new().name(name.into()).spawn(move || {
             let mut sink = RunSink {
                 sender,
-                json: Ok(JsonSink::new(BoundedEventBuffer::new(MAX_RUN_BYTES - 1))),
+                json: Ok(JsonSink::capture()),
                 start_delivered: false,
                 summary_delivered: false,
             };

@@ -453,6 +453,17 @@ fn named_text_and_prefixed_roots() {
 }
 
 #[test]
+fn mailbox_separator_requires_an_envelope_and_a_blank_preceding_line() {
+    for source in [
+        b"Subject: note\r\n\r\nbody\r\n\r\nFrom a person\r\nSubject: quoted header\r\n\r\nbody"
+            .as_slice(),
+        b"From envelope\r\nSubject: note\r\n\r\nbody\r\nFrom a person\r\nSubject: quoted header\r\n\r\nbody",
+    ] {
+        check(source, source, vec![]);
+    }
+}
+
+#[test]
 fn named_text_follows_mime_body_position() {
     check(
         fixture!("inputs", "30-alternative-named-plain"),

@@ -772,6 +772,10 @@ mod span_tests {
         }
         let proof = authorize_deletions(&message, &[], &control).unwrap();
         verify_candidate(&message, &proof, message.input, &control).unwrap();
+        let mut repeated = authorize_deletions(&message, &[], &control).unwrap();
+        let children = &mut repeated.nodes[0].as_mut().unwrap().children;
+        children.push(*children.last().unwrap());
+        assert!(RetainedSpans::new(&message, &repeated).any(|span| span.is_err()));
         let mut overwritten = message.input.to_vec();
         let body = b"plain\r\n--B";
         let position = message

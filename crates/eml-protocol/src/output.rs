@@ -7,6 +7,7 @@ pub const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_JSON_PAYLOAD_BYTES: usize = MAX_LINE_BYTES - b"\n".len();
 /// Strict upper bound on encoded events retained/delivered for one run.
 pub const MAX_RUN_BYTES: usize = 256 * 1024 * 1024;
+const MAX_RUN_PAYLOAD_BYTES: usize = MAX_RUN_BYTES - 1;
 
 use crate::BoundedEventBuffer as LimitedBuffer;
 /// JSON Lines adapter to borrowed Core events. It makes no filesystem, outcome
@@ -15,6 +16,12 @@ pub struct JsonSink<W> {
     writer: W,
     attempted_bytes: usize,
     failed: bool,
+}
+impl JsonSink<LimitedBuffer> {
+    /// Capture one complete run in memory using the protocol's byte bound.
+    pub fn capture() -> Self {
+        Self::new(LimitedBuffer::new(MAX_RUN_PAYLOAD_BYTES))
+    }
 }
 impl<W: Write> JsonSink<W> {
     /// Start one new protocol stream on an explicitly supplied checked writer.
@@ -45,7 +52,7 @@ impl<W: Write> EventSink for JsonSink<W> {
             let total = self
                 .attempted_bytes
                 .checked_add(buffer.bytes.len())
-                .filter(|total| *total < MAX_RUN_BYTES)
+                .filter(|total| *total <= MAX_RUN_PAYLOAD_BYTES)
                 .ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::InvalidData,

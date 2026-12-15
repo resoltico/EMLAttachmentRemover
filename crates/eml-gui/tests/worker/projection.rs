@@ -890,7 +890,140 @@ fn preview_headline_distinguishes_partial_known_count_from_no_observation() {
         (Some((2, false)), "2 emails"),
         (Some((2, true)), "2 emails"),
     ] {
-        let header = crate::wording::header(&runtime.batch, &totals, inventory, None, 0, None, 0);
+        let header = crate::wording::header(&runtime.batch, &totals, inventory, 0, None, 0);
         assert_eq!(header.title, title, "{inventory:?}");
     }
+}
+
+#[test]
+fn document_ingress_confirms_only_an_admissible_replacement_of_an_unsaved_create() {
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let incoming = root.path().join("new.eml");
+    let completed = view(
+        vec![observation(Outcome::CopySaved, root.path(), "old.eml")],
+        Kind::Create,
+    );
+    completed
+        .runtime
+        .borrow_mut()
+        .batch
+        .create
+        .as_mut()
+        .unwrap()
+        .completion
+        .as_mut()
+        .unwrap()
+        .capture = ReportCapture::Complete(Arc::from(b"synthetic report\n".as_slice()));
+    completed.open_documents(Vec::new());
+    assert!(!completed.ui.get_view().confirm_ingress);
+    completed.runtime.borrow_mut().quit = true;
+    completed.open_documents(vec![incoming.clone()]);
+    assert!(!completed.ui.get_view().confirm_ingress);
+    completed.runtime.borrow_mut().quit = false;
+    completed.open_documents(vec![incoming.clone()]);
+    assert!(completed.ui.get_view().confirm_ingress);
+
+    let checked = view(
+        vec![observation(Outcome::Ready, root.path(), "old.eml")],
+        Kind::Check,
+    );
+    checked
+        .runtime
+        .borrow_mut()
+        .batch
+        .check
+        .as_mut()
+        .unwrap()
+        .completion
+        .as_mut()
+        .unwrap()
+        .capture = ReportCapture::Complete(Arc::from(b"synthetic check\n".as_slice()));
+    checked.open_documents(vec![incoming.clone()]);
+    assert!(!checked.ui.get_view().confirm_ingress);
+    assert!(checked.runtime.borrow().batch.inputs.contains(&incoming));
+}
+
+#[test]
+fn active_create_projects_copying_and_preserves_earlier_check_evidence() {
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let outcomes = [
+        ("one.eml", Outcome::Ready),
+        ("two.eml", Outcome::Failed(ErrorCode::Malformed)),
+        ("three.eml", Outcome::NeedsChecking),
+    ];
+    let check_items = outcomes
+        .into_iter()
+        .enumerate()
+        .map(|(index, (name, outcome))| {
+            let mut item = observation(outcome, root.path(), name);
+            item.index = index;
+            item
+        })
+        .collect();
+    let c = view(check_items, Kind::Check);
+    let known: Arc<[eml_core::KnownSource]> = outcomes
+        .into_iter()
+        .enumerate()
+        .map(|(index, (name, _))| eml_core::KnownSource {
+            index,
+            native: root.path().join(name),
+            display: name.into(),
+        })
+        .collect();
+    let handle = ReportHandle(Rc::new(RefCell::new(RunReport {
+        start: Some(RunStart {
+            known,
+            total: 3,
+            skipped: Default::default(),
+            run_error: None,
+            output_unavailable: false,
+            dry_run: false,
+            collection_complete: true,
+        }),
+        copying: Some(0),
+        ..RunReport::default()
+    })));
+    let mut runtime = c.runtime.borrow_mut();
+    let batch = &mut runtime.batch;
+    batch.active = Some((Kind::Create, 2));
+    batch.create = Some(Slot {
+        generation: 2,
+        report: Some(handle.clone()),
+        completion: None,
+        launch_error: false,
+        stopped: false,
+    });
+    let rows = crate::present::rows(batch);
+    assert_eq!(rows[0].status, RowStatus::Copying);
+    assert_eq!(
+        rows[1].status,
+        RowStatus::Settled(Outcome::Failed(ErrorCode::Malformed))
+    );
+    assert_eq!(rows[2].status, RowStatus::Waiting);
+
+    let mut failed = observation(
+        Outcome::Failed(ErrorCode::ReadFailed),
+        root.path(),
+        "one.eml",
+    );
+    failed.source_bytes = None;
+    failed.copy_bytes = None;
+    handle.0.borrow_mut().items.push(failed);
+    let rows = crate::present::rows(batch);
+    assert_eq!(rows[0].item.source_bytes, Some(1000));
+    assert_eq!(rows[0].item.removed.len(), 1);
+
+    batch.active = None;
+    let slot = batch.create.as_mut().unwrap();
+    slot.stopped = true;
+    slot.completion = Some(WorkerCompletion {
+        state: WorkerState::Stopped,
+        failure: None,
+        report: handle,
+        capture: ReportCapture::Unavailable,
+    });
+    let rows = crate::present::rows(batch);
+    assert_eq!(rows[2].status, RowStatus::Settled(Outcome::NotProcessed));
 }
