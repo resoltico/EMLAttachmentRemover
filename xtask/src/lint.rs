@@ -1,6 +1,14 @@
 //! Source/configuration checks shared by local CI and the hosted lint job.
 use crate::{Result, run as command, tool};
 use std::process::Command;
+
+const CLI_DEPENDENCY_TARGETS: [&str; 4] = [
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+];
+
 pub(crate) fn run() -> Result<()> {
     command(Command::new("cargo").args(["fmt", "--all", "--check"]))?;
     for (name, key) in [
@@ -51,7 +59,7 @@ pub(crate) fn run() -> Result<()> {
             dependency_graph(features, target)?;
         }
     }
-    for target in ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"] {
+    for target in CLI_DEPENDENCY_TARGETS {
         command(Command::new("cargo").args([
             "deny",
             "--manifest-path",

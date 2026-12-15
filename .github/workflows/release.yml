@@ -21,12 +21,14 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - { runner: ubuntu-26.04, target: x86_64-unknown-linux-gnu }
-          - { runner: ubuntu-26.04-arm, target: aarch64-unknown-linux-gnu }
+          - { runner: ubuntu-26.04, target: x86_64-unknown-linux-musl }
+          - { runner: ubuntu-26.04-arm, target: aarch64-unknown-linux-musl }
           - { runner: windows-2022, target: x86_64-pc-windows-msvc }
           - { runner: windows-11-arm, target: aarch64-pc-windows-msvc }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    env:
+      TARGET_TRIPLE: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,16 +49,21 @@ jobs:
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-about@${{ steps.tools.outputs.cargo_about }}
-      - run: cargo run --locked -p xtask --target ${{ matrix.target }} -- dist --cli --target ${{ matrix.target }} --out "$RUNNER_TEMP/dist"
-      - name: Smoke the exact CLI archive
+      - name: Build the Linux musl CLI archive
+        if: runner.os == 'Linux'
+        run: |
+          rustup target add "$TARGET_TRIPLE"
+          cargo xtask dist --cli --target "$TARGET_TRIPLE" --out "$RUNNER_TEMP/dist"
+      - name: Build the Windows CLI archive
+        if: runner.os == 'Windows'
+        run: cargo run --locked -p xtask --target "$TARGET_TRIPLE" -- dist --cli --target "$TARGET_TRIPLE" --out "$RUNNER_TEMP/dist"
+      - name: Smoke the exact Windows CLI archive
+        if: runner.os == 'Windows'
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/smoke"
           archive=$(find "$RUNNER_TEMP/dist" -type f | head -1)
-          case "$archive" in
-            *.zip) unzip "$archive" -d "$RUNNER_TEMP/smoke" ;;
-            *) tar -xzf "$archive" -C "$RUNNER_TEMP/smoke" ;;
-          esac
+          unzip "$archive" -d "$RUNNER_TEMP/smoke"
           scripts/smoke-cli.sh "$(find "$RUNNER_TEMP/smoke" -maxdepth 1 -type f -name 'emlattachmentremover*' | head -1)" tests/contract/mime
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -181,6 +188,7 @@ jobs:
         with:
           name: macos-dist-x86_64-apple-darwin
           path: target/dist
+      - run: rustup target add x86_64-unknown-linux-musl
       - name: Capture matching Corresponding Source with locked dependencies
         run: cargo xtask source --verify --out target/dist
       - name: Hash the complete release archive set
@@ -209,8 +217,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-26.04, artifact: cli-x86_64-unknown-linux-gnu }
-          - { runner: ubuntu-26.04-arm, artifact: cli-aarch64-unknown-linux-gnu }
+          - { runner: ubuntu-26.04, artifact: cli-x86_64-unknown-linux-musl, target: x86_64-unknown-linux-musl }
+          - { runner: ubuntu-26.04-arm, artifact: cli-aarch64-unknown-linux-musl, target: aarch64-unknown-linux-musl }
           - { runner: windows-2022, artifact: cli-x86_64-pc-windows-msvc }
           - { runner: windows-11-arm, artifact: cli-aarch64-pc-windows-msvc }
           - { runner: macos-15, artifact: macos-dist-aarch64-apple-darwin }
@@ -229,11 +237,16 @@ jobs:
         with:
           name: installer-files
           path: release
-      - name: Shells for startup-file checks
+      - name: Tools for Linux archive and installer checks
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y zsh fish
-      - name: Install, update and uninstall the exact Unix release
-        if: runner.os != 'Windows'
+        run: sudo apt-get update && sudo apt-get install -y binutils zsh fish
+      - name: Qualify the exact Linux archive and installer
+        if: runner.os == 'Linux'
+        env:
+          TARGET_TRIPLE: ${{ matrix.target }}
+        run: bash scripts/smoke-linux-release.sh "$PWD/release" "$TARGET_TRIPLE" "$GITHUB_SHA" --include-alpine
+      - name: Install, update and uninstall the exact macOS release
+        if: runner.os == 'macOS'
         run: bash install/install_test.sh "$PWD/release"
       - name: Install, update and uninstall the exact Windows release
         if: runner.os == 'Windows'

@@ -64,7 +64,7 @@ pub(crate) fn build(cli: bool, app: bool, target: Option<String>, out: &Path) ->
                 crate::capture(Command::new("lipo").arg("-archs").arg(input(name)))?;
             verify_macos_architecture(&target, &architectures)?;
         }
-        if target == host {
+        if target == default_target(&host) {
             let actual = crate::capture(Command::new(input(name)).arg("--version"))?;
             let expected = format!("{command_name} {VERSION} ({revision})");
             if actual != expected {
@@ -140,12 +140,18 @@ fn copy_project_notices(directory: &Path, revision: &str) -> Result<()> {
     Ok(())
 }
 fn distribution_target(host: &str, app: bool, target: Option<String>) -> Result<String> {
-    let target = target.unwrap_or_else(|| host.to_owned());
+    let target = target.unwrap_or_else(|| default_target(host));
     validate_target(&target)?;
     if app && (!host.ends_with("apple-darwin") || !target.ends_with("apple-darwin")) {
         return Err("--app requires a macOS build host and macOS target".into());
     }
     Ok(target)
+}
+pub(crate) fn default_target(host: &str) -> String {
+    host.strip_suffix("-unknown-linux-gnu").map_or_else(
+        || host.to_owned(),
+        |arch| format!("{arch}-unknown-linux-musl"),
+    )
 }
 fn verify_macos_architecture(target: &str, actual: &str) -> Result<()> {
     let expected = match target {
@@ -174,7 +180,7 @@ fn platform(target: &str) -> Result<String> {
     }
     let os = match platform {
         "apple-darwin" => "macos",
-        "unknown-linux-gnu" => "linux",
+        "unknown-linux-musl" => "linux",
         "pc-windows-msvc" => "windows",
         _ => return Err(format!("unsupported target {target}").into()),
     };
@@ -246,13 +252,24 @@ mod tests {
         for (target, suffix) in [
             ("aarch64-apple-darwin", "macos-aarch64"),
             ("x86_64-apple-darwin", "macos-x86_64"),
-            ("aarch64-unknown-linux-gnu", "linux-aarch64"),
-            ("x86_64-unknown-linux-gnu", "linux-x86_64"),
+            ("aarch64-unknown-linux-musl", "linux-aarch64"),
+            ("x86_64-unknown-linux-musl", "linux-x86_64"),
             ("aarch64-pc-windows-msvc", "windows-aarch64"),
             ("x86_64-pc-windows-msvc", "windows-x86_64"),
         ] {
             assert_eq!(distribution_target(target, false, None).unwrap(), target);
             assert_eq!(platform(target).unwrap(), suffix);
+        }
+        for (host, target) in [
+            ("aarch64-unknown-linux-gnu", "aarch64-unknown-linux-musl"),
+            ("x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"),
+        ] {
+            assert_eq!(distribution_target(host, false, None).unwrap(), target);
+            assert_eq!(
+                distribution_target(host, false, Some(target.into())).unwrap(),
+                target
+            );
+            assert!(distribution_target(host, false, Some(host.into())).is_err());
         }
         for host in ["aarch64-apple-darwin", "x86_64-apple-darwin"] {
             assert_eq!(distribution_target(host, true, None).unwrap(), host);
@@ -264,7 +281,7 @@ mod tests {
             }
         }
         for (host, target) in [
-            ("aarch64-apple-darwin", "x86_64-unknown-linux-gnu"),
+            ("aarch64-apple-darwin", "x86_64-unknown-linux-musl"),
             ("x86_64-unknown-linux-gnu", "aarch64-apple-darwin"),
             ("x86_64-pc-windows-msvc", "x86_64-pc-windows-msvc"),
         ] {
@@ -286,14 +303,14 @@ mod tests {
                 );
             }
         }
-        assert!(verify_macos_architecture("x86_64-unknown-linux-gnu", "x86_64").is_err());
+        assert!(verify_macos_architecture("x86_64-unknown-linux-musl", "x86_64").is_err());
     }
 
     #[test]
     fn targets_reject_old_windows_toolchain_and_unknown_platforms() {
         for target in [
             "aarch64-pc-windows-msvc",
-            "x86_64-unknown-linux-gnu",
+            "x86_64-unknown-linux-musl",
             "aarch64-apple-darwin",
         ] {
             validate_target(target).unwrap();
@@ -301,7 +318,7 @@ mod tests {
         for target in [
             "aarch64-pc-windows-gnullvm",
             "x86_64-unknown-freebsd",
-            "riscv64-unknown-linux-gnu",
+            "riscv64-unknown-linux-musl",
         ] {
             assert!(validate_target(target).is_err());
         }

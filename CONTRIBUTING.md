@@ -19,9 +19,9 @@ ID; CI sets it from its checked-out revision. Without it, ordinary builds displa
 only the workspace version. Distribution resolves and supplies HEAD for both
 frontends, using the optimized `dist` profile (see [release identity](docs/release.md)).
 On macOS, install Command Line Tools (`xcode-select --install`); full
-Xcode is unnecessary for builds. Linux development and released CLI binaries
-require Ubuntu 26.04 or newer. Headless GUI development needs `pkg-config`,
-`libfontconfig1-dev` and `libwayland-dev`.
+Xcode is unnecessary for builds. Linux development uses Ubuntu 26.04.
+Headless GUI development needs `pkg-config`, `libfontconfig1-dev` and
+`libwayland-dev`.
 Under WSL, clone into the Linux ext4 filesystem (for example `~/src`).
 Windows-mounted DrvFS paths such as `/mnt/c` can lack the retained directory
 descriptor and FIFO semantics exercised by the Linux tests.
@@ -103,6 +103,11 @@ so install both Rust targets:
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 ```
 
+On Linux, install the matching musl target with
+`rustup target add "$(uname -m)-unknown-linux-musl"`. The full gate needs
+`readelf` (binutils) and Docker to qualify the CLI archive and installer on the
+host and in the pinned Alpine image.
+
 On macOS and Linux, once the prerequisites are installed, run:
 
 ```sh
@@ -113,7 +118,8 @@ cargo xtask ci
 dependency policy for the headless graph, macOS native renderers alone/together, the separate fuzz lockfile, workflows, shell scripts and the
 working-tree verification budget, installer body parity and installer source regressions;
 then runs Clippy and tests. On macOS it also builds separate signed Apple Silicon
-and Intel apps in a fresh temporary directory. Structural complexity thresholds
+and Intel apps in a fresh temporary directory. On Linux it qualifies the musl
+CLI distribution. Structural complexity thresholds
 warn; other Clippy findings fail. Inline exceptions use `#[expect(..., reason = "...")]`.
 
 `cargo xtask ci --rust-only` runs the native Clippy/test portion used by matrix
@@ -129,8 +135,9 @@ Native Finder/Dock, file panels and appearance are manual checks.
 
 Merge CI restores caches on every producer and saves them only on main. Release
 builds read those trusted cache namespaces rather than keys with no producers.
-Linux test and release builds use the same Ubuntu 26.04 baseline, so they can
-reuse build outputs. Cache keys include the developer-tool pins.
+Linux development tests and release builds use Ubuntu 26.04 hosts.
+Their CLI targets use separate GNU and musl build outputs. Cache keys include
+the developer-tool pins.
 Weekly mutation shards share locked crate archives seeded by the inventory job.
 Each shard builds in its own cargo-mutants scratch tree.
 
@@ -309,8 +316,9 @@ artifact set; CI uploads its matching `corresponding-source` artifact in the sam
 workflow run as the binaries. Creating archives locally does not authorize publication.
 
 Use `cargo xtask source --verify --out /absolute/fresh/source-output` to verify
-root/fuzz resolution and a CLI build offline with an empty Cargo cache. The same
-check runs in `cargo xtask ci`; its missing-vendor control must fail. The archive's
+root/fuzz resolution and a CLI build offline with an empty Cargo cache. On Linux,
+install the host CPU's musl target before running this check. The same check runs
+in `cargo xtask ci`; its missing-vendor control must fail. The archive's
 `.cargo/config.toml` directs Cargo to `vendor/`; Rust and general-purpose build
 tools still need to be installed. Keep source inputs stable: index, tracked-file
 and new-untracked changes during vendoring refuse publication of the archive. See

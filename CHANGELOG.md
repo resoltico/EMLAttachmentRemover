@@ -10,6 +10,7 @@
 ### Changes
 
 - Protocol 2 can include an optional `run_error.path` for incomplete discovery. The native path is separate from the display text.
+- Linux x86-64 and ARM64 CLI archives link musl statically and run on Ubuntu and Alpine without a system C library. Existing installations can update normally.
 
 ### Fixed
 
@@ -21,6 +22,7 @@
 
 ### Contributors
 
+- Use the matching [musl target](docs/release.md#build-and-inspect-locally) for Linux CLI packaging. Distribution builds refuse GNU Linux targets.
 - Use the [pinned fuzz nightly](xtask/tools.toml). Under WSL, run Linux checks from an ext4 checkout.
 - Windows distribution builds launched from PowerShell now generate dependency notices through cargo-about’s file output.
 - Weekly reports incomplete mutation evidence separately from survivors and fails fuzzing on child timeouts and out-of-memory exits.

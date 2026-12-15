@@ -214,6 +214,7 @@ pub(crate) fn verify(out: &std::path::Path) -> Result<()> {
         .ok_or("Source archive has no timestamp metadata")?;
     parse_epoch(seconds)?;
     let host = crate::host()?;
+    let cli_target = crate::dist::default_target(&host);
     let command = || {
         let mut command = Command::new("cargo");
         command
@@ -239,9 +240,16 @@ pub(crate) fn verify(out: &std::path::Path) -> Result<()> {
         "--offline",
         "--locked",
         "--target",
-        &host,
+        &cli_target,
         "-p",
         "emlattachmentremover",
+    ]))?;
+    crate::run(command().args([
+        "build",
+        "--offline",
+        "--locked",
+        "--target",
+        &host,
         "-p",
         "xtask",
     ]))?;
@@ -255,7 +263,7 @@ pub(crate) fn verify(out: &std::path::Path) -> Result<()> {
             scratch
                 .path()
                 .join("target")
-                .join(&host)
+                .join(&cli_target)
                 .join("debug")
                 .join(executable),
         )

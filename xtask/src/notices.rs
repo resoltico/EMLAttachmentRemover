@@ -2,6 +2,7 @@ use crate::{Result, capture, tool};
 use serde_json::Value;
 use std::{collections::BTreeMap, fs, io::Write, path::Path, process::Command};
 
+const MUSL_COPYRIGHT: &str = "legal/upstream/musl/COPYRIGHT-1.2.5.txt";
 const SLINT_GRAPHICS_NOTICE: &str = "legal/slint/graphics-notices.txt";
 const SLINT_SOURCE_PATH: &str = "slint-ui/slint/blob/";
 
@@ -277,6 +278,10 @@ pub(crate) fn write(app: bool, target: &str, out: &Path) -> Result<()> {
         return Err("cargo-about produced no notices".into());
     }
     let mut texts = vec![notices];
+    if target.ends_with("-unknown-linux-musl") {
+        texts.push(format!("Upstream legal material: {MUSL_COPYRIGHT}\n\n").into_bytes());
+        texts.push(fs::read(MUSL_COPYRIGHT)?);
+    }
     if let Some(slint_notice) = slint_notice {
         texts.push(format!("Upstream legal material: {SLINT_GRAPHICS_NOTICE}\n\n").into_bytes());
         texts.push(slint_notice.into_bytes());

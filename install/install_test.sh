@@ -1114,7 +1114,7 @@ if [ "$matched" = 1 ] && [ "$INSTALLER_TEST_MODE" = failure ]; then exit 91; fi
 if [ "$matched" = 1 ]; then
     recipient=$PPID
     [ "$INSTALLER_TEST_MODE" != group ] || recipient=-$recipient
-    kill -s "$INSTALLER_TEST_SIGNAL" -- "$recipient"
+    exec python3 -c 'import os, signal, sys; os.kill(int(sys.argv[1]), signal.Signals["SIG" + sys.argv[2]])' "$recipient" "$INSTALLER_TEST_SIGNAL"
 fi
 ''')
     shim.chmod(0o755)

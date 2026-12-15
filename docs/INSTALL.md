@@ -136,10 +136,11 @@ launched PowerShell session; it does not change persistent policy or override
 Group Policy. Managed systems can still refuse the program.
 
 Supported CLI targets are macOS 15 or later on Apple Silicon and Intel, Linux
-x86-64/ARM64 built on the Ubuntu 26.04 baseline, and Windows 10 or later on
-x64/ARM64. Linux compatibility is checked by running the verified candidate;
-the installer does not reject a distribution by its name. Native CPU selection
-also handles translated shells.
+x86-64 and ARM64, and Windows 10 or later on x64 and ARM64. Linux archives
+contain a statically linked musl executable qualified on Ubuntu 26.04 and
+Alpine 3.24.4. The installer checks Linux compatibility by running the verified
+candidate. A managed Linux installation of v11.0.0 can use the normal update
+command. Native CPU selection also handles translated shells.
 
 The default location is `$XDG_BIN_HOME/emlattachmentremover` when `XDG_BIN_HOME` is set,
 otherwise `~/.local/bin/emlattachmentremover`. On Windows it is
