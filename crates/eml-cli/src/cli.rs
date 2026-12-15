@@ -160,9 +160,6 @@ fn argument_error_text(mut error: clap::Error) -> String {
                 ContextValue::Strings(text) => {
                     ContextValue::Strings(text.iter().map(|v| escape(v)).collect())
                 }
-                ContextValue::StyledStr(text) => {
-                    ContextValue::StyledStr(escape(&text.to_string()).into())
-                }
                 ContextValue::StyledStrs(text) => ContextValue::StyledStrs(
                     text.iter().map(|v| escape(&v.to_string()).into()).collect(),
                 ),

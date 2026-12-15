@@ -60,19 +60,21 @@ pub fn copy_basename(source: &OsStr, max_units: usize) -> Result<OsString, Namin
         Ok(OsString::from_vec(name))
     }
     #[cfg(windows)]
-    {
-        use std::os::windows::ffi::{OsStrExt, OsStringExt};
-        let units = source.encode_wide().collect::<Vec<_>>();
-        let mut name = copy_utf16(&units, max_units)?;
-        if crate::fs::reserved(&name).map_err(|_| NamingError::InvalidComponent)? {
-            name = copy_utf16(&units, max_units - 1)?;
-            name.insert(0, u16::from(b'_'));
-        }
-        let name = OsString::from_wide(&name);
-        crate::fs::validate_component(&name, max_units)
-            .map_err(|_| NamingError::InvalidComponent)?;
-        Ok(name)
+    copy_windows_basename(source, max_units)
+}
+
+#[cfg(windows)]
+fn copy_windows_basename(source: &OsStr, max_units: usize) -> Result<OsString, NamingError> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let units = source.encode_wide().collect::<Vec<_>>();
+    let mut name = copy_utf16(&units, max_units)?;
+    if crate::fs::reserved(&name).map_err(|_| NamingError::InvalidComponent)? {
+        name = copy_utf16(&units, max_units - 1)?;
+        name.insert(0, u16::from(b'_'));
     }
+    let name = OsString::from_wide(&name);
+    crate::fs::validate_component(&name, max_units).map_err(|_| NamingError::InvalidComponent)?;
+    Ok(name)
 }
 
 #[cfg(any(windows, test))]

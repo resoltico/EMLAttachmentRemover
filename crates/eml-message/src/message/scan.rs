@@ -99,6 +99,29 @@ impl<'a> PhysicalCursor<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::work_bounds::{Stage, Work, measured};
+
+    #[test]
+    fn scan_work_counts_the_stop_byte_in_each_visited_span() {
+        let control = RunControl::default();
+        let cursor = PhysicalCursor::new(b"abcd\r\n");
+        cursor.line(0, &control).unwrap();
+        assert_eq!(measured().bytes[&(Stage::SourceParse, Work::Physical)], 5);
+        assert_eq!(field_colon(b"abcd:value", &control).unwrap(), Some(4));
+        assert_eq!(
+            measured().bytes[&(Stage::SourceParse, Work::Classification)],
+            5
+        );
+        assert_eq!(field_colon(b"abcd value", &control).unwrap(), None);
+        assert_eq!(
+            measured().bytes[&(Stage::SourceParse, Work::Classification)],
+            10
+        );
+        ActiveBoundaries::new()
+            .matches(b"--abcd  ", &control)
+            .unwrap();
+        assert_eq!(measured().bytes[&(Stage::SourceParse, Work::Padding)], 3);
+    }
 
     #[test]
     fn field_delimiter_requires_nonempty_printable_ascii_name() {

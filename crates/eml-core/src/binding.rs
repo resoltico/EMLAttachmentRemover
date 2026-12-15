@@ -540,11 +540,39 @@ mod tests {
         );
 
         // This ordinary directory appears after planning. No run owns its creation.
+        let absent = plan.read_parent(0, &control).unwrap();
+        assert!(!absent.complete);
         std::fs::create_dir(&child_path).unwrap();
         let inspected = plan.read_parent(0, &control).unwrap();
         assert!(inspected.complete);
         let parent = Directory::open(&parent_path).unwrap().identity();
         let child = Directory::open(&child_path).unwrap().identity();
+        {
+            let mut pending = PublicationDirectories::default();
+            // A blocked folder cannot admit new work directly. Exercise the
+            // mirror boundary with an already present directory and no prior identity.
+            let mut binding = DestinationBinding {
+                root: Directory::open(&parent_path).unwrap(),
+                mirrors: Vec::new(),
+                namespace: NamespaceProgress::new(),
+            };
+            pending.record_cleanup(
+                parent,
+                &CleanupReceipt {
+                    state: CleanupState::Unknown,
+                    ..not_needed()
+                },
+            );
+            let name = OsStr::new("nested");
+            let observed = binding.directory().observe_child(name).unwrap();
+            let mut cleanup = not_needed();
+            assert!(
+                !binding
+                    .acquire_mirror(name, None, Some(observed), &mut pending, &mut cleanup)
+                    .unwrap()
+            );
+            assert_eq!(binding.directory().identity(), child);
+        }
         for required in [false, true] {
             let mut pending = PublicationDirectories::default();
             let mut synchronized = Vec::new();

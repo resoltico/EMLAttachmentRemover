@@ -1567,3 +1567,63 @@ mod execution_tests {
         root.close().unwrap();
     }
 }
+
+#[cfg(test)]
+mod reservation_tests {
+    use super::*;
+
+    #[test]
+    fn file_reserves_a_parent_and_name_and_missing_output_checks_each_source_key() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("mail.eml");
+        let output = root.path().join("mail.no-attachments.eml");
+        std::fs::write(&source, b"source").unwrap();
+        std::fs::write(&output, b"existing").unwrap();
+        let request = crate::RunRequest::from_absolute(
+            vec![source],
+            OutputLocation::BesideSource,
+            crate::RunMode::DryRun,
+        )
+        .unwrap();
+        let control = RunControl::default();
+        let mut plan = plan_destinations(
+            crate::collect_sources(&request, &control).unwrap(),
+            &control,
+        );
+        let info = plan.records()[0].destination().unwrap();
+        let parent = info.closest_parent().unwrap();
+        let mut claims = Reservations::default();
+        claims.reserve(&plan, 0, info);
+        assert!(
+            claims
+                .edges
+                .contains_key(&(Parent::Bound(parent), info.key(info.basename())))
+        );
+
+        let Row::Known { info, .. } = &mut plan.records[0].0 else {
+            panic!("Expected a planned destination");
+        };
+        info.observation = DestinationObservation::Missing;
+        let selection = plan.sources.context.as_ref().unwrap();
+        let without_alias = SourceReservations {
+            identities: HashSet::new(),
+            paths: HashMap::new(),
+            parent_names: HashMap::new(),
+        };
+        assert!(!without_alias.aliases(selection, info));
+        let with_path = SourceReservations {
+            paths: HashMap::from([(
+                info.native.is_absolute(),
+                HashSet::from([selection.key(&info.native).as_os_str().to_owned()]),
+            )]),
+            ..without_alias
+        };
+        assert!(with_path.aliases(selection, info));
+        let with_parent_name = SourceReservations {
+            paths: HashMap::new(),
+            parent_names: HashMap::from([(parent, HashSet::from([info.basename().to_owned()]))]),
+            ..with_path
+        };
+        assert!(with_parent_name.aliases(selection, info));
+    }
+}

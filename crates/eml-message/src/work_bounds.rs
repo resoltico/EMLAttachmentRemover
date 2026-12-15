@@ -61,7 +61,7 @@ fn reset(stop: Option<(Stage, Work, usize)>) {
         }
     });
 }
-fn measured() -> Measurement {
+pub(crate) fn measured() -> Measurement {
     MEASURED.with_borrow(Clone::clone)
 }
 fn message(wrappers: usize, payload: &[u8]) -> Vec<u8> {

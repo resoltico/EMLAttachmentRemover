@@ -66,7 +66,7 @@ def phase_signature(phases):
             if type(status["Failure"]) is not int or status["Failure"] == 0:
                 raise ValueError("Invalid failed process status")
             status = "Failure"
-        if status not in ("Success", "Failure", "Timeout"):
+        elif status not in ("Success", "Timeout"):
             raise ValueError("Unexpected phase process status")
         signature.append((entry["phase"], status))
     return tuple(signature)
@@ -235,4 +235,5 @@ if __name__ == "__main__":
         else:
             raise ValueError(f"Unknown command {command}")
     except (OSError, ValueError, TypeError, KeyError) as error:
-        sys.exit(f"Incomplete mutation evidence: {error}")
+        print(f"Incomplete mutation evidence: {error}", file=sys.stderr)
+        sys.exit(2)

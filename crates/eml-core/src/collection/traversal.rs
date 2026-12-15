@@ -103,7 +103,32 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
         self.result.complete = false;
         self.block(CollectionState::Unverified, failure.at_discovery(path));
     }
-    fn walk_entry(
+    pub(super) fn record_failed_leaf(
+        &mut self,
+        root: usize,
+        suffix: PathBuf,
+        eligible: bool,
+        name: &OsStr,
+        error: io::Error,
+    ) {
+        if eligible && eml_name(name) {
+            self.push(
+                root,
+                suffix,
+                SourceOrigin::Walked,
+                CollectedObservation::Failed(OperationFailure::io(
+                    ErrorCode::ReadFailed,
+                    ErrorPhase::Collection,
+                    "File metadata could not be read",
+                    error,
+                )),
+            );
+        } else if eligible {
+            self.result.skipped.other_extension += 1;
+        }
+    }
+
+    pub(super) fn walk_entry(
         &mut self,
         root: usize,
         directory: &BoundDirectory,
@@ -117,7 +142,11 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
         }
         let dot = name.as_encoded_bytes().starts_with(b".");
         let generated = generated_copy_name(&name);
-        if self.result.output.is_none() && (dot || (!cfg!(windows) && generated)) {
+        #[cfg(unix)]
+        let skipped_name = dot || generated;
+        #[cfg(windows)]
+        let skipped_name = dot;
+        if self.result.output.is_none() && skipped_name {
             if dot {
                 self.result.skipped.hidden += 1;
             } else {
@@ -158,21 +187,7 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
         let observed = match observed {
             Ok(entry) => entry,
             Err(error) => {
-                if child_eligible && eml_name(&name) {
-                    self.push(
-                        root,
-                        child_suffix,
-                        SourceOrigin::Walked,
-                        CollectedObservation::Failed(OperationFailure::io(
-                            ErrorCode::ReadFailed,
-                            ErrorPhase::Collection,
-                            "File metadata could not be read",
-                            error,
-                        )),
-                    );
-                } else if child_eligible {
-                    self.result.skipped.other_extension += 1;
-                }
+                self.record_failed_leaf(root, child_suffix, child_eligible, &name, error);
                 return;
             }
         };

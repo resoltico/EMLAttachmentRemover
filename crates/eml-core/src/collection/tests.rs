@@ -505,3 +505,75 @@ fn a_preferred_spelling_cannot_erase_an_observed_source_version_conflict() {
     );
     assert_eq!(std::fs::read(source.join("a.eml")).unwrap(), b"owned");
 }
+
+#[test]
+fn walked_spelling_never_uses_an_explicit_alias_resolution() {
+    let name = OsStr::new("observed.eml");
+    let resolved = || Some(OsString::from("native.eml"));
+    assert_eq!(
+        entry_basename(SourceOrigin::Explicit, name, resolved),
+        "native.eml"
+    );
+    assert_eq!(entry_basename(SourceOrigin::Explicit, name, || None), name);
+    assert_eq!(
+        entry_basename(SourceOrigin::Walked, name, || panic!(
+            "Walk supplied the exact leaf"
+        )),
+        name
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn skipped_walk_names_require_no_observation_and_leaf_errors_respect_eligibility() {
+    let root = scratch();
+    let source = root.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    let request = request(root.path(), OutputLocation::BesideSource);
+    let control = RunControl::default();
+    let mut collector = Collector {
+        result: CollectedSources::empty(&request),
+        control: &control,
+        hash: |_: &OsStr| 0,
+        entries: HashMap::new(),
+        unknown: false,
+    };
+    collector.result.context = Some(WorkingContext::capture(root.path()).unwrap());
+    assert!(collector.bind_roots());
+    let directory = collector
+        .context()
+        .directory(Path::new("source"))
+        .ok()
+        .unwrap();
+    for name in [".gone.eml", "gone.no-attachments.eml"] {
+        collector.walk_entry(0, &directory, name.into(), Path::new(""), true, 1);
+    }
+    assert_eq!(collector.result.skipped.hidden, 1);
+    assert_eq!(collector.result.skipped.generated_copy, 1);
+    assert!(!collector.unknown);
+    let output = root.path().join("output");
+    std::fs::create_dir(&output).unwrap();
+    collector.result.output = Some(BoundDirectory::open(&output).unwrap());
+    std::fs::write(source.join(".present.eml"), b"hidden email").unwrap();
+    collector.walk_entry(0, &directory, ".present.eml".into(), Path::new(""), true, 1);
+    assert_eq!(collector.result.skipped.hidden, 2);
+    for (name, eligible) in [
+        ("gone.eml", false),
+        ("gone.txt", true),
+        ("visible.eml", true),
+    ] {
+        collector.record_failed_leaf(
+            0,
+            name.into(),
+            eligible,
+            OsStr::new(name),
+            io::ErrorKind::NotFound.into(),
+        );
+    }
+    assert_eq!(collector.result.skipped.other_extension, 1);
+    assert_eq!(collector.result.items.len(), 1);
+    assert_eq!(
+        collector.result.items[0].native_path(),
+        Path::new("source/visible.eml")
+    );
+}

@@ -1,8 +1,8 @@
 //! Ordered bounded read-only inventory and explicit-output separation.
 use crate::fs::{BoundDirectory, EntryKind, FileSignature, Identity};
 use crate::{
-    COPY_SUFFIX, ErrorCode, ErrorPhase, MAX_PATH_UNITS, OperationFailure, OutputLocation,
-    RequestPathError, RunControl, RunRequest,
+    COPY_SUFFIX, ErrorCode, ErrorPhase, OperationFailure, OutputLocation, RequestPathError,
+    RunControl, RunRequest,
     request::{native_bytes, validate_native_path},
     selection::{SelectionError, WorkingContext, append},
 };
@@ -603,6 +603,7 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
     }
     fn bind_roots(&mut self) -> bool {
         let mut seen: HashMap<u64, Vec<usize>> = HashMap::new();
+        #[cfg(windows)]
         let mut rejected = std::collections::HashSet::new();
         'arguments: for request_index in 0..self.result.request.paths.len() {
             if !self.checkpoint() {
@@ -610,7 +611,8 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
             }
             let expression = &self.result.request.paths[request_index];
             let operand = self.context().operand(expression, Path::new(""));
-            if operand.is_err() && !rejected.insert(expression.as_os_str()) {
+            #[cfg(windows)]
+            if repeated_rejected_operand(&operand, expression, &mut rejected) {
                 continue;
             }
             let mut key_hash = None;
@@ -744,23 +746,16 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
             CollectedObservation::Failed(error),
         );
     }
-    fn push(
+    #[cfg(windows)]
+    fn windows_reported_operand(
         &mut self,
         root: usize,
-        suffix: PathBuf,
+        suffix: &Path,
         origin: SourceOrigin,
-        observation: CollectedObservation,
-    ) {
-        if !self.checkpoint() {
-            return;
-        }
+        observation: &CollectedObservation,
+    ) -> Option<(PathBuf, usize)> {
         let expression = self.expression(root);
-        let display = append(expression, &suffix);
-        if validate_native_path(&display).is_err() {
-            self.limit("Discovered path exceeds native spelling bounds");
-            return;
-        }
-        let native = match self.context().operand(expression, &suffix) {
+        let native = match self.context().operand(expression, suffix) {
             Ok(path) => path,
             Err(_)
                 if origin == SourceOrigin::Explicit
@@ -773,14 +768,42 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                     "Discovered native expression could not be represented",
                     error,
                 );
-                return;
+                return None;
             }
         };
-        let native_size = native_bytes(&native);
-        if native_size > MAX_PATH_UNITS * if cfg!(windows) { 2 } else { 1 } {
+        let bytes = native_bytes(&native);
+        if bytes > crate::request::path_units_to_windows_bytes(crate::MAX_PATH_UNITS) {
             self.limit("Reported native path exceeds the native unit bound");
+            return None;
+        }
+        Some((native, bytes))
+    }
+
+    fn push(
+        &mut self,
+        root: usize,
+        suffix: PathBuf,
+        origin: SourceOrigin,
+        observation: CollectedObservation,
+    ) {
+        if !self.checkpoint() {
             return;
         }
+        let expression = self.expression(root);
+        let display = append(expression, &suffix);
+        let Ok(display_size) = validate_native_path(&display) else {
+            self.limit("Discovered path exceeds native spelling bounds");
+            return;
+        };
+        #[cfg(unix)]
+        let (native, native_size) = (display, display_size);
+        #[cfg(windows)]
+        let Some((native, native_size)) =
+            self.windows_reported_operand(root, &suffix, origin, &observation)
+        else {
+            return;
+        };
+        let expression = self.expression(root);
         // Entry equivalence requires the actual parent and exact native basename;
         // file identity alone must not merge distinct hard-link names.
         let binding = match &observation {
@@ -790,13 +813,9 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                     (
                         SourceEntryKey {
                             parent: *parent,
-                            basename: if origin == SourceOrigin::Explicit {
-                                self.context()
-                                    .entry_name(&native, *signature, *parent)
-                                    .unwrap_or_else(|| name.to_owned())
-                            } else {
-                                name.to_owned()
-                            },
+                            basename: entry_basename(origin, name, || {
+                                self.context().entry_name(&native, *signature, *parent)
+                            }),
                         },
                         *signature,
                     )
@@ -883,7 +902,7 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
         });
         let Some(total) = path_total(
             self.result.path_bytes - prior_charge,
-            native_bytes(&display),
+            display_size,
             native_size,
         ) else {
             self.limit("Collected source paths exceed the report budget");
@@ -892,12 +911,14 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
         if !self.checkpoint() {
             return;
         }
-        let native =
-            if suffix.as_os_str().is_empty() && native.as_os_str() == expression.as_os_str() {
-                Cow::Borrowed(expression)
-            } else {
-                Cow::Owned(native)
-            };
+        #[cfg(unix)]
+        let native = if suffix.as_os_str().is_empty() {
+            Cow::Borrowed(expression)
+        } else {
+            Cow::Owned(native)
+        };
+        #[cfg(windows)]
+        let native = borrow_original_windows_operand(expression, &suffix, native);
         let index = replace.unwrap_or(self.result.items.len());
         let item = CollectedSource {
             root,
@@ -930,6 +951,38 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
             }
         }
     }
+}
+#[cfg(windows)]
+fn repeated_rejected_operand<'a>(
+    operand: &io::Result<PathBuf>,
+    expression: &'a Path,
+    rejected: &mut std::collections::HashSet<&'a OsStr>,
+) -> bool {
+    operand.is_err() && !rejected.insert(expression.as_os_str())
+}
+#[cfg(windows)]
+fn borrow_original_windows_operand<'a>(
+    expression: &'a Path,
+    suffix: &Path,
+    native: PathBuf,
+) -> Cow<'a, Path> {
+    if suffix.as_os_str().is_empty() && native.as_os_str() == expression.as_os_str() {
+        Cow::Borrowed(expression)
+    } else {
+        Cow::Owned(native)
+    }
+}
+fn entry_basename(
+    origin: SourceOrigin,
+    name: &OsStr,
+    observed_name: impl FnOnce() -> Option<OsString>,
+) -> OsString {
+    if origin == SourceOrigin::Explicit
+        && let Some(observed_name) = observed_name()
+    {
+        return observed_name;
+    }
+    name.to_owned()
 }
 pub(super) fn path_total(current: usize, display: usize, native: usize) -> Option<usize> {
     current

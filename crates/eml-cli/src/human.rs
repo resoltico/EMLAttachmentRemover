@@ -292,14 +292,23 @@ fn write_item(writer: &mut impl Write, value: &eml_core::ItemEvent<'_>) -> io::R
         for consequence in eml_core::vocabulary::classify(&facts).consequences {
             writeln!(writer, "{:PATH_COLUMN$}{}", "", consequence.text())?;
         }
-        if failure.error().cleanup().is_some()
-            || facts.cleanup.state != eml_core::CleanupState::NotNeeded
-        {
-            write_cleanup(writer, &facts.cleanup)?;
-        }
+        write_item_cleanup(writer, &facts.cleanup, failure.error().cleanup())?;
     }
     if let Some(notice) = eml_core::vocabulary::classify(&facts).related_notice {
         writeln!(writer, "{:PATH_COLUMN$}{notice}", "")?;
+    }
+    Ok(())
+}
+fn write_item_cleanup(
+    writer: &mut impl Write,
+    effect: &eml_core::CleanupReceipt,
+    operation: Option<&eml_core::CleanupReceipt>,
+) -> io::Result<()> {
+    if let Some(cleanup) = Some(effect)
+        .filter(|receipt| receipt.state != eml_core::CleanupState::NotNeeded)
+        .or(operation)
+    {
+        write_cleanup(writer, cleanup)?;
     }
     Ok(())
 }
@@ -576,8 +585,21 @@ mod cleanup_tests {
         let mut output = Vec::new();
         write_cleanup(&mut output, &receipt).unwrap();
         assert_eq!(
-            String::from_utf8(output).unwrap(),
+            std::str::from_utf8(&output).unwrap(),
             "                         [Cleanup: Residual · Native code: 13 · Residual resource: .emlattachmentremover-<U+202E>.tmp]\n"
         );
+        let effect = eml_core::CleanupReceipt {
+            state: eml_core::CleanupState::NotNeeded,
+            residual_name: None,
+            native_code: None,
+        };
+        let mut item = Vec::new();
+        write_item_cleanup(&mut item, &effect, None).unwrap();
+        assert!(item.is_empty());
+        write_item_cleanup(&mut item, &effect, Some(&receipt)).unwrap();
+        assert_eq!(item, output);
+        item.clear();
+        write_item_cleanup(&mut item, &receipt, None).unwrap();
+        assert_eq!(item, output);
     }
 }

@@ -242,8 +242,12 @@ Keep oracles independent of the parser under test.
 Full fuzz and mutation campaigns run only in the scheduled [Weekly workflow](.github/workflows/weekly.yml),
 once a week. Manual dispatch is reserved for the owner. During development run
 micro campaigns only: fuzz at most 120 seconds per run and 10 minutes total;
-mutation at most 60 mutants per run, selected with `--in-diff`, `--file` or `-F`.
-Never dispatch or re-run Weekly to verify a PR.
+mutation at most 60 mutants per run. Use `--in-diff` and inspect the exact
+selection before each run. The pinned cargo-mutants can ignore name filters
+for struct-field deletions, and `--file` adds to the configured path globs.
+Recheck the [upstream fix](https://github.com/sourcefrog/cargo-mutants/pull/634)
+when the next compatible version is released. Never dispatch or re-run Weekly
+to verify a PR.
 
 Use the compiler and cargo-fuzz versions in `xtask/tools.toml`. Select the native
 target explicitly (prebuilt cargo-fuzz may otherwise default to musl on GNU Linux).
@@ -255,8 +259,9 @@ cargo +<fuzz-compiler> fuzz run --target <native-triple> preparation fuzz/corpus
 ```
 
 The weekly ASan campaign runs for two hours on Ubuntu 26.04 using the runner's CPUs.
-Crashes become contract inputs with expected outcomes, serving as regression tests
-and seeds. Findings are uploaded as artifacts; the grown corpus is not persisted.
+Crashes, child timeouts and out-of-memory exits fail the fuzz job. Findings are
+uploaded as artifacts. Use findings as regression inputs with expected outcomes
+and as seeds where appropriate. The grown corpus is not persisted.
 `cargo xtask lint` compiles and lints the standalone fuzz crate with the product
 toolchain, without exploration.
 
@@ -280,9 +285,16 @@ and product scope. The evidence job checks each shard's revision and attempt,
 passing baseline, terminal outcomes and exact selection. It also checks that
 the recorded cargo-mutants exit agrees with the outcomes. A survivor or timeout
 fails the campaign even when coverage is complete. Unviable mutants are counted.
+Weekly uses the normal workspace lints. A bounded diagnostic run can use
+`--cap-lints=true` to see which lint-blocked mutants reach tests. The cap also
+disables the compiler's long-running constant evaluation lint. See the
+[cargo-mutants lint policy](https://mutants.rs/lints.html).
 Missing or unusable evidence fails coverage separately. GitHub's check
 annotations can confirm runner communication loss when an artifact is absent.
 Every available shard uploads `mutants.out` for investigation.
+Wait for the next scheduled run on updated code. For a retry of the same
+revision, the owner can re-run all jobs. A failed-jobs or individual-job retry
+leaves successful jobs' evidence in the earlier attempt.
 Keep oracles independent and add tests for concrete behavior rather than campaign
 or evidence frameworks.
 

@@ -511,3 +511,47 @@ fn synchronize_existing_storage(
     observed.namespace_sync = binding.namespace();
     Ok(())
 }
+
+#[test]
+fn existing_copy_checks_both_reservation_sets_against_the_opened_identity() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("a.eml");
+    std::fs::write(&source, b"source").unwrap();
+    std::fs::write(root.path().join("a.no-attachments.eml"), b"existing").unwrap();
+    let request = RunRequest::from_absolute(
+        vec![source],
+        crate::OutputLocation::BesideSource,
+        RunMode::DryRun,
+    )
+    .unwrap();
+    let control = RunControl::default();
+    let plan = plan_destinations(
+        crate::collect_sources(&request, &control).unwrap(),
+        &control,
+    );
+    let frame = plan.read_parent(0, &control).unwrap();
+    let info = plan.records()[0].destination().unwrap();
+    let mut entry = frame.directory.observe_child(info.basename()).unwrap();
+    let held = entry.identity;
+    // Keep the file signature intact while supplying an inconsistent entry
+    // identity to verify the check that uses the actual opened handle.
+    entry.identity = frame.directory.identity();
+    assert_ne!(entry.identity, held);
+    for (sources, outputs, expected) in [
+        (
+            HashSet::from([held]),
+            HashSet::new(),
+            ErrorCode::SourceDestinationAlias,
+        ),
+        (
+            HashSet::new(),
+            HashSet::from([held]),
+            ErrorCode::DestinationCollision,
+        ),
+    ] {
+        let Err(error) = bind_inspected_existing(&frame, info, entry, &sources, &outputs) else {
+            panic!("The bound file identity is reserved");
+        };
+        assert_eq!(error.code(), expected);
+    }
+}

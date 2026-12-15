@@ -6,6 +6,8 @@ use crate::collection::MAX_COLLECTED_ITEMS;
 pub const MAX_INPUT_PATH_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum bytes on Unix or UTF-16 code units on Windows in one explicit path.
 pub const MAX_PATH_UNITS: usize = 32768;
+#[cfg(windows)]
+const NATIVE_PATH_UNIT_BYTES: usize = 2;
 /// Maximum lexical components in one explicit path, excluding its root/prefix.
 pub const MAX_PATH_COMPONENTS: usize = 256;
 
@@ -187,15 +189,23 @@ fn validate_path(path: &Path, location: RequestPath) -> Result<usize, RequestPat
         violation,
     })
 }
+#[cfg(unix)]
 pub(crate) fn native_bytes(path: &Path) -> usize {
-    #[cfg(unix)]
-    {
-        path.as_os_str().as_encoded_bytes().len()
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        path.as_os_str().encode_wide().count() * 2
+    path.as_os_str().as_encoded_bytes().len()
+}
+#[cfg(windows)]
+pub(crate) use native_path_bytes_windows as native_bytes;
+#[cfg(windows)]
+pub(crate) fn native_path_bytes_windows(path: &Path) -> usize {
+    use std::os::windows::ffi::OsStrExt;
+    path_units_to_windows_bytes(path.as_os_str().encode_wide().count())
+}
+#[cfg(windows)]
+fn windows_prefix_units(path: &Path) -> usize {
+    use std::os::windows::ffi::OsStrExt;
+    match path.components().next() {
+        Some(std::path::Component::Prefix(prefix)) => prefix.as_os_str().encode_wide().count(),
+        _ => 0,
     }
 }
 /// Validate a native path's NUL, unit and raw-component bounds without I/O.
@@ -204,22 +214,17 @@ pub(crate) fn native_bytes(path: &Path) -> usize {
 /// callers enforce location-specific requirements such as absolute folders.
 pub fn validate_native_path(path: &Path) -> Result<usize, PathViolation> {
     #[cfg(unix)]
-    let (units, prefix_units, bytes_per_unit) = {
+    let (units, prefix_units) = {
         use std::os::unix::ffi::OsStrExt;
         (
             path.as_os_str().as_bytes().iter().copied().map(u16::from),
             0,
-            1,
         )
     };
     #[cfg(windows)]
-    let (units, prefix_units, bytes_per_unit) = {
+    let (units, prefix_units) = {
         use std::os::windows::ffi::OsStrExt;
-        let prefix = match path.components().next() {
-            Some(std::path::Component::Prefix(prefix)) => prefix.as_os_str().encode_wide().count(),
-            _ => 0,
-        };
-        (path.as_os_str().encode_wide(), prefix, 2)
+        (path.as_os_str().encode_wide(), windows_prefix_units(path))
     };
     let mut length = 0usize;
     let mut components = 0usize;
@@ -235,7 +240,7 @@ pub fn validate_native_path(path: &Path) -> Result<usize, PathViolation> {
         if length <= prefix_units {
             continue;
         }
-        let separator = unit == u16::from(b'/') || (cfg!(windows) && unit == u16::from(b'\\'));
+        let separator = char::from_u32(u32::from(unit)).is_some_and(std::path::is_separator);
         if separator {
             in_component = false;
         } else if !in_component {
@@ -247,7 +252,16 @@ pub fn validate_native_path(path: &Path) -> Result<usize, PathViolation> {
         }
     }
     // The unit limit above makes this multiplication bounded on every host.
-    Ok(length * bytes_per_unit)
+    #[cfg(unix)]
+    let bytes = length;
+    #[cfg(windows)]
+    let bytes = path_units_to_windows_bytes(length);
+    Ok(bytes)
+}
+
+#[cfg(windows)]
+pub(crate) fn path_units_to_windows_bytes(length: usize) -> usize {
+    length * NATIVE_PATH_UNIT_BYTES
 }
 
 /// Admit a saved folder's native spelling without requiring it to be available.

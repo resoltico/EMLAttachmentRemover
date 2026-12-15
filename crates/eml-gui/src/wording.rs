@@ -13,7 +13,6 @@ pub(super) fn header(
     batch: &Batch,
     totals: &BatchTotals,
     inventory: Option<(u32, bool)>,
-    stopped_totals: Option<&BatchTotals>,
     checked: usize,
     failure: Option<&eml_core::OperationFailure>,
     missing: usize,
@@ -97,7 +96,13 @@ pub(super) fn header(
             vec![ORIGINALS_UNCHANGED.into()],
         ),
         State::Stopped => {
+            let stopped_totals = batch
+                .create
+                .as_ref()
+                .and_then(|slot| slot.report.as_ref())
+                .and_then(|report| report.with_report(crate::worker::RunReport::settled_totals));
             let mut h = stopped_totals
+                .as_ref()
                 .unwrap_or(totals)
                 .run_headline(HeadlineMode::Stopped, failure);
             problem = h.take_problem();

@@ -303,7 +303,6 @@ pub fn classify(f: &OutcomeFacts) -> OutcomeMeaning {
     }
     match f.cleanup.state {
         CleanupState::Residual => consequences.push(Consequence::ResidualCleanup),
-        CleanupState::Unknown => consequences.push(Consequence::UnknownCleanup),
         CleanupState::Complete
             if f.cleanup.native_code.is_some() && f.cleanup.residual_name.is_none() =>
         {
@@ -433,6 +432,102 @@ mod tests {
         AddressState, CleanupReceipt, CleanupState, NamespaceObservation, PlanAction, SyncMethod,
         SyncReceipt, SyncState,
     };
+    #[test]
+    fn failure_context_controls_labels_and_run_verdicts() {
+        use crate::{ErrorCode, ErrorPhase, OperationFailure, Refusal};
+        use std::path::PathBuf;
+
+        let failed = |code| OperationFailure::new(code, ErrorPhase::Read, "Synthetic read failure");
+        let malformed = failed(ErrorCode::Malformed).for_message(Refusal::Malformed);
+        assert_eq!(malformed.label(), "Damaged email");
+        assert_eq!(
+            malformed.explanation(),
+            "This email’s MIME structure is damaged or incomplete, so it can’t be copied safely."
+        );
+        let limit = failed(ErrorCode::LimitExceeded).for_message(Refusal::LimitExceeded);
+        assert_eq!(
+            limit.explanation(),
+            Outcome::Failed(ErrorCode::LimitExceeded).explanation()
+        );
+        assert!(
+            limit
+                .in_forwarded_message(Some("2".into()))
+                .explanation()
+                .starts_with("The refusal concerns the forwarded message in part 2.")
+        );
+
+        let discovery = failed(ErrorCode::BindFailed).at_discovery(PathBuf::from("folder"));
+        assert_eq!(discovery.label(), "Discovery incomplete");
+        assert_eq!(
+            Outcome::NeedsChecking.label_for(Some(&discovery)),
+            "Saved, needs checking"
+        );
+        let save = failed(ErrorCode::ReadFailed).for_lost_save_folder("save".into());
+        assert_eq!(
+            Outcome::NeedsChecking.label_for(Some(&save)),
+            "Save folder unavailable"
+        );
+        let source = failed(ErrorCode::ReadFailed).for_lost_source_folder("source".into());
+        let totals = BatchTotals::from(
+            [(
+                Some(Outcome::Failed(ErrorCode::ReadFailed)),
+                Removals::default(),
+            )],
+            0,
+        );
+        let mode = HeadlineMode::Done {
+            incomplete_create: false,
+        };
+        assert!(totals.headline(mode).has_problem);
+        for outcome in [Outcome::Unknown, Outcome::NeedsChecking] {
+            assert!(
+                BatchTotals::from([(Some(outcome), Removals::default())], 0)
+                    .headline(mode)
+                    .has_problem
+            );
+        }
+        for (error, expected) in [
+            (source, "Source folder unavailable"),
+            (save, "Save folder unavailable"),
+        ] {
+            assert_eq!(totals.run_headline(mode, Some(&error)).verdict, expected);
+        }
+    }
+
+    #[test]
+    fn inventory_refusal_uses_the_limit_instead_of_the_known_prefix() {
+        let mut start = crate::RunStart {
+            known: Default::default(),
+            skipped: Default::default(),
+            run_error: None,
+            output_unavailable: false,
+            dry_run: true,
+            total: 3,
+            collection_complete: false,
+        };
+        assert_eq!(start.inventory_label(), "3 emails");
+        start.run_error = Some(crate::OperationFailure::item_limit());
+        assert_eq!(start.inventory_label(), "Selection too large");
+        assert_eq!(too_many_emails(), "Too many emails (more than 32,768)");
+    }
+
+    #[test]
+    fn unrelated_native_codes_keep_generic_save_guidance() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(write_cause(&Error::from(ErrorKind::NotFound)), None);
+        assert_eq!(
+            write_cause(&Error::from(ErrorKind::ReadOnlyFilesystem)),
+            Some("The save folder is on a read-only disk.")
+        );
+        assert_eq!(windows_write_cause(19), (false, true, false));
+        assert_eq!(windows_write_cause(5), (false, false, true));
+        assert_eq!(windows_write_cause(112), (true, false, false));
+        assert_eq!(windows_write_cause(2), (false, false, false));
+        assert_eq!(
+            write_cause(&Error::from(ErrorKind::PermissionDenied)),
+            Some("You don’t have permission to save in this folder.")
+        );
+    }
     fn facts() -> OutcomeFacts {
         let synced = SyncReceipt {
             method: SyncMethod::Fsync,
@@ -944,17 +1039,10 @@ pub(super) fn operation_explanation(
         Context::Message(Refusal::NotEmail, _) => {
             "This file isn’t an email. It may be empty or a different kind of file.".into()
         }
-        Context::Message(Refusal::Malformed, _) => {
-            "This email’s MIME structure is damaged or incomplete, so it can’t be copied safely."
-                .into()
-        }
         Context::Message(Refusal::MessageTooLarge, _) => {
             let limit = format_bytes(crate::MAX_MESSAGE_BYTES as u64);
             format!("This email is larger than the {limit} limit.")
         }
-        Context::Message(Refusal::LimitExceeded, _) => Outcome::Failed(ErrorCode::LimitExceeded)
-            .explanation()
-            .into(),
         Context::DepthLimit => {
             let limit = format_count(crate::MAX_WALK_DEPTH);
             format!("Folders are nested more than {limit} levels deep. Process a shallower folder.")
@@ -1023,10 +1111,6 @@ pub(super) fn operation_label(
     }
     match context {
         Context::Message(Refusal::NotEmail, None) => "Not an email",
-        Context::Message(
-            Refusal::NotEmail | Refusal::Malformed | Refusal::HeaderSyntax { .. },
-            _,
-        ) => "Damaged email",
         _ => Outcome::Failed(code).label(),
     }
 }
@@ -1453,7 +1537,7 @@ pub fn write_cause(error: &std::io::Error) -> Option<&'static str> {
         )
     };
     #[cfg(windows)]
-    let (full, read_only, denied) = ([39, 112, 1295].contains(&code), code == 19, code == 5);
+    let (full, read_only, denied) = windows_write_cause(code);
     if full {
         return Some("The save folder’s disk is full.");
     }
@@ -1464,6 +1548,10 @@ pub fn write_cause(error: &std::io::Error) -> Option<&'static str> {
         return Some("You don’t have permission to save in this folder.");
     }
     None
+}
+#[cfg(any(windows, test))]
+fn windows_write_cause(code: i32) -> (bool, bool, bool) {
+    ([39, 112, 1295].contains(&code), code == 19, code == 5)
 }
 /// Format counts using the source language’s digit grouping.
 pub fn format_count(value: usize) -> String {

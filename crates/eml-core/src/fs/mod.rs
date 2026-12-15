@@ -690,6 +690,10 @@ pub struct PublishAttempt {
     pub error: Option<io::Error>,
 }
 impl PublishAttempt {
+    pub(crate) fn can_reconcile_winner(&self) -> bool {
+        self.state == PublicationState::NotPublished && self.is_name_collision()
+    }
+
     /// A definite occupied destination name.
     pub fn is_name_collision(&self) -> bool {
         self.error
@@ -742,8 +746,7 @@ fn component(name: &OsStr) -> io::Result<()> {
     #[cfg(windows)]
     windows::path::literal_component(name)?;
 
-    if name.is_empty()
-        || Path::new(name).components().count() != 1
+    if Path::new(name).components().count() != 1
         || !matches!(
             Path::new(name).components().next(),
             Some(std::path::Component::Normal(_))
@@ -756,6 +759,25 @@ fn component(name: &OsStr) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+#[test]
+fn identity_gets_the_volume_from_both_platforms() {
+    assert_eq!(
+        Identity::Posix {
+            device: 23,
+            inode: 99
+        }
+        .filesystem(),
+        23
+    );
+    assert_eq!(
+        Identity::Windows {
+            volume: 74,
+            file: [5; 16]
+        }
+        .filesystem(),
+        74
+    );
 }
 fn random_name() -> io::Result<OsString> {
     use std::fmt::Write;
@@ -1047,6 +1069,20 @@ mod tests {
             attempt.error = Some(io::Error::from(error));
             assert_eq!(attempt.is_unsupported(), unsupported);
             assert_eq!(attempt.is_name_collision(), collision);
+            for state in [
+                PublicationState::NotPublished,
+                PublicationState::Published,
+                PublicationState::Unknown,
+            ] {
+                attempt.state = state;
+                assert_eq!(
+                    attempt.can_reconcile_winner(),
+                    matches!(
+                        (state, error),
+                        (PublicationState::NotPublished, io::ErrorKind::AlreadyExists)
+                    )
+                );
+            }
         }
         assert!(attempt.candidate.cleanup().succeeded());
     }

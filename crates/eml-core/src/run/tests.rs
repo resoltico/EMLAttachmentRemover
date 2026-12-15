@@ -1647,3 +1647,191 @@ fn existing_copy_read_failure_stops_check_and_create_only_when_the_save_folder_i
         }
     }
 }
+
+#[test]
+fn read_only_mount_preflight_is_check_only_and_probe_cache_respects_error_scope() {
+    use crate::fs::PublicationCapability as Capability;
+    use std::io::{self, ErrorKind};
+
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first");
+    let second = root.path().join("second");
+    fs::create_dir(&first).unwrap();
+    fs::create_dir(&second).unwrap();
+    let first = BoundDirectory::open(&first).unwrap();
+    let second = BoundDirectory::open(&second).unwrap();
+    let request = RunRequest::from_absolute(
+        vec![root.path().join("mail.eml")],
+        crate::OutputLocation::BesideSource,
+        RunMode::DryRun,
+    )
+    .unwrap();
+    let control = RunControl::default();
+    let sources = crate::collect_sources(&request, &control).unwrap();
+    let supported = |_: &BoundDirectory, _| Ok(Capability::Supported);
+    let mut context = RunContext::new(&sources);
+    let checks = PublicationChecks {
+        mount_access: |_| Ok(Capability::ReadOnly),
+        entry_creation_access: supported,
+        probe: |_, _| Ok(()),
+        ..PublicationChecks::default()
+    };
+    assert_eq!(
+        checks
+            .admit(&first, RunMode::DryRun, &mut context, &control)
+            .unwrap_err()
+            .native_error()
+            .unwrap()
+            .kind(),
+        ErrorKind::ReadOnlyFilesystem,
+    );
+    checks
+        .admit(&first, RunMode::Create, &mut context, &control)
+        .unwrap();
+
+    fn observed(directory: &BoundDirectory) -> io::Result<Capability> {
+        if directory.requested_path().ends_with("first") {
+            Err(ErrorKind::ReadOnlyFilesystem.into())
+        } else {
+            Ok(Capability::Supported)
+        }
+    }
+
+    let checks = PublicationChecks {
+        filesystem: |_| 41,
+        mount_access: |_| Ok(Capability::Supported),
+        capability: observed,
+        entry_creation_access: supported,
+        probe: |directory, _| {
+            observed(directory).map(|_| ()).map_err(|error| {
+                OperationFailure::io(
+                    ErrorCode::StageFailed,
+                    ErrorPhase::Admission,
+                    "Synthetic probe failure",
+                    error,
+                )
+            })
+        },
+
+        ..PublicationChecks::default()
+    };
+    for (mode, second_allowed) in [(RunMode::DryRun, false), (RunMode::Create, true)] {
+        let mut context = RunContext::new(&sources);
+        assert!(checks.admit(&first, mode, &mut context, &control).is_err());
+        assert_eq!(
+            checks.admit(&second, mode, &mut context, &control).is_ok(),
+            second_allowed
+        );
+    }
+    let checks = PublicationChecks {
+        capability: |directory| {
+            if directory.requested_path().ends_with("first") {
+                Ok(Capability::Denied)
+            } else {
+                Ok(Capability::Supported)
+            }
+        },
+        ..checks
+    };
+    let mut context = RunContext::new(&sources);
+    assert!(
+        checks
+            .admit(&first, RunMode::DryRun, &mut context, &control)
+            .is_err()
+    );
+    checks
+        .admit(&second, RunMode::DryRun, &mut context, &control)
+        .unwrap();
+}
+
+#[test]
+fn item_terminal_observations_keep_interruption_and_prior_source_folder_loss() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("mail.eml");
+    fs::write(&path, b"Subject: Test\r\n\r\nBody").unwrap();
+    let request = RunRequest::from_absolute(
+        vec![path],
+        crate::OutputLocation::BesideSource,
+        RunMode::DryRun,
+    )
+    .unwrap();
+    let control = RunControl::default();
+    let plan = plan_destinations(
+        crate::collect_sources(&request, &control).unwrap(),
+        &control,
+    );
+    struct NoEvents;
+    impl EventSink for NoEvents {
+        fn emit(&mut self, _: Event<'_>) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut sink = NoEvents;
+    let new_outcome = || RunOutcome {
+        total: 1,
+        counts: Counts {
+            not_processed: 1,
+            ..Counts::default()
+        },
+        collection_complete: true,
+        interrupted: false,
+        run_error: None,
+        delivery_failure: None,
+    };
+    let mut outcome = new_outcome();
+    assert!(emit_item(
+        &plan,
+        0,
+        ItemResult::Failed(failure(interrupted(ErrorPhase::Prepare))),
+        &mut outcome,
+        &mut sink
+    ));
+    assert!(outcome.interrupted());
+
+    let error = OperationFailure::new(
+        ErrorCode::BindFailed,
+        ErrorPhase::Read,
+        "Earlier source binding was lost",
+    )
+    .for_lost_source_folder(root.path().to_owned());
+    let mut outcome = new_outcome();
+    assert!(!finish_item(
+        &plan,
+        0,
+        ItemResult::Failed(failure(error)),
+        &mut outcome,
+        &mut sink
+    ));
+    assert_eq!(
+        outcome.run_error().unwrap().label(),
+        "Source folder unavailable"
+    );
+}
+
+#[test]
+fn either_existing_copy_sync_receipt_counts_as_destination_work() {
+    let receipt = crate::fs::SyncReceipt {
+        method: crate::SyncMethod::Fsync,
+        state: crate::SyncState::Succeeded,
+        native_code: None,
+    };
+    for (file, namespace) in [(false, false), (true, false), (false, true)] {
+        let mut item = failure(OperationFailure::new(
+            ErrorCode::ReadFailed,
+            ErrorPhase::Existing,
+            "Synthetic existing copy failure",
+        ));
+        item.existing = Some(crate::ExistingObservation {
+            identity: None,
+            bytes_equal: Some(true),
+            stable: true,
+            address: AddressState::Unknown,
+            file_sync: file.then_some(receipt),
+            namespace_sync: NamespaceObservation {
+                receipt: namespace.then_some(receipt),
+                ..NamespaceObservation::unattempted()
+            },
+        });
+        assert_eq!(item_touched_destination(&item), file || namespace);
+    }
+}
