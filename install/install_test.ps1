@@ -166,15 +166,22 @@ function Test-UninstallPathFailure {
     # Isolate PATH removal with a complete empty legal-file declaration.
     $Product = $Product.Clone()
     $Product.LegalFiles = @()
+    Set-Variable -Name Uninstall -Value $true
     # Execute the staged production uninstall branch and file/PATH helpers.
     # Only registry access and the OS mutex are replaced; user settings are untouched.
-    foreach ($name in @('Get-ItemOrNull', 'Assert-Regular', 'Get-Digest', 'Test-SamePath', 'Invoke-OwnedPathRemoval', 'Write-Receipt', 'Read-Receipt', 'Invoke-StateRemoval', 'Invoke-RetiredRemoval', 'Write-Step', 'Get-AbsoluteDirectory', 'ConvertTo-QuotedCommand')) {
+    foreach ($name in @('Get-ItemOrNull', 'Assert-Regular', 'Get-Digest', 'Test-SamePath', 'Invoke-OwnedPathRemoval', 'Write-Receipt', 'Read-Receipt', 'Invoke-StateRemoval', 'Get-UninstallCleanup', 'Complete-UninstallCleanup', 'Invoke-RetiredRemoval', 'Write-Step', 'Get-AbsoluteDirectory', 'ConvertTo-QuotedCommand')) {
         $node = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name }, $true)[0]
         . ([scriptblock]::Create($node.Extent.Text))
     }
-    $node = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.IfStatementAst] -and $n.Clauses[0].Item1.Extent.Text -ceq '$Uninstall' -and $n.Clauses[0].Item2.Extent.Text.Contains('Invoke-StateRemoval') }, $true)[0]
+    $node = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.IfStatementAst] -and $n.Clauses[0].Item1.Extent.Text -ceq '$Uninstall' -and $n.Clauses[0].Item2.Extent.Text.Contains('Complete-UninstallCleanup') }, $true)[0]
     $body = $node.Clauses[0].Item2.Extent.Text
     $uninstallBranch = [scriptblock]::Create($body.Substring(1, $body.Length - 2))
+    # Interpose only in this test scope to inject deletion denial at the production boundary.
+    Set-Item -Path Function:local:Remove-Item -Value {
+        param([string]$LiteralPath, [switch]$Force)
+        if ($LiteralPath -ceq $script:deniedCleanupPath) { throw 'fixture cleanup deletion denied' }
+        Microsoft.PowerShell.Management\Remove-Item -LiteralPath $LiteralPath -Force:$Force
+    }
     function Enter-PathLock { return $null }
     function Get-UserPath { return $script:fixturePath.Clone() }
     function Save-UserPath($record) {
@@ -185,11 +192,21 @@ function Test-UninstallPathFailure {
     Set-Variable -Name utf8 -Value ([Text.UTF8Encoding]::new($false))
     $sessionPath = $env:Path
     try {
-        foreach ($case in @('failure', 'shared', 'no-modify', 'changed-path', 'changed-kind', 'locked')) {
+        foreach ($case in @('failure', 'shared', 'no-modify', 'changed-path', 'changed-kind', 'locked', 'legal-denied', 'receipt-denied', 'seal-denied', 'directory-denied')) {
             if ($case -eq 'locked' -and $PSVersionTable.PSEdition -eq 'Core' -and -not $IsWindows) { continue }
+            $Product.LegalFiles = @()
+            if ($case -eq 'legal-denied') { $Product.LegalFiles = @('LICENSE', 'NOTICE') }
             $InstallDir = Join-Path $work ('path-uninstall-' + $case)
             $exe = Join-Path $InstallDir ($Product.Command + '.exe')
             $stateDir = Join-Path $InstallDir ('.' + $Product.Command + '-install')
+            $cleanupPaths = @("$stateDir-removing", "$stateDir-removing-created")
+            $pendingCleanup = $null
+            $script:deniedCleanupPath = switch ($case) {
+                'legal-denied' { Join-Path (Join-Path $cleanupPaths[1] 'legal') 'NOTICE' }
+                'receipt-denied' { Join-Path $cleanupPaths[1] 'receipt.json' }
+                'seal-denied' { Join-Path $cleanupPaths[1] 'receipt.sha256' }
+                'directory-denied' { $cleanupPaths[1] }
+            }
             $lockPath = Join-Path $InstallDir ('.' + $Product.Command + '-install.lock')
             [void][IO.Directory]::CreateDirectory($stateDir)
             [IO.File]::WriteAllText($exe, 'owned executable fixture')
@@ -210,7 +227,7 @@ function Test-UninstallPathFailure {
             $receiptFile = Join-Path $stateDir 'receipt.json'
             $sealFile = Join-Path $stateDir 'receipt.sha256'
             $before = @((Get-Digest $exe), (Get-Digest $receiptFile), (Get-Digest $sealFile))
-            Set-Variable -Name ModifyPath -Value ($case -ne 'no-modify')
+            Set-Variable -Name ModifyPath -Value ($case -ne 'no-modify' -and -not $script:deniedCleanupPath)
             $raw = if ($case -eq 'changed-path') { 'C:\Keep;;' } elseif ($case -eq 'changed-kind') { $InstallDir } else { $InstallDir + ';C:\Keep;;' }
             $env:Path = $raw
             $script:fixturePath = @{ Exists = $true; Value = $raw; Kind = [Microsoft.Win32.RegistryValueKind]::String }
@@ -221,7 +238,22 @@ function Test-UninstallPathFailure {
             $failure = ''
             try { & $uninstallBranch } catch { $failure = $_.Exception.Message }
             finally { if ($held) { $held.Dispose() } }
-            if ($case -eq 'failure' -or $case -eq 'locked') {
+            if ($script:deniedCleanupPath) {
+                Check "$case preserves only pending cleanup after denial" ($failure.Contains('fixture cleanup deletion denied') -and -not (Test-Path -LiteralPath $exe) -and -not (Test-Path -LiteralPath $stateDir) -and (Test-Path -LiteralPath $script:deniedCleanupPath))
+                $pendingCleanup = Get-UninstallCleanup
+                $receipt = Read-Receipt $true
+                $script:deniedCleanupPath = $null
+                $foreign = Join-Path $pendingCleanup 'unrelated.txt'
+                [IO.File]::WriteAllText($foreign, 'keep')
+                $refused = $false
+                try { & $uninstallBranch } catch { $refused = $true }
+                Check "$case refuses to delete unrelated cleanup files" ($refused -and (Test-Path -LiteralPath $foreign))
+                Remove-Item -LiteralPath $foreign -Force
+                $failure = ''
+                try { & $uninstallBranch } catch { $failure = $_.Exception.Message }
+                Check "$case uninstall resumes after denial clears" ($failure -eq '' -and -not (Test-Path -LiteralPath $pendingCleanup))
+                $pendingCleanup = $null
+            } elseif ($case -eq 'failure' -or $case -eq 'locked') {
                 Check ("$case uninstall reports its cause") ($failure -match $(if ($case -eq 'failure') { 'fixture registry write denied' } else { '.' }))
                 $intact = (Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath $receiptFile) -and (Test-Path -LiteralPath $sealFile)
                 if ($intact) { $intact = (Get-Digest $exe) -ceq $before[0] -and (Get-Digest $receiptFile) -ceq $before[1] -and (Get-Digest $sealFile) -ceq $before[2] }
@@ -254,7 +286,7 @@ function Test-UninstallPathFailure {
         }
     } finally {
         $env:Path = $sessionPath
-        Remove-Variable -Scope Script -Name fixturePath, denyPathWrite -ErrorAction SilentlyContinue
+        Remove-Variable -Scope Script -Name fixturePath, denyPathWrite, deniedCleanupPath -ErrorAction SilentlyContinue
     }
 }
 
@@ -823,6 +855,20 @@ try {
         Check ('non-absolute directory refused: ' + $relative) $refused
     }
     Check 'PowerShell command quoting preserves apostrophes' ((ConvertTo-QuotedCommand "C:\user's tools\program.exe") -ceq "'C:\user''s tools\program.exe'")
+    foreach ($name in @('Find-MachinePathConflict', 'Test-SamePath')) {
+        $node = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name }, $true)[0]
+        . ([scriptblock]::Create($node.Extent.Text))
+    }
+    $machineDirectory = Join-Path $work 'another machine directory'
+    $userDirectory = Join-Path $work 'user directory'
+    [void][IO.Directory]::CreateDirectory($machineDirectory)
+    [void][IO.Directory]::CreateDirectory($userDirectory)
+    $machineProgram = Join-Path $machineDirectory ($Product.Command + '.exe')
+    $userProgram = Join-Path $userDirectory ($Product.Command + '.exe')
+    [IO.File]::WriteAllText($machineProgram, 'machine executable')
+    [IO.File]::WriteAllText($userProgram, 'installed executable')
+    Check 'fresh-session machine PATH reports the first competing executable' ((Find-MachinePathConflict "relative;`"$machineDirectory`";$userDirectory" $userProgram) -ceq $machineProgram)
+    Check 'fresh-session machine PATH accepts the installed executable when first' (-not (Find-MachinePathConflict "$userDirectory;$machineDirectory" $userProgram))
     Test-WindowsArchiveName
     Test-UnmanagedGuidance
     Test-UninstallPathFailure

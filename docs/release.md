@@ -193,6 +193,10 @@ runtime dependency on the other repository.
 5. Publish the existing draft as the stable release from GitHub Releases or
    with `gh release edit "$tag" --draft=false --latest`. Confirm the public
    release points to the intended tag and includes the qualified assets.
+6. Confirm the [Public installer workflow](../.github/workflows/public-install.yml)
+   passes for the published tag. It verifies the public shell installer against
+   `SHA256SUMS`, runs the installed CLI by full path on Linux and uninstalls
+   with download commands blocked.
 
 Use the reviewed merged commit for `revision` and the matching version tag for
 `tag`. These commands inspect only the main push and tag push runs for that

@@ -67,9 +67,8 @@ validate_settings() {
 }
 parse_args() {
     login_shell=${SHELL:-}
-    version=$(setting VERSION); install_dir=$(setting INSTALL_DIR)
+    version=''; install_dir=$(setting INSTALL_DIR)
     version_requested=0
-    [ -z "${version}" ] || version_requested=1
     download_base=$(setting DOWNLOAD_BASE); modify_path=1; action=install; replace_unmanaged=0
     no_modify=$(setting NO_MODIFY_PATH)
     [ "${no_modify}" != 1 ] || modify_path=0
@@ -88,6 +87,10 @@ parse_args() {
         shift
     done
     if [ "${action}" = uninstall ] && [ "${replace_unmanaged}" = 1 ]; then die '--replace-unmanaged is install-only.'; fi
+    if [ "${action}" = install ] && [ "${version_requested}" = 0 ]; then
+        version=$(setting VERSION)
+        [ -z "${version}" ] || version_requested=1
+    fi
     version=${version#v}
     if [ "${version_requested}" = 1 ]; then stable_version "${version}"; fi
     [ -n "${HOME:-}" ] || die 'HOME is not set.'
@@ -272,7 +275,11 @@ validate_state() {
     record_index=0
     while [ "${record_index}" -lt "${record_count}" ]; do
         path_created=$(cat "${state}/paths/${record_index}.created")
-        case "${path_created}" in 0 | 1) : ;; *) owned_error ;; esac
+        case "${path_created}" in
+            0 | 1) ;;
+            0:*) printf '%s\n' "${path_created#0:}" | grep -Eq '^[0-9a-f]{64}$' || owned_error ;;
+            *) owned_error ;;
+        esac
         record_index=$((record_index + 1))
     done
     binary_present=0
@@ -501,6 +508,9 @@ acquire_path_lock() {
     path_locked=1
 }
 
+macos_arm_hardware() {
+    /usr/sbin/sysctl -in hw.optional.arm64 || die 'Could not detect the native macOS processor.'
+}
 detect_platform() {
     kernel=$(uname -s); machine=$(uname -m)
     case "${kernel}" in
@@ -508,7 +518,7 @@ detect_platform() {
             macos_version=$(sw_vers -productVersion)
             case "${macos_version%%.*}" in '' | *[!0-9]*) die 'Could not read the macOS version.' ;; *) : ;; esac
             [ "${macos_version%%.*}" -ge "${minimum_macos}" ] || die "${product_name} requires macOS ${minimum_macos} or later."
-            arm_hardware=$(sysctl -in hw.optional.arm64)
+            arm_hardware=$(macos_arm_hardware)
             [ "${arm_hardware}" != 1 ] || machine=arm64
             system="macOS ${macos_version} · ${machine}"
             ;;
@@ -651,7 +661,6 @@ plan_path() {
     startup_files > "${tmp}/startup-files"
     fish=${XDG_CONFIG_HOME:-${HOME}/.config}/fish/conf.d/${command_name}.fish
     if [ "${login_shell}" != "${login_shell%/fish}" ] || [ -d "${fish%/conf.d/*}" ]; then
-        mkdir -p "${fish%/*}" || die 'Could not create the fish configuration directory.'
         printf '%s\n' "${fish}" >> "${tmp}/startup-files"
     fi
     while IFS= read -r file; do
@@ -663,7 +672,9 @@ plan_path() {
             if [ -r "${file}" ] && [ -w "${file}" ]; then :; else die "Startup file is not readable and writable: ${file}"; fi
             path_created=0
         else
-            if [ -d "${file%/*}" ] && [ -w "${file%/*}" ]; then :; else die "Startup directory is not writable: ${file%/*}"; fi
+            if [ "${file}" != "${fish}" ] || [ -d "${file%/*}" ]; then
+                [ -w "${file%/*}" ] || die "Startup directory is not writable: ${file%/*}"
+            fi
         fi
         case "${file}" in "${fish}") line=$(fish_line) ;; *) line=$(posix_line) ;; esac
         if [ "${path_created}" = 0 ]; then
@@ -731,10 +742,12 @@ rollback_paths() {
 }
 append_owned_paths() {
     : > "${stage}/applied-paths"
+    path_receipt_changed=0
     while IFS= read -r record_index; do
         file=$(cat "${new_state}/paths/${record_index}.file"); line=$(cat "${new_state}/paths/${record_index}.line")
         path_created=$(cat "${new_state}/paths/${record_index}.created")
         if [ "${path_created}" = 1 ]; then
+            if [ "${file}" = "${fish}" ]; then mkdir -p "${file%/*}" || die "Could not create Fish configuration directory: ${file%/*}"; fi
             # A failed exclusive create never claims a concurrent user's file.
             (set -C; : > "${file}") || die "Startup file appeared or could not be created: ${file}" 'Installation activation was cancelled; concurrent content was preserved.'
             path_preparation=${file}
@@ -754,7 +767,13 @@ append_owned_paths() {
         last_byte_lines=1
         if [ -s "${file}" ]; then last_byte_lines=$(tail -c 1 "${file}" | wc -l | tr -d ' '); fi
         : > "${stage}/path-added.${record_index}"
-        if [ "${last_byte_lines}" = 0 ]; then printf '\n' >> "${stage}/path-added.${record_index}"; fi
+        if [ "${last_byte_lines}" = 0 ]; then
+            printf '\n' >> "${stage}/path-added.${record_index}"
+            # Keep the original bytes identifiable when the separator is ours.
+            preimage_digest=$(sha256_of "${stage}/path-before.${record_index}")
+            printf '0:%s\n' "${preimage_digest}" > "${new_state}/paths/${record_index}.created"
+            path_receipt_changed=1
+        fi
         printf '%s\n' "${line}" >> "${stage}/path-added.${record_index}"
         printf '%s\n' "${record_index}" >> "${stage}/applied-paths"
         path_preparation=''
@@ -886,7 +905,13 @@ legacy_system_advice() (
 )
 report_command_paths() {
     found=$(command -v "${command_name}" 2>/dev/null || true)
-    if [ -n "${found}" ] && [ "${found}" != "${binary}" ]; then note PATH "The current terminal finds another ${command_name}: ${found}"; fi
+    if [ -n "${found}" ] && [ "${found}" != "${binary}" ]; then
+        selected_identity=$(stat -L "${identity_option}" '%d:%i' "${found}" 2>/dev/null) || selected_identity=''
+        installed_identity=$(stat -L "${identity_option}" '%d:%i' "${binary}" 2>/dev/null) || installed_identity=''
+        if [ -z "${selected_identity}" ] || [ "${selected_identity}" != "${installed_identity}" ]; then
+            note PATH "The installer session finds another ${command_name}: ${found}"
+        fi
+    fi
     if [ "${identity_kernel}" = Darwin ] && [ "${command_name}" = pdfconcat ]; then
         legacy_system_advice "$1"
     fi
@@ -898,6 +923,10 @@ install() {
     # Preserve the recorded spelling used by existing exact PATH records.
     if [ "${managed}" = 1 ]; then install_dir=${location}; fi
     acquire_path_lock
+    if [ "${unmanaged}" = 1 ]; then install_action=Replace
+    elif [ "${managed}" = 1 ]; then install_action=Update
+    else install_action=Install; fi
+    step Plan "${install_action} ${product_name} ${new_version} at ${binary}."
     stage=$(mktemp -d "${install_dir%/}/.${command_name}-stage.XXXXXX") || die 'Could not create private staging beside the destination.'
     new_state=${stage}/new-state; mkdir -p "${new_state}/legal" "${new_state}/paths"
     if [ "${managed}" = 1 ]; then
@@ -913,6 +942,7 @@ install() {
     if [ "${unmanaged}" = 1 ]; then
         note Replacing "Only ${binary} will be replaced; existing PATH entries remain unowned."
         recovery=$(mktemp -d "${inventory_directory%/*}/.${command_name}-recovery.XXXXXX") || die 'Could not exclusively create a recovery directory outside the install directory.'
+        step Plan "Keep the original executable at ${recovery}/${command_name}."
         cp -p "${binary}" "${recovery}/${command_name}" || die "Could not preserve the unmanaged executable: ${binary}"
         note Recovery "Original executable retained at ${recovery}/${command_name}; uninstall will not delete it."
     fi
@@ -923,13 +953,21 @@ install() {
     sha256_of "${stage}/new-binary" > "${new_state}/binary.sha256"
     printf '%s\n' "${created_dir}" > "${new_state}/created-dir"
     plan_path
-    printf '%s\n' "${record_count}" > "${new_state}/path-count"; seal_state "${new_state}"
+    if [ -s "${stage}/path-actions" ]; then
+        while IFS= read -r planned_index; do
+            planned_file=$(cat "${new_state}/paths/${planned_index}.file")
+            step Plan "Add a PATH entry to ${planned_file}."
+        done < "${stage}/path-actions"
+    else step Plan 'Keep the existing shell startup configuration.'; fi
+    printf '%s\n' "${record_count}" > "${new_state}/path-count"
+    seal_state "${new_state}"
     (
         inspect_state
         [ "${fingerprint}" = "${locked_inventory}" ] || die "Installation changed before activation: ${binary}" 'Nothing was replaced. Inspect the current target and retry.'
     )
     transition=1
     append_owned_paths
+    if [ "${path_receipt_changed}" = 1 ]; then seal_state "${new_state}"; fi
     if [ "${managed}" = 1 ]; then activation_move previous-state "Could not stage previous installer state: ${state}" "${state}" "${stage}/previous-state"; fi
     activation_move binary "Could not activate the program: ${binary}" -f "${stage}/new-binary" "${binary}"
     activation_move ownership "Could not activate installer ownership: ${state}" "${new_state}" "${state}"
@@ -964,8 +1002,6 @@ remove_owned_paths() {
             match_status=0; grep -Fxq -- "${line}" "${tmp}/path-original.${record_index}" || match_status=$?
             case "${match_status}" in
                 0)
-                    filter_status=0; grep -vFx -- "${line}" "${tmp}/path-original.${record_index}" > "${tmp}/path-filtered.${record_index}" || filter_status=$?
-                    [ "${filter_status}" -le 1 ] || die "Could not read startup file: ${file}"
                     printf '%s\n' "${record_index}" >> "${tmp}/path-removals"
                     ;;
                 1) : ;;
@@ -983,12 +1019,39 @@ remove_owned_paths() {
         if [ ! -e "${file}" ] && [ ! -h "${file}" ]; then continue; fi
         if [ -f "${file}" ] && [ -r "${file}" ]; then :; else die "Could not read startup file: ${file}"; fi
         cat "${file}" > "${stage}/path-current.${record_index}" || die "Could not read startup file: ${file}"
-        match_status=0; grep -Fxq -- "${line}" "${stage}/path-current.${record_index}" || match_status=$?
+        before="${stage}/path-current.${record_index}"
+        after="${stage}/path-updated.${record_index}"
+        match_status=0; matches=$(LC_ALL=C grep -anFx -- "${line}" "${before}") || match_status=$?
         case "${match_status}" in 0) : ;; 1) continue ;; *) die "Could not read startup file: ${file}" ;; esac
-        filter_status=0; grep -vFx -- "${line}" "${stage}/path-current.${record_index}" > "${stage}/path-updated.${record_index}" || filter_status=$?
-        [ "${filter_status}" -le 1 ] || die "Could not read startup file: ${file}"
-        cmp -s "${file}" "${stage}/path-current.${record_index}" || die "Startup file changed or became unreadable: ${file}"
-        profile_rewrite "${file}" "${stage}/path-current.${record_index}" "${stage}/path-updated.${record_index}"
+        case "${matches}" in
+            *'
+'*) note PATH "Multiple identical startup entries were left in ${file}; inspect them before removing any."; continue ;;
+            *) ;;
+        esac
+        line_number=${matches%%:*}
+        : > "${after}"
+        if [ "${line_number}" -gt 1 ]; then
+            head -n "$((line_number - 1))" "${before}" > "${after}" || die "Could not prepare startup file: ${file}"
+        fi
+        tail -n "+$((line_number + 1))" "${before}" > "${stage}/path-suffix" || die "Could not prepare startup file: ${file}"
+        case "${path_created}" in
+            0:*)
+                if [ -s "${after}" ] && [ ! -s "${stage}/path-suffix" ]; then
+                    prefix_bytes=$(wc -c < "${after}")
+                    head -c "$((prefix_bytes - 1))" "${after}" > "${stage}/path-without-separator" || die "Could not prepare startup file: ${file}"
+                    preimage_digest=$(sha256_of "${stage}/path-without-separator")
+                    if [ "${preimage_digest}" = "${path_created#0:}" ]; then
+                        cat "${stage}/path-without-separator" > "${after}" || die "Could not prepare startup file: ${file}"
+                    fi
+                fi
+                ;;
+            0 | 1) ;;
+            *) owned_error ;;
+        esac
+        cat "${stage}/path-suffix" >> "${after}" || die "Could not prepare startup file: ${file}"
+        cmp -s "${file}" "${before}" || die "Startup file changed or became unreadable: ${file}"
+        step Plan "Remove the owned PATH entry from ${file}."
+        profile_rewrite "${file}" "${before}" "${after}"
         [ "${profile_rewrite_status}" = 0 ] || die "Could not remove owned PATH entry: ${file}"
         printf '%s\n' "${path_created}" > "${rw_dir}/created"
         step PATH "removed this installation's exact entry from ${file}"
@@ -1010,6 +1073,7 @@ uninstall() {
         case "${entry}" in "${binary}" | "${state}" | "${lock}") ;; *) shared=1 ;; esac
     done
     stage=$(mktemp -d "${install_dir%/}/.${command_name}-stage.XXXXXX") || die 'Could not create private staging beside the destination.'
+    step Plan "Uninstall ${product_name} ${old_version} at ${binary}."
     if [ "${modify_path}" = 0 ]; then note PATH 'left unchanged by --no-modify-path; remove owned startup entries manually if needed'
     elif [ "${shared}" = 1 ]; then note PATH 'left unchanged because other files share this directory'
     else remove_owned_paths; fi
