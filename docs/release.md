@@ -193,6 +193,10 @@ runtime dependency on the other repository.
 5. Publish the existing draft as the stable release from GitHub Releases or
    with `gh release edit "$tag" --draft=false --latest`. Confirm the public
    release points to the intended tag and includes the qualified assets.
+6. Confirm the [Public installer workflow](../.github/workflows/public-install.yml)
+   passes for the published tag. It verifies the public shell installer against
+   `SHA256SUMS`, runs the installed CLI by full path on Linux and uninstalls
+   with download commands blocked.
 
 Use the reviewed merged commit for `revision` and the matching version tag for
 `tag`. These commands inspect only the main push and tag push runs for that
@@ -227,6 +231,17 @@ request with both native paths. The probe checks source preservation and
 unregisters its temporary bundle. It is a test artifact excluded from the
 release. Passing `--omit-delivery` must fail when the second request does not
 arrive. Manual Finder and Dock checks are separate.
+
+### Retry a failed release job
+
+For a runner assignment or artifact download failure, re-run the specific job
+in the original Release run. The same source SHA and successful jobs' artifacts
+remain in use. The CLI packages, the paired Mac archive and document-probe
+artifacts, and the installer files are retained for 30 days. Floor smoke and
+installer qualification can resume from those artifacts, and the draft job
+rechecks the complete SHA256SUMS before attesting. A missing, expired or
+digest-mismatched artifact fails the job. If a draft already exists, inspect
+its tagged source and uploaded digests before taking any publication action.
 
 ### Verify the draft and test the Mac apps
 

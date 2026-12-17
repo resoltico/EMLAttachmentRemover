@@ -1,0 +1,21 @@
+name: Public installer
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+
+jobs:
+  public-install:
+    name: Smoke-test the public installer
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: sh install/smoke-public.sh "$GITHUB_REPOSITORY" "$TAG" emlattachmentremover

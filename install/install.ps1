@@ -81,6 +81,20 @@ function Invoke-CliInstaller {
         $b2 = [Environment]::ExpandEnvironmentVariables($B).TrimEnd('\', '/')
         return [string]::Equals($a2, $b2, [StringComparison]::OrdinalIgnoreCase)
     }
+    function Find-MachinePathConflict([string]$MachinePath, [string]$Program) {
+        $name = [IO.Path]::GetFileName($Program)
+        foreach ($entry in $MachinePath.Split([char]';')) {
+            if (-not $entry) { continue }
+            try {
+                $directory = Get-AbsoluteDirectory ([Environment]::ExpandEnvironmentVariables($entry.Trim('"')))
+            } catch { continue }
+            $candidate = [IO.Path]::Combine($directory, $name)
+            if ([IO.File]::Exists($candidate)) {
+                if (-not (Test-SamePath $candidate $Program)) { return $candidate }
+                return
+            }
+        }
+    }
     function Enter-PathLock {
         # A named mutex coordinates CLI installers across sessions of this user.
         # Windows requires no administrator privilege for a global mutex.
@@ -143,7 +157,8 @@ namespace CliInstaller {
         $parts = [Collections.Generic.List[string]]::new()
         foreach ($part in $record.Value.Split([char]';')) { $parts.Add($part) }
         $index = $parts.IndexOf($Entry)
-        if ($index -lt 0) { return }
+        if ($index -lt 0) { Write-Step 'Plan' "Keep user PATH. The owned entry is already absent: $Entry"; return }
+        Write-Step 'Plan' "Remove the owned user PATH entry: $Entry"
         $parts.RemoveAt($index)
         $record.Value = [string]::Join(';', $parts.ToArray())
         # An absent PATH is created as ExpandString. A later String container
@@ -202,7 +217,7 @@ namespace CliInstaller {
         [IO.File]::WriteAllText($receiptPath, ($Receipt | ConvertTo-Json -Depth 8), $utf8)
         [IO.File]::WriteAllText((Join-Path $Directory 'receipt.sha256'), ((Get-Digest $receiptPath) + "`n"), $utf8)
     }
-    function Read-Receipt([bool]$AllowMissing, [string]$Directory = $stateDir, [string]$Program = $exe, [string]$ExpectedHash = '') {
+    function Read-Receipt([bool]$AllowMissing, [string]$Directory = $stateDir, [string]$Program = $exe, [string]$ExpectedHash = '', [switch]$FinishingUninstall) {
         # Recovery validates the same sealed inventory at its private staged path.
         $stateDir = $Directory
         $exe = $Program
@@ -252,7 +267,7 @@ namespace CliInstaller {
             if (Assert-Regular $exe $AllowMissing) { if ((Get-Digest $exe) -cne $r.BinaryHash) { throw "managed executable has changed: $exe" } }
             foreach ($legal in @($r.Legal)) {
                 $path = Join-Path (Join-Path $stateDir 'legal') $legal.Name
-                if (Assert-Regular $path) { if ((Get-Digest $path) -cne $legal.Hash) { throw "managed legal file has changed: $path" } }
+                if (Assert-Regular $path ([bool]$FinishingUninstall)) { if ((Get-Digest $path) -cne $legal.Hash) { throw "managed legal file has changed: $path" } }
             }
             if ($null -ne $r.Retired) {
                 if ([string]$r.Retired.Name -cnotmatch ('\A\.' + [regex]::Escape($Product.Command) + '-retired-[0-9a-f]{32}\.exe\z') -or [string]$r.Retired.Hash -notmatch '\A[0-9a-f]{64}\z') { throw 'invalid retired-file ownership' }
@@ -290,6 +305,44 @@ namespace CliInstaller {
         if (Test-Path -LiteralPath $legalDir) { Remove-Item -LiteralPath $legalDir -Force }
         Remove-Item -LiteralPath (Join-Path $Directory 'receipt.json') -Force
         Remove-Item -LiteralPath (Join-Path $Directory 'receipt.sha256') -Force
+        Remove-Item -LiteralPath $Directory -Force
+    }
+    function Get-UninstallCleanup {
+        $pending = @($cleanupPaths | Where-Object { Get-ItemOrNull $_ })
+        if ($pending.Count -gt 1) { Exit-Installer "Conflicting uninstall cleanup directories in $InstallDir. Inspect both before retrying." }
+        if ($pending.Count) {
+            if (-not $Uninstall -or (Get-ItemOrNull $stateDir) -or (Get-ItemOrNull $exe)) {
+                Exit-Installer "Uninstall cleanup remains at $($pending[0]). Inspect it and run -Uninstall in this directory before installing again."
+            }
+            return $pending[0]
+        }
+    }
+
+    function Complete-UninstallCleanup([string]$Directory) {
+        $directoryItem = Get-ItemOrNull $Directory
+        if (-not $directoryItem.PSIsContainer -or ($directoryItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Exit-Installer "Uninstall cleanup path is not an ordinary directory: $Directory"
+        }
+        $receiptPath = Join-Path $Directory 'receipt.json'
+        $sealPath = Join-Path $Directory 'receipt.sha256'
+        if (Get-ItemOrNull $receiptPath) {
+            $verified = Read-Receipt $true $Directory -FinishingUninstall
+            Invoke-StateRemoval $Directory $verified.Legal
+            return
+        }
+        # The receipt is removed only after all hashed files. The only possible
+        # remaining file is its seal, which grants no authority over other paths.
+        $remaining = @(Get-ChildItem -LiteralPath $Directory -Force)
+        if ($remaining.Count) {
+            if ($remaining.Count -ne 1 -or $remaining[0].Name -cne 'receipt.sha256') {
+                Exit-Installer "Unexpected files remain in uninstall cleanup directory: $Directory"
+            }
+            [void](Assert-Regular $sealPath)
+            if ([IO.File]::ReadAllText($sealPath) -cnotmatch '\A[0-9a-f]{64}(?:\r?\n)?\z') {
+                Exit-Installer "Invalid receipt seal in uninstall cleanup directory: $Directory"
+            }
+            Remove-Item -LiteralPath $sealPath -Force
+        }
         Remove-Item -LiteralPath $Directory -Force
     }
     function Restore-Activation([hashtable]$Record) {
@@ -390,6 +443,7 @@ namespace CliInstaller {
     $exe = Join-Path $InstallDir ($Product.Command + '.exe')
     $stateDir = Join-Path $InstallDir ('.' + $Product.Command + '-install')
     $lockPath = Join-Path $InstallDir ('.' + $Product.Command + '-install.lock')
+    $cleanupPaths = @("$stateDir-removing", "$stateDir-removing-created")
     $existingDir = Get-ItemOrNull $InstallDir
     if ($existingDir -and (-not $existingDir.PSIsContainer -or ($existingDir.Attributes -band [IO.FileAttributes]::ReparsePoint))) { Exit-Installer "The install directory is not an ordinary directory: $InstallDir" }
     if ($Uninstall -and -not $existingDir) { Write-Host "$($Product.Name) is not installed there. Nothing was changed."; return }
@@ -404,6 +458,7 @@ namespace CliInstaller {
         $preflightPathMutex = Enter-PathLock
         $preflightPathMutex.ReleaseMutex(); $preflightPathMutex.Dispose()
     }
+    $pendingCleanup = Get-UninstallCleanup
     $receipt = Read-Receipt $true
     $preflight = Get-InstallationFingerprint
     $unmanaged = -not $receipt -and $null -ne (Get-ItemOrNull $exe)
@@ -420,10 +475,18 @@ namespace CliInstaller {
     try {
         try { $lock = [IO.File]::Open($lockPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
         catch { Exit-Installer "Another installer may be using $InstallDir, or its lock remains after interruption. Nothing was changed. Close it or inspect $lockPath before retrying." }
+        if ((Get-UninstallCleanup) -cne $pendingCleanup) { Exit-Installer "Uninstall cleanup changed after preflight. Retry in $InstallDir." }
         $receipt = Read-Receipt $true
         if ((Get-InstallationFingerprint) -cne $preflight) { Exit-Installer "Installation changed after preflight at $exe or $stateDir. Nothing was replaced or removed; inspect the current files and rerun." }
         if ($Uninstall) {
+            if ($pendingCleanup) {
+                Complete-UninstallCleanup $pendingCleanup
+                $created = $pendingCleanup -ceq $cleanupPaths[1]
+                Write-Host "Finished uninstall cleanup in $InstallDir."
+                return
+            }
             if (-not $receipt) { Write-Host "$($Product.Name) is not managed here. Nothing was changed."; return }
+            Write-Step 'Plan' "Uninstall $($Product.Name) $($receipt.Version) at $exe."
             if ($ModifyPath -and $receipt.PathEntry) { $pathMutex = Enter-PathLock }
             # Determine sharing while ownership is intact; only validated owned
             # entries may be excluded. PATH failure must leave a retryable install.
@@ -431,7 +494,7 @@ namespace CliInstaller {
             if ($receipt.Retired) { $owned += Join-Path $InstallDir $receipt.Retired.Name }
             $others = @(Get-ChildItem -LiteralPath $InstallDir -Force | Where-Object { $owned -notcontains $_.FullName })
             if ($receipt.PathEntry) {
-                if (-not $ModifyPath -or $others.Count -gt 0) { Write-Step 'Note' 'Owned PATH entry was retained (NoModifyPath or a shared folder); remove it manually when no longer needed.' }
+                if (-not $ModifyPath -or $others.Count -gt 0) { Write-Step 'Plan' "Keep the owned user PATH entry: $($receipt.PathEntry). Remove it manually when no longer needed." }
                 else {
                     Invoke-OwnedPathRemoval $receipt.PathEntry $receipt.PathWasAbsent
                     $parts = [Collections.Generic.List[string]]::new()
@@ -439,10 +502,12 @@ namespace CliInstaller {
                     $index = $parts.IndexOf($receipt.PathEntry)
                     if ($index -ge 0) { $parts.RemoveAt($index); $env:Path = [string]::Join(';', $parts.ToArray()) }
                 }
-            }
+            } else { Write-Step 'Plan' 'Keep user PATH. This installation owns no entry.' }
             Invoke-RetiredRemoval $receipt
             if (Test-Path -LiteralPath $exe) { Remove-Item -LiteralPath $exe -Force }
-            Invoke-StateRemoval $stateDir $receipt.Legal
+            $pendingCleanup = $cleanupPaths[[int]$receipt.DirectoryCreated]
+            [IO.Directory]::Move($stateDir, $pendingCleanup)
+            Complete-UninstallCleanup $pendingCleanup
             $created = $receipt.DirectoryCreated
             Write-Host "$($Product.Name) has been uninstalled. Your documents and unrelated files were not touched."
             return
@@ -515,6 +580,8 @@ namespace CliInstaller {
         # Downloads/probing can take time; validate the state used for mutation.
         $receipt = Read-Receipt $true
         if ((Get-InstallationFingerprint) -cne $preflight) { Exit-Installer "Installation changed after preflight at $exe or $stateDir. Nothing was replaced or removed; inspect the current files and rerun." }
+        $installAction = if ($unmanaged) { 'Replace with' } elseif ($receipt) { 'Update to' } else { 'Install' }
+        Write-Step 'Plan' "$installAction $($Product.Name) $newVersion at $exe."
         Invoke-RetiredRemoval $receipt
         $newReceipt = @{ Schema = 1; Directory = $InstallDir; Command = $Product.Command; Version = $newVersion; BinaryHash = Get-Digest $candidate; Legal = @(); DirectoryCreated = $created; PathEntry = $null; PathWasAbsent = $false; Retired = $null }
         if ($receipt) { $newReceipt.DirectoryCreated = $receipt.DirectoryCreated; $newReceipt.PathEntry = $receipt.PathEntry; $newReceipt.PathWasAbsent = $receipt.PathWasAbsent }
@@ -553,6 +620,8 @@ namespace CliInstaller {
             }
             $recovery = "Activation pending for $exe. Preserve this transaction if interruption or restoration fails. Original executable recovery: $backupPath. Prior ownership recovery: $($prepared.PreviousState). New ownership: $nextState. New executable: $candidate. Exact planned PATH entry: $($newReceipt.PathEntry). No whole PATH value will be restored. Transaction facts:`n" + ($prepared | ConvertTo-Json -Depth 8)
             [IO.File]::WriteAllText((Join-Path $stage 'recovery.txt'), $recovery, $utf8)
+            if ($pathExpected) { Write-Step 'Plan' "Add to user PATH: $InstallDir" }
+            else { Write-Step 'Plan' 'Keep the existing user PATH.' }
             if ($unmanaged) { Write-Step 'Recovery' "Planned original executable backup: $backupPath. It will be retained there after successful replacement." }
             $activation = $prepared
             if ($pathExpected) { Save-UserPath $pathExpected }
@@ -583,13 +652,17 @@ namespace CliInstaller {
         if ($ModifyPath) {
             $onSessionPath = @($env:Path.Split([char]';') | Where-Object { $_ -and (Test-SamePath $_ $InstallDir) }).Count -gt 0
             if (-not $onSessionPath) { $env:Path = $InstallDir + ';' + $env:Path }
-            Write-Step 'PATH' 'Available in this session; open a new terminal for the saved user PATH.'
+            Write-Step 'PATH' 'Open a new terminal to use the saved user PATH.'
         } else { Write-Step 'PATH' 'Left unchanged.' }
         $exeName = $Product.Command + '.exe'
         $found = Microsoft.PowerShell.Core\Get-Command -Name $exeName -CommandType Application -ListImported -TotalCount 1 -ErrorAction SilentlyContinue
         if ($found -and -not (Test-SamePath $found.Path $exe)) {
             Write-Step 'PATH' "The installer session finds another ${exeName}: $($found.Path)"
         }
+        try {
+            $machineConflict = Find-MachinePathConflict ([Environment]::GetEnvironmentVariable('Path', 'Machine')) $exe
+            if ($machineConflict) { Write-Step 'PATH' "A new Windows session can find this machine PATH copy first: $machineConflict" }
+        } catch { Write-Step 'Note' "Could not check the machine PATH: $($_.Exception.Message)" }
         $verb = if (-not $receipt) { 'installed' } elseif ($receipt.Version -ceq $newVersion) { 'reinstalled' } else { 'updated from ' + $receipt.Version }
         Write-Host "$($Product.Name) $newVersion is $verb in $InstallDir."
         Write-Host ('  Get started: & ' + (ConvertTo-QuotedCommand $exe) + ' --help')

@@ -9,11 +9,17 @@
 
 ### Changes
 
+- CLI install and uninstall report the target, planned PATH edits and any backup before activation or removal. [Installation](docs/INSTALL.md)
 - Protocol 2 can include an optional `run_error.path` for incomplete discovery. The native path is separate from the display text.
 - Linux x86-64 and ARM64 CLI archives link musl statically and run on Ubuntu and Alpine without a system C library. Existing installations can update normally.
 
 ### Fixed
 
+- Resume Windows uninstall after a failure removing the ownership receipt. [Uninstall](docs/INSTALL.md#uninstall)
+- Warn when a Windows machine PATH copy can win in a fresh session. Treat Unix PATH aliases of the installed file as the same copy. [Troubleshooting](docs/INSTALL.md#troubleshooting)
+- Preserve duplicate Unix startup entries and restore an installer-added separator when the original bytes still match. [Uninstall](docs/INSTALL.md#uninstall)
+- Detect the native macOS processor when PATH omits `/usr/sbin`.
+- Ignore inherited release pins during offline uninstall on macOS and Linux. [Uninstall](docs/INSTALL.md#uninstall)
 - Windows scans and extended paths accept literal names such as `CON.eml`. Copies and mirrors prefix reserved names with `_`. Device and stream operands fail without blocking other inputs.
 - A known failing file no longer blocks independent inputs. An unresolved directory edge still blocks a separate save folder and reports the path and incomplete total.
 - Human results distinguish attachments from other removals, including inline resources and content after the end of a message.
