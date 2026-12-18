@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.0.0] - 2026-12-18
+
 ### Action required
 
 - Select Windows Hidden files or folders directly to include them. Folder scans now skip Hidden entries as well as dot-prefixed names.
