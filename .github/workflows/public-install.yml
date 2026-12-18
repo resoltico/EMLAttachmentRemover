@@ -19,3 +19,18 @@ jobs:
       - env:
           TAG: ${{ github.event.release.tag_name }}
         run: sh install/smoke-public.sh "$GITHUB_REPOSITORY" "$TAG" emlattachmentremover SHA256SUMS
+
+  public-install-windows:
+    name: Smoke-test the public Windows installer
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - env:
+          TAG: ${{ github.event.release.tag_name }}
+        shell: pwsh
+        run: ./install/smoke-public.ps1 -Repository $env:GITHUB_REPOSITORY -Tag $env:TAG -Command emlattachmentremover -Manifest SHA256SUMS -Prefix EMLATTACHMENTREMOVER

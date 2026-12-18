@@ -10,7 +10,7 @@ import urllib.request
 from pathlib import Path
 
 ENGINES = ("install.sh", "install.ps1")
-SHARED_TESTS = ("install_test.sh", "smoke-public.sh")
+SHARED_TESTS = ("install_test.sh", "install_test.ps1", "smoke-public.sh", "smoke-public.ps1")
 SHELL_KEYS = {
     "product_name", "command_name", "repo_url", "env_prefix", "archive_prefix",
     "archive_separator", "archive_versioned", "archive_rooted", "macos_x64", "macos_arm64",

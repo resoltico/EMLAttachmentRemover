@@ -27,7 +27,16 @@ printf 'Testing public installer for %s.\n' "${tag}"
 release_url="${repo_url}/releases/download/${tag}"
 public_get --output "${work}/install.sh" "${release_url}/install.sh"
 public_get --output "${work}/manifest" "${release_url}/${manifest}"
-expected=$(awk '$2 == "install.sh" || $2 == "*install.sh" { count++; hash = $1 } END { if (count != 1) exit 1; print hash }' "${work}/manifest")
+expected=$(awk '
+    /(^|[[:space:]])\*?install\.sh$/ {
+        count++
+        if (length($1) == 64 && $1 ~ /^[[:xdigit:]]+$/ &&
+            (substr($0, 65) == "  install.sh" || substr($0, 65) == " *install.sh")) {
+            hash = tolower($1)
+        }
+    }
+    END { if (count != 1 || hash == "") exit 1; print hash }
+' "${work}/manifest") || { printf 'Expected exactly one valid install.sh checksum in the public manifest.\n' >&2; exit 1; }
 actual=$(shasum -a 256 < "${work}/install.sh")
 if [ "${actual%% *}" != "${expected}" ]; then
     printf 'Published installer does not match the manifest for %s.\n' "${tag}" >&2

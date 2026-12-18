@@ -200,17 +200,18 @@ may differ inside `BEGIN PRODUCT SETTINGS` / `END PRODUCT SETTINGS`. Changes to
 behavior must be synchronized in PDFConcat, EML Attachment Remover, Auditory
 Lab and HTMLCut, with all consumers' reviewed upstream pins updated. The published scripts are self-contained; neither installer fetches
 code or configuration from the other repository at runtime. `install/engine-source.txt`
-contains the full reviewed PDF commit. Check body parity locally against that Git
-object, or fetch its files over HTTPS for development/CI:
+pins the installer engines, the shared Bash and PowerShell qualification drivers,
+and the public smoke scripts. Check parity locally against that Git object or
+fetch its files over HTTPS for development and CI:
 
 ```sh
 python3 install/check-sync.py /absolute/path/to/PDFConcat
 python3 install/check-sync.py
 ```
 
-Preserve EML's literal product block, copy both canonical engine bodies and update
-the pin together. Commit the PDF engine first; a dirty working tree is not what
-the offline check reads.
+Preserve EML's installer settings and local `install_test_product.sh` and
+`install_test_product.ps1` fixtures. Copy the shared files and update the pin
+together. The offline check reads a committed PDFConcat revision.
 
 Unix installer interruption tests require Python 3.8+ for isolated, owned process
 groups. Python is a development-harness prerequisite, not a dependency of the
