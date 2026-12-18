@@ -18,4 +18,4 @@ jobs:
           ref: ${{ github.sha }}
       - env:
           TAG: ${{ github.event.release.tag_name }}
-        run: sh install/smoke-public.sh "$GITHUB_REPOSITORY" "$TAG" emlattachmentremover
+        run: sh install/smoke-public.sh "$GITHUB_REPOSITORY" "$TAG" emlattachmentremover SHA256SUMS
