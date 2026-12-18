@@ -29,6 +29,7 @@
 
 ### Contributors
 
+- On macOS system Bash, installer qualification runs every applicable case and fails if the harness exits early. ([#123](https://github.com/resoltico/EMLAttachmentRemover/issues/123))
 - Use the matching [musl target](docs/release.md#build-and-inspect-locally) for Linux CLI packaging. Distribution builds refuse GNU Linux targets.
 - Use the [pinned fuzz nightly](xtask/tools.toml). Under WSL, run Linux checks from an ext4 checkout.
 - Windows distribution builds launched from PowerShell now generate dependency notices through cargo-about’s file output.
