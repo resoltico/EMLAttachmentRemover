@@ -15,6 +15,7 @@
 
 ### Fixed
 
+- On Windows, report that the archive SHA-256 matches its checksum entry. On all platforms, name the checksum file when verification fails.
 - Resume Windows uninstall after a failure removing the ownership receipt. [Uninstall](docs/INSTALL.md#uninstall)
 - Warn when a Windows machine PATH copy can win in a fresh session. Treat Unix PATH aliases of the installed file as the same copy. [Troubleshooting](docs/INSTALL.md#troubleshooting)
 - Preserve duplicate Unix startup entries and restore an installer-added separator when the original bytes still match. [Uninstall](docs/INSTALL.md#uninstall)

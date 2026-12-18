@@ -415,7 +415,7 @@ before=$(hash_file "${fixture_home}/.local/bin/${command_name}")
 tampered=${work}/tampered; mkdir -p "${tampered}"; cp "${native_archive}" "${tampered}/"
 awk '{print "0000000000000000000000000000000000000000000000000000000000000000",$2}' "${dist}/${checksum_name}" > "${tampered}/${checksum_name}"
 download_base=${tampered}; run_installer /bin/sh --no-modify-path; expect_failure 'tampered archive'
-assert 'checksum mismatch reported' grep -q 'does not match its published SHA-256' "${work}/out"
+assert 'checksum mismatch reported' grep -Fq "The archive SHA-256 does not match its entry in ${checksum_name}." "${work}/out"
 after=$(hash_file "${fixture_home}/.local/bin/${command_name}"); assert 'old program untouched' test "${before}" = "${after}"
 unset download_base
 run_installer /bin/sh --version 999.0.0 --no-modify-path; expect_failure 'wrong requested release'
@@ -646,7 +646,7 @@ for bad_base in 'https://name:secret-marker@example.invalid/releases' 'https://e
 done
 
 for downloader in curl wget; do
-    begin "${downloader}: latest resolved once, immutable-tag HTTPS fetches"
+    begin "${downloader}: latest resolved once, version-tag HTTPS fetches"
     fixture_version=1.2.3
     mock=${fixture_home}/mock; mkdir -p "${mock}/tools"
     make_release "${mock}/dist" "printf '%s\\n' '${command_name} 1.2.3'"

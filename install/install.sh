@@ -606,7 +606,7 @@ download_and_verify() {
     fetch "${asset}" "${tmp}/archive.tar.gz"
     expected=$(awk -v name="${asset}" '$2==name || $2=="*"name { if (NF!=2 || length($1)!=64 || $1 !~ /^[0-9a-fA-F]+$/) bad=1; count++; hash=tolower($1) } END { if (count!=1 || bad) exit 1; print hash }' "${tmp}/checksums") || die "The checksum file has no unique valid SHA-256 entry for ${asset}."
     actual=$(sha256_of "${tmp}/archive.tar.gz")
-    [ "${actual}" = "${expected}" ] || die 'The download does not match its published SHA-256 checksum.' 'Nothing was installed.'
+    [ "${actual}" = "${expected}" ] || die "The archive SHA-256 does not match its entry in ${checksum_name}." 'Nothing was installed.'
     step Downloaded "${asset}"; step Verified 'SHA-256 matches the release checksums'
     mkdir "${tmp}/extract"
     tar -tzf "${tmp}/archive.tar.gz" > "${tmp}/archive-list" || die 'The archive cannot be read.'
