@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.0.0] - 2026-12-18
+
 ### Action required
 
 - Select Windows Hidden files or folders directly to include them. Folder scans now skip Hidden entries as well as dot-prefixed names.
@@ -15,6 +17,7 @@
 
 ### Fixed
 
+- On Windows, report that the archive SHA-256 matches its checksum entry. On all platforms, name the checksum file when verification fails.
 - Resume Windows uninstall after a failure removing the ownership receipt. [Uninstall](docs/INSTALL.md#uninstall)
 - Warn when a Windows machine PATH copy can win in a fresh session. Treat Unix PATH aliases of the installed file as the same copy. [Troubleshooting](docs/INSTALL.md#troubleshooting)
 - Preserve duplicate Unix startup entries and restore an installer-added separator when the original bytes still match. [Uninstall](docs/INSTALL.md#uninstall)
@@ -28,6 +31,7 @@
 
 ### Contributors
 
+- On macOS system Bash, installer qualification runs every applicable case and fails if the harness exits early. ([#123](https://github.com/resoltico/EMLAttachmentRemover/issues/123))
 - Use the matching [musl target](docs/release.md#build-and-inspect-locally) for Linux CLI packaging. Distribution builds refuse GNU Linux targets.
 - Use the [pinned fuzz nightly](xtask/tools.toml). Under WSL, run Linux checks from an ext4 checkout.
 - Windows distribution builds launched from PowerShell now generate dependency notices through cargo-about’s file output.

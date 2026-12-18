@@ -552,8 +552,8 @@ namespace CliInstaller {
         }
         if ($selected.Count -ne 1 -or $selected[0] -cnotmatch ('\A([0-9a-fA-F]{64}) [ *]' + [regex]::Escape($asset) + '\z')) { Exit-Installer "No unique valid checksum for $asset." }
         $expected = $Matches[1].ToLowerInvariant()
-        if ((Get-Digest $archive) -cne $expected) { Exit-Installer 'The download does not match its published SHA-256 checksum. Nothing was installed.' }
-        Write-Step 'Verified' 'SHA-256 matches the selected immutable release'
+        if ((Get-Digest $archive) -cne $expected) { Exit-Installer "The archive SHA-256 does not match its entry in $($Product.Checksums). Nothing was installed." }
+        Write-Step 'Verified' "The archive SHA-256 matches its entry in $($Product.Checksums)."
         $stage = Join-Path $InstallDir ('.' + $Product.Command + '-stage-' + [guid]::NewGuid().ToString('N'))
         [void][IO.Directory]::CreateDirectory($stage)
         $nextState = Join-Path $stage 'state'

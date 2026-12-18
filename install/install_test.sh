@@ -8,12 +8,28 @@ if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )
     shopt -s inherit_errexit
 fi
 
+completed=0
+work=
+cleanup() {
+    local status=$?
+    trap - EXIT
+    if [[ -n "${work}" ]] && ! rm -rf -- "${work}"; then
+        if [[ "${status}" -eq 0 ]]; then status=1; fi
+    fi
+    # Some Bash 3.2 expansion errors exit zero under nounset.
+    if [[ "${status}" -eq 0 && "${completed}" -eq 0 ]]; then
+        printf 'Installer checks exited before completion.\n' >&2
+        status=1
+    fi
+    exit "${status}"
+}
+trap cleanup EXIT
+
 dist=${1:?usage: install_test.sh DIST_DIR [--verify-primary]}
 case "${2:-}" in '' | --verify-primary) : ;; *) echo 'Unknown installer-test mode' >&2; exit 2 ;; esac
 [[ "${dist}" == /* && -f "${dist}/install.sh" ]] || { echo 'Expected an absolute dist directory with staged install.sh' >&2; exit 2; }
 installer=${dist}/install.sh
 work=$(mktemp -d "${TMPDIR:-/tmp}/cli-installer-test.XXXXXX")
-trap 'rm -rf "${work}"' EXIT
 base_path=/usr/bin:/bin:/usr/sbin:/sbin
 failures=0; case_number=0; last_exit=0
 setting() {
@@ -67,7 +83,10 @@ version_output=$(env -i HOME="${work}/bootstrap-home" PATH="${base_path}" TMPDIR
 expected_version=${version_output#"${command_name} "}; expected_version=${expected_version%% *}
 fixture_version=${expected_version}
 echo "Release under test: ${version_output}"
-[[ "${2:-}" != --verify-primary ]] || exit 0
+if [[ "${2:-}" == --verify-primary ]]; then
+    completed=1
+    exit 0
+fi
 
 fail() { printf '    FAIL: %s\n' "$*" >&2; failures=$((failures + 1)); }
 assert() { local reason=$1; shift; if "$@"; then :; else fail "${reason}"; fi; }
@@ -84,7 +103,7 @@ run_installer() {
     local mirror=${download_base-${dist}}
     local args=("$@") pin=0 arg
     for arg in ${args[@]+"${args[@]}"}; do case "${arg}" in --version | --version=*) pin=1 ;; *) : ;; esac; done
-    if [[ "${archive_versioned}" == 1 && -n "${mirror}" && "${pin}" == 0 ]]; then args=(--version "${fixture_version}" "${args[@]}"); fi
+    if [[ "${archive_versioned}" == 1 && -n "${mirror}" && "${pin}" == 0 ]]; then args=(--version "${fixture_version}" ${args[@]+"${args[@]}"}); fi
     if env -i HOME="${fixture_home}" PATH="${fixture_path-${base_path}}" SHELL="${login_shell}" TMPDIR="${work}" ZDOTDIR="${fixture_zdotdir-${fixture_home}}" \
         "${env_prefix}_DOWNLOAD_BASE=${mirror}" \
         sh -s -- ${args[@]+"${args[@]}"} < "${installer}" > "${work}/out" 2>&1; then last_exit=0; else last_exit=$?; fi
@@ -415,7 +434,7 @@ before=$(hash_file "${fixture_home}/.local/bin/${command_name}")
 tampered=${work}/tampered; mkdir -p "${tampered}"; cp "${native_archive}" "${tampered}/"
 awk '{print "0000000000000000000000000000000000000000000000000000000000000000",$2}' "${dist}/${checksum_name}" > "${tampered}/${checksum_name}"
 download_base=${tampered}; run_installer /bin/sh --no-modify-path; expect_failure 'tampered archive'
-assert 'checksum mismatch reported' grep -q 'does not match its published SHA-256' "${work}/out"
+assert 'checksum mismatch reported' grep -Fq "The archive SHA-256 does not match its entry in ${checksum_name}." "${work}/out"
 after=$(hash_file "${fixture_home}/.local/bin/${command_name}"); assert 'old program untouched' test "${before}" = "${after}"
 unset download_base
 run_installer /bin/sh --version 999.0.0 --no-modify-path; expect_failure 'wrong requested release'
@@ -646,7 +665,7 @@ for bad_base in 'https://name:secret-marker@example.invalid/releases' 'https://e
 done
 
 for downloader in curl wget; do
-    begin "${downloader}: latest resolved once, immutable-tag HTTPS fetches"
+    begin "${downloader}: latest resolved once, version-tag HTTPS fetches"
     fixture_version=1.2.3
     mock=${fixture_home}/mock; mkdir -p "${mock}/tools"
     make_release "${mock}/dist" "printf '%s\\n' '${command_name} 1.2.3'"
@@ -1484,3 +1503,4 @@ then :; else fail 'startup rewrite recovery matrix'; fi
 printf '\n'
 if [[ "${failures}" -gt 0 ]]; then printf '%s check(s) failed.\n' "${failures}" >&2; exit 1; fi
 printf 'All installer checks passed.\n'
+completed=1
