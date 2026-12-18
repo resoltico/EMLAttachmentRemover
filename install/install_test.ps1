@@ -6,13 +6,14 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
 $Dist = [IO.Path]::GetFullPath($Dist)
 $installer = Join-Path $Dist 'install.ps1'
+$fixture = & (Join-Path $PSScriptRoot 'install_test_product.ps1')
+$command = $fixture.Command
+$prefix = $fixture.Environment
+$checksumName = $fixture.Checksums
 $work = Join-Path ([IO.Path]::GetTempPath()) ('cli-install-test-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($work)
 $script:failures = 0
-$command = 'emlattachmentremover'
-$prefix = 'EMLATTACHMENTREMOVER'
-$checksumName = 'SHA256SUMS'
-$testVersion = ''
+$testVersion = $null
 $reviewedInstaller = $null
 
 function Check([string]$Why, [bool]$Condition) {
@@ -75,8 +76,8 @@ function Invoke-Installer([string]$Shell, [string[]]$Arguments, [string]$Base = 
     Write-Host ("    invoking {0}: {1}" -f $mode, ($Arguments -join ' '))
     $watch = [Diagnostics.Stopwatch]::StartNew()
     try {
-        [Environment]::SetEnvironmentVariable(($prefix + '_VERSION'), $testVersion)
         [Environment]::SetEnvironmentVariable(($prefix + '_DOWNLOAD_BASE'), $Base)
+        [Environment]::SetEnvironmentVariable(($prefix + '_VERSION'), $testVersion)
         if ($fileMode) {
             return (Invoke-NativeCase $Shell (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $installer) + $Arguments))
         }
@@ -120,7 +121,7 @@ function Test-ArchiveMemberSelection {
     $asset = $Product.ArchivePrefix
     if ($Product.VersionedArchive) { $asset += '1.2.3' + $Product.Separator }
     $asset += $Product.WindowsX64 + '.zip'
-    $root = if ($Product.RootedArchive) { $command + '-1.2.3-windows-x86_64/' } else { '' }
+    $root = if ($Product.RootedArchive) { $asset.Substring(0, $asset.Length - 4) + '/' } else { '' }
     $cases = @('valid', 'duplicate', 'reparse')
     if ($Product.RootedArchive) { $cases += @('wrong-root', 'flat') }
     foreach ($case in $cases) {
@@ -657,7 +658,7 @@ $activation=$null;$preserveStage=$false;$pathMutex=$null;$tmp=$null;$lock=$null;
                         Check "$label retains durable incomplete-restoration facts" ($note -match 'restoration is incomplete')
                         if ($case.ContainsKey('Conflict')) {
                             $backups = @(Get-ChildItem -LiteralPath $InstallDir -File -Force | Where-Object { $_.Name -like ('.' + $Product.Command + '-retired-*') })
-                            Check 'failed restore preserves original bytes and concurrent directory' ($backups.Count -eq 1 -and [IO.File]::ReadAllText($backups[0].FullName) -ceq 'original executable bytes' -and [IO.File]::ReadAllText((Join-Path $exe 'keep.txt')) -ceq 'concurrent user content' -and $note.Contains($backups[0].FullName))
+                            Check 'failed restore preserves original bytes and concurrent directory' ($backups.Count -eq 1 -and [IO.File]::ReadAllText($backups[0].FullName) -ceq 'original executable bytes' -and [IO.File]::ReadAllText((Join-Path $exe 'keep.txt')) -ceq 'concurrent user content' -and ($note.IndexOf($backups[0].FullName, [StringComparison]::OrdinalIgnoreCase) -ge 0))
                         } else {
                             $preserved = $true
                             foreach ($property in $before.PSObject.Properties) { $preserved = $preserved -and $after.ContainsKey($property.Name) -and $after[$property.Name] -ceq $property.Value }
@@ -767,6 +768,44 @@ param([string]$Version, [string]$InstallDir, [switch]$NoModifyPath, [switch]$Rep
     Check 'unmanaged uninstall offers removal guidance instead of replacement' ($failure.Message.Contains('Use the method that installed this executable') -and $failure.Message -notmatch 'ReplaceUnmanaged|recovery backup| -File ')
 }
 
+function Get-WindowsFixtureArchivePattern([hashtable]$Settings) {
+    $suffixes = @($Settings.WindowsX64, $Settings.WindowsArm64) | Where-Object { $_ } | ForEach-Object { [regex]::Escape($_) }
+    $stem = [regex]::Escape($Settings.ArchivePrefix)
+    if ($Settings.VersionedArchive) {
+        $number = '(?:0|[1-9][0-9]*)'
+        $stem += "(?<version>${number}\.${number}\.${number})" + [regex]::Escape($Settings.Separator)
+    }
+    return '\A' + $stem + '(?:' + ($suffixes -join '|') + ')\.zip\z'
+}
+function Copy-WindowsArchiveWithVersion([IO.FileInfo]$Archive, [string]$Directory, [string]$Pattern, [hashtable]$Settings, [string]$Version) {
+    $originalVersion = [regex]::Match($Archive.Name, $Pattern).Groups['version']
+    $name = $Archive.Name.Remove($originalVersion.Index, $originalVersion.Length).Insert($originalVersion.Index, $Version)
+    $path = Join-Path $Directory $name
+    [IO.File]::Copy($Archive.FullName, $path)
+    if ($Settings.RootedArchive) {
+        $oldRoot = [IO.Path]::GetFileNameWithoutExtension($Archive.Name) + '/'
+        $newRoot = [IO.Path]::GetFileNameWithoutExtension($name) + '/'
+        $zip = [IO.Compression.ZipFile]::Open($path, [IO.Compression.ZipArchiveMode]::Update)
+        try {
+            foreach ($entry in @($zip.Entries)) {
+                if (-not $entry.FullName.StartsWith($oldRoot, [StringComparison]::Ordinal)) { continue }
+                $newName = $newRoot + $entry.FullName.Substring($oldRoot.Length)
+                $replacement = $zip.CreateEntry($newName)
+                $replacement.ExternalAttributes = $entry.ExternalAttributes
+                $replacement.LastWriteTime = $entry.LastWriteTime
+                $inputStream = $entry.Open()
+                try {
+                    $output = $replacement.Open()
+                    try { $inputStream.CopyTo($output) } finally { $output.Dispose() }
+                } finally { $inputStream.Dispose() }
+                $entry.Delete()
+            }
+        } finally { $zip.Dispose() }
+    }
+}
+function Assert-RunningInstallerFixture([Diagnostics.Process]$Process, [string]$Phase) {
+    if ($Process.HasExited) { throw "The installer fixture exited $Phase update with exit code $($Process.ExitCode)." }
+}
 function Save-Manifest([string]$Directory) {
     $lines = @()
     foreach ($file in Get-ChildItem -LiteralPath $Directory -Filter '*.zip') { $lines += (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $file.Name }
@@ -818,6 +857,9 @@ try {
         $node = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -ceq ('$' + $name) }, $true)[0]
         . ([scriptblock]::Create($node.Extent.Text))
     }
+    if ($Product.Command -cne $command -or $Product.Environment -cne $prefix -or $Product.Checksums -cne $checksumName) {
+        throw 'Staged installer product settings do not match the test fixture.'
+    }
     foreach ($name in @('Exit-Installer', 'Get-ProgramVersion', 'ConvertTo-QuotedCommand', 'Get-AbsoluteDirectory')) {
         $node = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name }, $true)[0]
         . ([scriptblock]::Create($node.Extent.Text))
@@ -828,15 +870,15 @@ try {
         return $script:fixtureOutput
     }
     foreach ($case in @(
-        @{ Text = @('emlattachmentremover 1.2.3 (abc, Go, windows/amd64)'); Code = 0; Version = '1.2.3' },
-        @{ Text = @('emlattachmentremover 1.2.3-SNAPSHOT-a1+build.2'); Code = 0; Version = '1.2.3-SNAPSHOT-a1+build.2' },
-        @{ Text = @('emlattachmentremover not-a-version'); Code = 0; Version = $null },
-        @{ Text = @('emlattachmentremover 1.2.3 extra'); Code = 0; Version = $null },
-        @{ Text = @('emlattachmentremover 01.2.3'); Code = 0; Version = $null },
-        @{ Text = @('emlattachmentremover 1.2.3-01'); Code = 0; Version = $null },
-        @{ Text = @('emlattachmentremover 1.2.3', 'extra line'); Code = 0; Version = $null },
+        @{ Text = @("$command 1.2.3 (abc, Go, windows/amd64)"); Code = 0; Version = '1.2.3' },
+        @{ Text = @("$command 1.2.3-SNAPSHOT-a1+build.2"); Code = 0; Version = '1.2.3-SNAPSHOT-a1+build.2' },
+        @{ Text = @("$command not-a-version"); Code = 0; Version = $null },
+        @{ Text = @("$command 1.2.3 extra"); Code = 0; Version = $null },
+        @{ Text = @("$command 01.2.3"); Code = 0; Version = $null },
+        @{ Text = @("$command 1.2.3-01"); Code = 0; Version = $null },
+        @{ Text = @("$command 1.2.3", 'extra line'); Code = 0; Version = $null },
         @{ Text = @('another 1.2.3'); Code = 0; Version = $null },
-        @{ Text = @('emlattachmentremover 1.2.3'); Code = 17; Version = $null }
+        @{ Text = @("$command 1.2.3"); Code = 17; Version = $null }
     )) {
         $script:fixtureExit = $case.Code; $script:fixtureOutput = $case.Text; $script:fixtureError = if ($case.Code) { 'native version failure detail' } else { '' }
         $result = $null; $failure = ''
@@ -863,8 +905,8 @@ try {
     $userDirectory = Join-Path $work 'user directory'
     [void][IO.Directory]::CreateDirectory($machineDirectory)
     [void][IO.Directory]::CreateDirectory($userDirectory)
-    $machineProgram = Join-Path $machineDirectory ($Product.Command + '.exe')
-    $userProgram = Join-Path $userDirectory ($Product.Command + '.exe')
+    $machineProgram = Join-Path $machineDirectory ($command + '.exe')
+    $userProgram = Join-Path $userDirectory ($command + '.exe')
     [IO.File]::WriteAllText($machineProgram, 'machine executable')
     [IO.File]::WriteAllText($userProgram, 'installed executable')
     Check 'fresh-session machine PATH reports the first competing executable' ((Find-MachinePathConflict "relative;`"$machineDirectory`";$userDirectory" $userProgram) -ceq $machineProgram)
@@ -882,11 +924,16 @@ try {
         if ($script:failures -gt 0) { throw "$($script:failures) helper checks failed." }
         return
     }
-    $versions = @(Get-ChildItem -LiteralPath $Dist -Filter 'emlattachmentremover-*-windows-*.zip' | ForEach-Object {
-        if ($_.Name -cmatch '^emlattachmentremover-([0-9]+\.[0-9]+\.[0-9]+)-windows-(x86_64|aarch64)\.zip$') { $Matches[1] }
-    } | Select-Object -Unique)
-    if ($versions.Count -ne 1) { throw 'Expected one release version in the native Windows archives.' }
-    $testVersion = $versions[0]
+    $archivePattern = Get-WindowsFixtureArchivePattern $Product
+    $windowsArchives = @(Get-ChildItem -LiteralPath $Dist -File -Filter '*.zip' | Where-Object { $_.Name -cmatch $archivePattern })
+    if ($windowsArchives.Count -eq 0) { throw 'Expected a supported Windows CLI archive in the release fixture.' }
+    if ($Product.VersionedArchive) {
+        $versions = @($windowsArchives | ForEach-Object {
+            if ($_.Name -cmatch $archivePattern) { $Matches['version'] }
+        } | Select-Object -Unique)
+        if ($versions.Count -ne 1) { throw 'Expected one release version in the Windows CLI archives.' }
+        $testVersion = $versions[0]
+    }
     $shells = @('powershell', 'pwsh') | Where-Object { Get-Command $_ -ErrorAction SilentlyContinue }
     if ($env:CI) {
         Check 'CI requires Windows PowerShell and PowerShell Core' (@($shells).Count -eq 2)
@@ -922,38 +969,37 @@ try {
         if (-not (Test-Path -LiteralPath $exe)) { continue }
         Check 'receipt installed' (Test-Path -LiteralPath $receiptFile)
         Check 'receipt integrity seal installed' (Test-Path -LiteralPath $receiptSeal)
-        Check 'installed executable runs' ((& $exe --version) -match '^emlattachmentremover ')
-        # Exercise EML's native product contract and retain all legal material.
-        $sourceMail = Join-Path $work "$shellName-source.eml"
-        [IO.File]::WriteAllBytes($sourceMail, [Text.Encoding]::ASCII.GetBytes("Subject: Installer smoke`r`n`r`nBody retained`r`n"))
-        & $exe -- $sourceMail | Out-Null
-        $copyMail = Join-Path $work "$shellName-source.no-attachments.eml"
-        Check 'installed CLI creates the exact body copy' ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $copyMail) -and [Convert]::ToBase64String([IO.File]::ReadAllBytes($copyMail)) -ceq [Convert]::ToBase64String([IO.File]::ReadAllBytes($sourceMail)))
-        foreach ($notice in @($Product.LegalFiles)) { Check ('installed legal file retained: ' + $notice) ((Get-Item -LiteralPath (Join-Path (Join-Path $state 'legal') $notice)).Length -gt 0) }
+        Check 'installed executable runs' ((& $exe --version) -cmatch ('^' + [regex]::Escape($command) + ' '))
+        $smoke = Join-Path $work "$shellName-product-smoke"
+        [void][IO.Directory]::CreateDirectory($smoke)
+        & $fixture.Smoke $exe $smoke
+        foreach ($notice in $Product.LegalFiles) {
+            $legalFile = Join-Path (Join-Path $state 'legal') $notice
+            Check ('installed release file retained: ' + $notice) ((Get-Item -LiteralPath $legalFile).Length -gt 0)
+        }
         Check 'installation reported' ((Get-Output) -match 'is installed')
         Check 'custom uninstall path is quoted' ((Get-Output).Contains("-InstallDir '" + $dir.Replace("'", "''") + "'"))
-        Check 'reinstall succeeds' ((Invoke-Installer $shell @('-InstallDir', $dir, '-NoModifyPath')) -eq 0)
-        Check 'reinstall reported' ((Get-Output) -match 'reinstalled')
 
-        $competingDir = Join-Path $work "$shellName competing folder"
+        Write-Host '--- competing executable on PATH'
+        $sessionPath = $env:Path
+        $competingDir = Join-Path $work "$shellName-other copy"
         [void][IO.Directory]::CreateDirectory($competingDir)
         $competingExe = Join-Path $competingDir ($command + '.exe')
-        $competingMarker = 'PATH-order fixture'
-        [IO.File]::WriteAllText($competingExe, $competingMarker)
-        $savedPath = $env:Path
+        [IO.File]::Copy($shell, $competingExe)
+        $competingHash = (Get-FileHash -LiteralPath $competingExe).Hash
+        $shadowWarning = "The installer session finds another $command.exe: "
+        $explicitCommand = "& '" + $exe.Replace("'", "''") + "' --help"
         try {
-            $env:Path = "$competingDir;$dir;$savedPath"
-            Check 'reinstall with a competing executable first on PATH succeeds' ((Invoke-Installer $shell @('-InstallDir', $dir, '-NoModifyPath')) -eq 0)
-            $report = Get-Output
-            $warning = "The installer session finds another ${command}.exe:"
-            Check 'PATH warning identifies the winning executable' ($report.Contains("$warning $competingExe"))
-            Check 'PATH warning accompanies the quoted installed command' ($report.Contains(("Get started: & " + (ConvertTo-QuotedCommand $exe) + ' --help')))
-            $env:Path = "$dir;$competingDir;$savedPath"
-            Check 'reinstall with the installed executable first on PATH succeeds' ((Invoke-Installer $shell @('-InstallDir', $dir, '-NoModifyPath')) -eq 0)
-            Check 'winning installed executable produces no PATH warning' (-not (Get-Output).Contains($warning))
-            Check 'competing executable is untouched' ((Test-Path -LiteralPath $competingExe -PathType Leaf) -and [IO.File]::ReadAllText($competingExe) -ceq $competingMarker)
-        } finally { $env:Path = $savedPath }
-
+            $env:Path = "$competingDir;$dir;$sessionPath"
+            Check 'reinstall succeeds when another copy wins on PATH' ((Invoke-Installer $shell @('-InstallDir', $dir, '-NoModifyPath')) -eq 0)
+            Check 'warning names the winning executable and prints the explicit command to run the installed one' ((Get-Output).Contains($shadowWarning + $competingExe) -and (Get-Output).Contains("Get started: $explicitCommand"))
+            $env:Path = "$dir;$competingDir;$sessionPath"
+            Check 'reinstall succeeds when the installed copy wins on PATH' ((Invoke-Installer $shell @('-InstallDir', $dir, '-NoModifyPath')) -eq 0)
+            Check 'no shadowing warning when the installed copy wins' (-not (Get-Output).Contains($shadowWarning))
+            Check 'competing executable is preserved' ((Get-FileHash -LiteralPath $competingExe).Hash -ceq $competingHash)
+        } finally { $env:Path = $sessionPath }
+        Check 'reinstall succeeds' ((Invoke-Installer $shell @('-InstallDir', $dir, '-NoModifyPath')) -eq 0)
+        Check 'reinstall reported' ((Get-Output) -match 'reinstalled')
         Remove-Item -LiteralPath $exe
         Check 'intact receipt repairs an absent payload' ((Invoke-Installer $shell @('-InstallDir', $dir, '-NoModifyPath')) -eq 0 -and (Test-Path -LiteralPath $exe))
         $repaired = [IO.File]::ReadAllText($receiptFile) | ConvertFrom-Json
@@ -966,26 +1012,40 @@ try {
         Check 'copied receipt cannot claim another directory' ((Invoke-Installer $shell @('-InstallDir', $moved, '-Uninstall', '-NoModifyPath')) -ne 0)
         Check 'copied installation and unowned directory remain' ((Test-Path -LiteralPath (Join-Path $moved ($command + '.exe'))) -and (Test-Path -LiteralPath $moved))
 
-        Check 'same named .old is preserved' (-not (Test-Path -LiteralPath "$exe.old"))
+        Check 'installer does not create an unowned .old file' (-not (Test-Path -LiteralPath "$exe.old"))
 
         Write-Host '--- update a running executable'
-        $start = [Diagnostics.ProcessStartInfo]::new($exe, '--request -')
+        $start = [Diagnostics.ProcessStartInfo]::new($exe, $fixture.BlockingArguments)
         $start.UseShellExecute = $false
         $start.RedirectStandardInput = $true; $start.RedirectStandardOutput = $true; $start.RedirectStandardError = $true
+        $originalImageHash = (Get-FileHash -LiteralPath $exe).Hash
         $running = [Diagnostics.Process]::Start($start)
         try {
+            Assert-RunningInstallerFixture $running 'before'
             Check 'update while running succeeds' ((Invoke-Installer $shell @('-InstallDir', $dir, '-NoModifyPath')) -eq 0)
-            Check 'new executable runs' ((& $exe --version) -match '^emlattachmentremover ')
+            Assert-RunningInstallerFixture $running 'during'
+            Check 'new executable runs' ((& $exe --version) -cmatch ('^' + [regex]::Escape($command) + ' '))
             $owned = [IO.File]::ReadAllText($receiptFile) | ConvertFrom-Json
-            Check 'one retired path is explicitly owned' ($null -ne $owned.Retired -and $owned.Retired.Name -match ('^\.' + $command + '-retired-[0-9a-f]{32}\.exe$'))
-            $retiredPath = Join-Path $dir $owned.Retired.Name
-            if (Test-Path -LiteralPath $retiredPath) {
-                $before = (Get-FileHash -LiteralPath $exe).Hash
-                Check 'another update refuses a still-running retired image' ((Invoke-Installer $shell @('-InstallDir', $dir, '-NoModifyPath')) -ne 0)
-                Check 'current executable is unchanged' ((Get-FileHash -LiteralPath $exe).Hash -eq $before)
+            if ($null -eq $owned.Retired -or $owned.Retired.Name -cnotmatch ('^\.' + [regex]::Escape($command) + '-retired-[0-9a-f]{32}\.exe$')) {
+                throw 'Expected the installer to own exactly one retired executable.'
             }
-        } finally { $running.StandardInput.Close(); [void]$running.WaitForExit() }
-        Check 'owned retired image is cleaned on next install' ((Invoke-Installer $shell @('-InstallDir', $dir, '-NoModifyPath')) -eq 0)
+            $retiredPath = Join-Path $dir $owned.Retired.Name
+            Check 'the running retired image exists and has its original bytes' ((Test-Path -LiteralPath $retiredPath -PathType Leaf) -and (Get-FileHash -LiteralPath $retiredPath).Hash -ceq $originalImageHash)
+            $activeImageHash = (Get-FileHash -LiteralPath $exe).Hash
+            Check 'another update refuses a still-running retired image' ((Invoke-Installer $shell @('-InstallDir', $dir, '-NoModifyPath')) -ne 0)
+            Assert-RunningInstallerFixture $running 'after the refused'
+            Check 'both executables are unchanged' ((Get-FileHash -LiteralPath $exe).Hash -ceq $activeImageHash -and (Test-Path -LiteralPath $retiredPath -PathType Leaf) -and (Get-FileHash -LiteralPath $retiredPath).Hash -ceq $originalImageHash)
+        } finally {
+            try {
+                $running.StandardInput.Close()
+                if (-not $running.WaitForExit(10000)) {
+                    $running.Kill()
+                    [void]$running.WaitForExit(10000)
+                    throw 'The running installer fixture did not exit after its input closed.'
+                }
+            } finally { $running.Dispose() }
+        }
+        Check 'owned retired image is cleaned on next install' ((Invoke-Installer $shell @('-InstallDir', $dir, '-NoModifyPath')) -eq 0 -and -not (Test-Path -LiteralPath $retiredPath))
 
         Write-Host '--- validation failures preserve the installation'
         $before = (Get-FileHash -LiteralPath $exe).Hash
@@ -993,7 +1053,7 @@ try {
         $beforeSeal = [IO.File]::ReadAllText($receiptSeal)
         $tampered = Join-Path $work "$shellName-tampered"
         [void][IO.Directory]::CreateDirectory($tampered)
-        foreach ($file in Get-ChildItem -LiteralPath $Dist -Filter '*.zip') { [IO.File]::Copy($file.FullName, (Join-Path $tampered $file.Name)) }
+        foreach ($file in $windowsArchives) { [IO.File]::Copy($file.FullName, (Join-Path $tampered $file.Name)) }
         # Corrupt only the digest, preserving GNU markers, separators and filenames.
         $lines = @([IO.File]::ReadAllLines((Join-Path $Dist $checksumName)) | ForEach-Object { $_ -replace '\A[0-9a-fA-F]{64}', ('0' * 64) })
         [IO.File]::WriteAllLines((Join-Path $tampered $checksumName), $lines)
@@ -1001,14 +1061,16 @@ try {
         Check 'checksum cause is shown' ((Get-Output).Contains("The archive SHA-256 does not match its entry in $checksumName."))
         Check 'checksum mismatch omits success output' ((Get-Output) -cnotmatch '(?m)^  Verified +')
         Check 'binary and receipt unchanged' ((Get-FileHash -LiteralPath $exe).Hash -eq $before -and [IO.File]::ReadAllText($receiptFile) -ceq $beforeReceipt -and [IO.File]::ReadAllText($receiptSeal) -ceq $beforeSeal)
-        $wrongVersion = Join-Path $work "$shellName-wrong-version"
-        [void][IO.Directory]::CreateDirectory($wrongVersion)
-        foreach ($file in Get-ChildItem -LiteralPath $Dist -Filter 'emlattachmentremover-*-windows-*.zip') {
-            $renamed = $file.Name -creplace '^emlattachmentremover-[0-9]+\.[0-9]+\.[0-9]+-', 'emlattachmentremover-999.0.0-'
-            [IO.File]::Copy($file.FullName, (Join-Path $wrongVersion $renamed))
+        $wrongVersionBase = $Dist
+        if ($Product.VersionedArchive) {
+            $wrongVersionBase = Join-Path $work "$shellName-wrong-version"
+            [void][IO.Directory]::CreateDirectory($wrongVersionBase)
+            foreach ($archive in $windowsArchives) {
+                Copy-WindowsArchiveWithVersion $archive $wrongVersionBase $archivePattern $Product '999.0.0'
+            }
+            Save-Manifest $wrongVersionBase
         }
-        Save-Manifest $wrongVersion
-        Check 'version mismatch fails' ((Invoke-Installer $shell @('-InstallDir', $dir, '-NoModifyPath', '-Version', '999.0.0') $wrongVersion) -ne 0)
+        Check 'version mismatch fails' ((Invoke-Installer $shell @('-InstallDir', $dir, '-NoModifyPath', '-Version', '999.0.0') $wrongVersionBase) -ne 0)
         Check 'version mismatch reported' ((Get-Output) -match 'not 999.0.0')
         Write-Host '--- native access-denied ownership preflight'
         $originalAcl = Get-Acl -LiteralPath $exe
@@ -1025,7 +1087,7 @@ try {
         Write-Host '--- malformed and ambiguous release data'
         $duplicate = Join-Path $work "$shellName-duplicate-checksum"
         [void][IO.Directory]::CreateDirectory($duplicate)
-        foreach ($file in Get-ChildItem -LiteralPath $Dist -Filter '*.zip') { [IO.File]::Copy($file.FullName, (Join-Path $duplicate $file.Name)) }
+        foreach ($file in $windowsArchives) { [IO.File]::Copy($file.FullName, (Join-Path $duplicate $file.Name)) }
         $manifest = [IO.File]::ReadAllText((Join-Path $Dist $checksumName))
         [IO.File]::WriteAllText((Join-Path $duplicate $checksumName), $manifest + "`n" + $manifest)
         Check 'duplicate checksums fail without replacement' ((Invoke-Installer $shell @('-InstallDir', $dir, '-NoModifyPath') $duplicate) -ne 0 -and (Get-FileHash -LiteralPath $exe).Hash -eq $before)
@@ -1035,7 +1097,7 @@ try {
         foreach ($kind in $badKinds) {
             $badZip = Join-Path $work ("$shellName-$kind-zip")
             [void][IO.Directory]::CreateDirectory($badZip)
-            foreach ($file in Get-ChildItem -LiteralPath $Dist -Filter '*.zip') {
+            foreach ($file in $windowsArchives) {
                 $path = Join-Path $badZip $file.Name
                 [IO.File]::Copy($file.FullName, $path)
                 $zip = [IO.Compression.ZipFile]::Open($path, [IO.Compression.ZipArchiveMode]::Update)
@@ -1135,7 +1197,7 @@ try {
         if (Test-Path -LiteralPath $receiptFile) { Check 'copied command preserves NoModifyPath' ($null -eq ([IO.File]::ReadAllText($receiptFile) | ConvertFrom-Json).PathEntry) }
         $recovery = @(Get-ChildItem -LiteralPath $work -Filter ('.' + $command + '-unmanaged-*.exe') -Force | Where-Object { $recoveryBefore -notcontains $_.FullName })
         Check 'one recovery backup outside shared bin retains original bytes' ($recovery.Count -eq 1 -and [IO.File]::ReadAllText($recovery[0].FullName) -ceq 'unrelated executable')
-        if ($recovery.Count -eq 1) { Check 'backup exact path is reported' ((Get-Output).Contains($recovery[0].FullName)) }
+        if ($recovery.Count -eq 1) { Check 'backup exact path is reported' ((Get-Output).IndexOf($recovery[0].FullName, [StringComparison]::OrdinalIgnoreCase) -ge 0) }
         Check 'replacement does not adopt existing directory ownership' (-not ([IO.File]::ReadAllText($receiptFile) | ConvertFrom-Json).DirectoryCreated)
         Check 'replacement uninstall leaves backup and unrelated files' ((Invoke-Installer $shell @('-InstallDir', $dir, '-Uninstall', '-NoModifyPath')) -eq 0 -and $recovery.Count -eq 1 -and (Test-Path -LiteralPath $recovery[0].FullName) -and [IO.File]::ReadAllText("$exe.old") -ceq 'unrelated backup')
         Remove-Item -LiteralPath "$exe.old"

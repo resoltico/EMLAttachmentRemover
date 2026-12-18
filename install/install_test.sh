@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Exact published-script qualification against real archives, in isolated homes.
 set -euo pipefail
-# Bash 4.4 added inheritance of errexit in command substitutions. The macOS
+# Bash 4.4 added inheritance of errexit in command substitutions. macOS
 # system Bash predates it, so keep explicit failure handling in helpers.
 if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
     shopt -s inherit_errexit
@@ -65,7 +65,7 @@ case "${machine}" in x86_64 | amd64) processor=x64 ;; arm64 | aarch64) processor
 platform_suffix=$(setting "${platform}_${processor}")
 [[ -n "${platform_suffix}" ]] || { echo "No release for native ${platform}/${processor}" >&2; exit 2; }
 if [[ "${archive_versioned}" == 1 ]]; then
-    candidates=("${dist}/${archive_prefix}"*"${archive_separator}${platform_suffix}.tar.gz")
+    candidates=("${dist}/${archive_prefix}"[0-9]*"${archive_separator}${platform_suffix}.tar.gz")
     [[ ${#candidates[@]} -eq 1 && -f "${candidates[0]}" ]] || { echo 'Expected one native versioned archive' >&2; exit 2; }
     native_archive=${candidates[0]}
 else native_archive=${dist}/${archive_prefix}${platform_suffix}.tar.gz; fi
@@ -87,6 +87,9 @@ if [[ "${2:-}" == --verify-primary ]]; then
     completed=1
     exit 0
 fi
+driver_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+product_fixture=${driver_dir}/install_test_product.sh
+[[ -f "${product_fixture}" ]] || { echo "Missing product installer fixture: ${product_fixture}" >&2; exit 2; }
 
 fail() { printf '    FAIL: %s\n' "$*" >&2; failures=$((failures + 1)); }
 assert() { local reason=$1; shift; if "$@"; then :; else fail "${reason}"; fi; }
@@ -230,10 +233,6 @@ if command -v zsh >/dev/null; then
     assert 'original last line preserved' grep -qx 'export KEEP=1' "${fixture_home}/.zshrc"
     count=$(marker_count "${fixture_home}/.zshrc"); assert 'one PATH line' test "${count}" = 1
     resolved=$(resolve_in "${zsh_path}" -i -c "command -v ${command_name}"); assert 'new zsh finds installed program' test "${resolved}" = "${fixture_home}/.local/bin/${command_name}"
-    if [[ "${command_name}" == pdfconcat ]]; then
-        env -i HOME="${fixture_home}" PATH="${base_path}" "${fixture_home}/.local/bin/pdfconcat" build -o "${fixture_home}/blank.pdf" --blank --fit-to A4
-        assert 'installed PDFConcat creates a PDF' test -s "${fixture_home}/blank.pdf"
-    fi
     run_installer /bin/zsh; expect_exit 0 'reinstall'
     assert 'reinstall reported' grep -q reinstalled "${work}/out"
     count=$(marker_count "${fixture_home}/.zshrc"); assert 'still one owned line' test "${count}" = 1
@@ -321,6 +320,11 @@ awk '/^sh install.sh --uninstall / {print}' "${work}/out" > "${work}/hint.sh"
 assert 'printed uninstall command has valid shell syntax' sh -n "${work}/hint.sh"
 help_command=$(sed -n 's/^Open a new terminal after a PATH change. Run: //p' "${work}/out")
 assert 'printed quoted command runs installed program' env -i HOME="${fixture_home}" PATH="${base_path}" sh -c "${help_command}"
+for legal in ${legal_files}; do
+    assert "installer retains ${legal}" test -s "${custom_dir}/.${command_name}-install/legal/${legal}"
+done
+assert 'installed product passes its native smoke test' env -i HOME="${fixture_home}" PATH="${base_path}" TMPDIR="${work}" \
+    /bin/bash "${product_fixture}" smoke "${custom_dir}/${command_name}"
 run_installer /bin/sh --install-dir "${custom_dir}" --uninstall; expect_exit 0 'custom uninstall'
 assert 'installer-created folder removed' test ! -e "${custom_dir}"
 
@@ -1501,6 +1505,12 @@ PY
 then :; else fail 'startup rewrite recovery matrix'; fi
 
 printf '\n'
+if [[ "${platform}" == macos ]]; then
+    begin 'product-specific macOS compatibility checks'
+    assert 'product-specific macOS compatibility checks pass' env -i HOME="${fixture_home}" PATH="${base_path}" TMPDIR="${work}" \
+        /bin/bash "${product_fixture}" macos-compatibility "${installer}"
+fi
+
 if [[ "${failures}" -gt 0 ]]; then printf '%s check(s) failed.\n' "${failures}" >&2; exit 1; fi
 printf 'All installer checks passed.\n'
 completed=1
