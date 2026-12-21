@@ -83,16 +83,16 @@ fn threaded_core_retains_native_facts_and_independent_receipt_navigation() {
             Some(b"report.pdf".as_slice())
         );
         assert_eq!(source.copy_size_reduction(), Some(515));
-        assert!(source.facts.content_changed);
+        assert!(source.copy_size_reduction().unwrap() > 0);
         let plain = capture.items.iter().find(|i| i.source == paths[1]).unwrap();
-        assert!(!plain.facts.content_changed);
+        assert_eq!(plain.outcome(), eml_core::vocabulary::Outcome::NoChange);
         if mode == RunMode::DryRun {
             assert_eq!(source.outcome(), Outcome::Ready);
             assert!(source.reveal_path().is_none());
         } else {
             assert_eq!(
                 source.reveal_path(),
-                Some(folder.join("one.no-attachments.eml").as_path())
+                Some(folder.join("one.attachments-removed.eml").as_path())
             );
         }
         let failure = capture
@@ -129,7 +129,7 @@ fn threaded_core_retains_native_facts_and_independent_receipt_navigation() {
         );
     }
     assert_eq!(
-        fs::read(folder.join("one.no-attachments.eml")).unwrap(),
+        fs::read(folder.join("one.attachments-removed.eml")).unwrap(),
         include_bytes!("../../../tests/contract/mime/golden/01-gmail-attachment.eml")
     );
 }

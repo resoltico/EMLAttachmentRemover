@@ -77,8 +77,6 @@ fn observation(outcome: Outcome, root: &std::path::Path, name: &str) -> SettledI
         },
         existing: None,
         error: None,
-        related_resources: false,
-        content_changed: false,
     };
     let mut removed = vec![eml_core::RemovedPart {
         section: "2".into(),
@@ -88,8 +86,13 @@ fn observation(outcome: Outcome, root: &std::path::Path, name: &str) -> SettledI
         reason: eml_core::RemovalReason::Attachment,
     }];
     match outcome {
-        Outcome::Ready | Outcome::NothingToRemove => {}
-        Outcome::CopySaved | Outcome::CopiedAsIs | Outcome::NeedsChecking => {
+        Outcome::Ready => {}
+        Outcome::NoChange => {
+            facts.result = ResultKind::NoChange;
+            facts.plan = None;
+            removed.clear();
+        }
+        Outcome::CopySaved | Outcome::NeedsChecking => {
             facts.result = if outcome == Outcome::NeedsChecking {
                 ResultKind::Failed
             } else {
@@ -168,17 +171,16 @@ fn observation(outcome: Outcome, root: &std::path::Path, name: &str) -> SettledI
             removed.clear();
         }
     }
-    if matches!(outcome, Outcome::NothingToRemove | Outcome::CopiedAsIs) {
-        removed.clear();
-    }
     SettledItem {
         index: 0,
         source: root.join(name),
-        destination: Some(root.join(name).with_extension("no-attachments.eml")),
+        destination: (outcome != Outcome::NoChange)
+            .then(|| root.join(name).with_extension("attachments-removed.eml")),
         facts,
         removed,
         source_bytes: Some(1000),
-        copy_bytes: Some(500),
+        copy_bytes: (outcome != Outcome::NoChange).then_some(500),
+        retention: Some(eml_core::Retention::default()),
         failure: None,
         section: None,
     }
@@ -240,7 +242,6 @@ fn every_core_outcome_and_error_label_reaches_the_view() {
     let root = tempfile::tempdir().unwrap();
     let mut create = vec![
         Outcome::CopySaved,
-        Outcome::CopiedAsIs,
         Outcome::AlreadyExists,
         Outcome::NotProcessed,
     ];
@@ -254,11 +255,7 @@ fn every_core_outcome_and_error_label_reaches_the_view() {
     for (kind, outcomes) in [
         (
             Kind::Check,
-            vec![
-                Outcome::Ready,
-                Outcome::NothingToRemove,
-                Outcome::WillVerify,
-            ],
+            vec![Outcome::Ready, Outcome::NoChange, Outcome::WillVerify],
         ),
         (Kind::Create, create),
         (Kind::Create, vec![Outcome::NeedsChecking]),
@@ -281,10 +278,8 @@ fn every_core_outcome_and_error_label_reaches_the_view() {
             assert_eq!(row.status, outcome.label());
             let tone = match outcome {
                 Outcome::Ready | Outcome::WillVerify => crate::Tone::Accent,
-                Outcome::NothingToRemove | Outcome::NotProcessed => crate::Tone::Muted,
-                Outcome::CopySaved | Outcome::CopiedAsIs | Outcome::AlreadyExists => {
-                    crate::Tone::Ok
-                }
+                Outcome::NoChange | Outcome::NotProcessed => crate::Tone::Muted,
+                Outcome::CopySaved | Outcome::AlreadyExists => crate::Tone::Ok,
                 Outcome::NeedsChecking | Outcome::Unknown => crate::Tone::Warn,
                 Outcome::Failed(_) => crate::Tone::Bad,
             };
@@ -429,7 +424,10 @@ fn unobserved_replacement_does_not_reuse_the_preview_notice() {
     i_slint_backend_testing::init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let mut item = observation(Outcome::Ready, root.path(), "mail.eml");
-    item.facts.related_resources = true;
+    item.retention = Some(eml_core::Retention {
+        possible_resources: 1,
+        ..Default::default()
+    });
     let mut row = Row {
         key: item.source.clone(),
         item,
@@ -439,12 +437,12 @@ fn unobserved_replacement_does_not_reuse_the_preview_notice() {
     };
     assert!(
         row.details()
-            .contains(eml_core::vocabulary::PREPARED_RELATED_RESOURCE_NOTICE)
+            .contains("Possible embedded resources were kept")
     );
     row.status = RowStatus::Settled(Outcome::Unknown);
     let text = row.details();
     assert!(text.contains(Outcome::Unknown.explanation()));
-    assert!(!text.contains(eml_core::vocabulary::PREPARED_RELATED_RESOURCE_NOTICE));
+    assert!(!text.contains("Possible embedded resources were kept"));
 }
 #[test]
 fn row_size_and_missing_wording_stay_independent_of_protocol() {
@@ -563,7 +561,7 @@ fn closed_primary_receiver_fails_delivery_before_adding_report_bytes() {
     assert_eq!(failure.phase(), eml_core::DeliveryPhase::Start);
     assert_eq!(failure.error().kind(), io::ErrorKind::BrokenPipe);
     assert!(sink.json.unwrap().into_inner().into_bytes().is_empty());
-    assert!(!root.path().join("mail.no-attachments.eml").exists());
+    assert!(!root.path().join("mail.attachments-removed.eml").exists());
 }
 
 #[derive(Clone, Copy)]
@@ -667,7 +665,7 @@ fn assert_incomplete_create(mode: IncompleteDelivery) {
         assert_eq!(item.outcome(), Outcome::CopySaved);
         assert_eq!(
             item.reveal_path(),
-            Some(root.path().join("mail.no-attachments.eml").as_path())
+            Some(root.path().join("mail.attachments-removed.eml").as_path())
         );
     });
     drop(runtime);
@@ -700,7 +698,7 @@ fn row_attachment_evidence_controls_chips_size_and_accessible_count() {
         .unwrap();
     let mut items = Vec::new();
     for (index, (outcome, count, source_known, copy_known)) in [
-        (Outcome::NothingToRemove, 0, true, true),
+        (Outcome::NoChange, 0, true, false),
         (Outcome::Ready, 2, true, true),
         (Outcome::Ready, 3, true, true),
         (Outcome::Failed(ErrorCode::ReadFailed), 3, true, true),
@@ -758,7 +756,7 @@ fn row_attachment_evidence_controls_chips_size_and_accessible_count() {
     assert_eq!(parts.row_count(), 2);
     let part = parts.row_data(0).unwrap();
     assert_eq!(part.name, "report.pdf");
-    assert_eq!(part.kind, "");
+    assert_eq!(part.kind, "application/pdf");
     assert_eq!(part.size, "500 B");
 }
 

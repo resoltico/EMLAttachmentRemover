@@ -1,4 +1,4 @@
-//! Owned protocol-2 records for frontend consumers. Processing policy stays in
+//! Owned protocol-3 records for frontend consumers. Processing policy stays in
 //! eml-core; independent fixtures check this decoder and the borrowed producer.
 use serde::{
     Deserialize, Deserializer, Serialize,
@@ -12,7 +12,7 @@ macro_rules! record {
         $(#[$doc])*
         #[derive(Clone, Debug, Serialize)]
         pub struct $name {
-            $($(#[$attr])* #[doc=concat!("Protocol 2 `",stringify!($field),"` observation.")] pub $field:$ty),*
+            $($(#[$attr])* #[doc=concat!("Protocol 3 `",stringify!($field),"` observation.")] pub $field:$ty),*
         }
         impl<'de> Deserialize<'de> for $name {
             fn deserialize<D:Deserializer<'de>>(deserializer:D)->Result<Self,D::Error> {
@@ -129,22 +129,25 @@ record! { /// Metadata for one removed entity; not the entity's contents.
     RemovedRecord {section:String,content_type:String,filename:Nullable<String>,bytes:u64,#[serde(with="reason")] reason:eml_core::RemovalReason}
 }
 vocabulary! { /// Closed protocol item outcomes.
-    ItemStatus {Created=>"created",UpToDate=>"up_to_date",Planned=>"planned",Failed=>"failed"}
+    ItemStatus {NoChange=>"no_change",Created=>"created",UpToDate=>"up_to_date",Planned=>"planned",Failed=>"failed"}
 }
 vocabulary! { /// Read-only plan which never qualifies an existing copy.
     Plan {Create=>"create",VerifyExisting=>"verify_existing"}
 }
+record! { /// Bounded observations about retained entities.
+    RetentionRecord {possible_resources:u32,unknown_dispositions:u32,filename_only:u32,opaque_compounds:u32,opaque_root:bool}
+}
 record! { /// One terminal item observation; index may have gaps.
-    ItemRecord {index:u32,source:ReportPathRecord,status:ItemStatus,destination:Nullable<ReportPathRecord>,source_bytes:Nullable<u64>,copy_bytes:Nullable<u64>,removed:Vec<RemovedRecord>,stripped_fields:Vec<String>,plan:Nullable<Plan>,publication:PublicationRecord,existing_observation:Nullable<ExistingRecord>,error:Nullable<ErrorRecord>}
+    ItemRecord {index:u32,source:ReportPathRecord,status:ItemStatus,destination:Nullable<ReportPathRecord>,source_bytes:Nullable<u64>,copy_bytes:Nullable<u64>,retention:Nullable<RetentionRecord>,net_reduction_bytes:Nullable<u64>,removed:Vec<RemovedRecord>,stripped_fields:Vec<String>,plan:Nullable<Plan>,publication:PublicationRecord,existing_observation:Nullable<ExistingRecord>,error:Nullable<ErrorRecord>}
 }
 record! { /// Directory entries excluded from work.
-    SkippedRecord {hidden:u32,link:u32,generated_copy:u32,other_extension:u32}
+    SkippedRecord {hidden:u32,link:u32,reserved_name:u32,other_extension:u32}
 }
 record! { /// Start facts emitted after core collection/admission.
     StartRecord {#[serde(deserialize_with = "protocol_version")] protocol:u32,program:String,version:String,dry_run:bool,total:u32,collection_complete:bool,skipped:SkippedRecord}
 }
 record! { /// Summary counts checked against accepted item observations.
-    CountRecord {created:u32,up_to_date:u32,planned:u32,failed:u32,not_processed:u32}
+    CountRecord {no_change:u32,created:u32,up_to_date:u32,planned:u32,failed:u32,not_processed:u32}
 }
 vocabulary! { /// Semantic run result at the time of summary emission.
     ResultValue {Success=>"success",Failure=>"failure",Interrupted=>"interrupted"}
@@ -176,7 +179,52 @@ pub enum EventRecord {
 /// Decode one complete LF-free protocol record with strict map/value shapes.
 /// Consumers separately check record order, receipts and aggregate bounds.
 pub fn decode_record(bytes: &[u8]) -> Result<EventRecord, serde_json::Error> {
-    serde_json::from_slice(bytes)
+    if bytes.len() >= crate::MAX_LINE_BYTES {
+        return Err(serde::de::Error::custom(
+            "Event exceeds the framed line limit",
+        ));
+    }
+    let record = serde_json::from_slice(bytes)?;
+    if let EventRecord::Item(item) = &record
+        && item.status == ItemStatus::NoChange
+        && !valid_no_change(item)
+    {
+        return Err(serde::de::Error::custom("Inconsistent no-change item"));
+    }
+    Ok(record)
+}
+
+fn valid_no_change(item: &ItemRecord) -> bool {
+    let publication = &item.publication;
+    item.source_bytes.value().is_some()
+        && item.retention.value().is_some()
+        && item.destination.value().is_none()
+        && item.copy_bytes.value().is_none()
+        && item.net_reduction_bytes.value().is_none()
+        && item.plan.value().is_none()
+        && item.existing_observation.value().is_none()
+        && item.error.value().is_none()
+        && item.removed.is_empty()
+        && item.stripped_fields.is_empty()
+        && publication.state == Publication::NotPublished
+        && publication.candidate_identity.value().is_none()
+        && publication.address == Address::NotChecked
+        && publication.file_sync.method == SynchronizationMethod::NotRequested
+        && publication.file_sync.state == Synchronization::NotAttempted
+        && publication.file_sync.native_code.value().is_none()
+        && publication.namespace_sync.method == SynchronizationMethod::NotRequested
+        && publication.namespace_sync.state == Synchronization::NotAttempted
+        && publication.namespace_sync.native_code.value().is_none()
+        && publication.namespace_sync.required_edges == 0
+        && publication.namespace_sync.completed_edges == 0
+        && publication
+            .namespace_sync
+            .failed_edge_index
+            .value()
+            .is_none()
+        && publication.cleanup.state == Cleanup::NotNeeded
+        && publication.cleanup.residual_name.value().is_none()
+        && publication.cleanup.native_code.value().is_none()
 }
 
 fn protocol_version<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {

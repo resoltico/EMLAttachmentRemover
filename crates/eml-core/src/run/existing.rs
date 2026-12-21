@@ -517,7 +517,7 @@ fn existing_copy_checks_both_reservation_sets_against_the_opened_identity() {
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("a.eml");
     std::fs::write(&source, b"source").unwrap();
-    std::fs::write(root.path().join("a.no-attachments.eml"), b"existing").unwrap();
+    std::fs::write(root.path().join("a.attachments-removed.eml"), b"existing").unwrap();
     let request = RunRequest::from_absolute(
         vec![source],
         crate::OutputLocation::BesideSource,

@@ -77,7 +77,9 @@ still go through the byte and address checks. Windows checks whether the volume
 is read-only and leaves ACL
 enforcement to Create. Missing or inaccurate capability facts, including on
 network filesystems, can limit this prediction. Create uses a private
-publication probe before preparing files on each destination filesystem.
+publication probe when an eligible edit first needs each destination filesystem.
+No-change sources trigger no capability probes, target inspection, staged writes,
+or synchronization. Static output-root admission and name reservations still apply.
 
 Retained HTML and text can contain unsafe content or remote references. MIME body
 classification supplies neither HTML sanitization nor malware detection.

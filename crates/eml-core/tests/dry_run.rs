@@ -70,7 +70,8 @@ impl EventSink for Sink {
                 );
                 let counts = outcome.counts();
                 assert_eq!(
-                    counts.created()
+                    counts.no_change()
+                        + counts.created()
                         + counts.up_to_date()
                         + counts.planned()
                         + counts.failed()
@@ -97,6 +98,7 @@ impl Sink {
         assert!(self.summary.is_none());
         assert!(self.items.last().is_none_or(|last| last.index < item.index));
         let (action, error, metadata, existing) = match &item.result {
+            ItemResult::NoChange(_) => (None, None, None, None),
             ItemResult::Planned(plan) => (
                 Some(plan.action()),
                 None,
@@ -172,7 +174,7 @@ fn library_plans_actual_mime_and_mirrored_layout_without_creating_entries() {
     assert_eq!(sink.items[0].removals, Some(1));
     assert_eq!(
         sink.items[0].destination.as_deref(),
-        Some(Path::new("out/Inbox/nested/a.no-attachments.eml"))
+        Some(Path::new("out/Inbox/nested/a.attachments-removed.eml"))
     );
     assert_eq!(fs::read_dir(root.path().join("out")).unwrap().count(), 0);
     assert_eq!(
@@ -186,7 +188,7 @@ fn library_plans_actual_mime_and_mirrored_layout_without_creating_entries() {
 fn matching_readonly_existing_copy_is_a_verify_plan_without_sync() {
     let root = root();
     let source = root.path().join("a.eml");
-    let existing = root.path().join("a.no-attachments.eml");
+    let existing = root.path().join("a.attachments-removed.eml");
     fs::write(&source, INPUT).unwrap();
     fs::write(&existing, GOLDEN).unwrap();
     let permissions = fs::metadata(&existing).unwrap().permissions();
@@ -215,7 +217,7 @@ fn differing_existing_bytes_keep_the_comparison_and_fail_without_overwrite() {
     let root = root();
     fs::write(root.path().join("a.eml"), INPUT).unwrap();
     fs::write(
-        root.path().join("a.no-attachments.eml"),
+        root.path().join("a.attachments-removed.eml"),
         b"different owned copy",
     )
     .unwrap();
@@ -235,7 +237,7 @@ fn differing_existing_bytes_keep_the_comparison_and_fail_without_overwrite() {
     assert_eq!(sink.items[0].existing, Some((Some(false), true)));
     assert_eq!(sink.items[0].removals, Some(1));
     assert_eq!(
-        fs::read(root.path().join("a.no-attachments.eml")).unwrap(),
+        fs::read(root.path().join("a.attachments-removed.eml")).unwrap(),
         b"different owned copy"
     );
     root.close().unwrap();
@@ -438,7 +440,7 @@ fn current_existing_identity_is_checked_again_after_start() {
     let root = root();
     let input = root.path().join("a.eml");
     let other = root.path().join("b.eml");
-    let alias = root.path().join("a.no-attachments.eml");
+    let alias = root.path().join("a.attachments-removed.eml");
     fs::write(&input, INPUT).unwrap();
     fs::write(&other, INPUT).unwrap();
     let source_for_action = other.clone();
@@ -468,7 +470,7 @@ fn current_existing_identity_is_checked_again_after_start() {
     root.close().unwrap();
 }
 #[test]
-fn all_known_collisions_fail_before_preparation_without_output_entries() {
+fn prepared_edits_in_a_static_name_collision_do_not_write() {
     let root = root();
     fs::create_dir(root.path().join("out")).unwrap();
     fs::create_dir(root.path().join("left")).unwrap();
@@ -490,7 +492,7 @@ fn all_known_collisions_fail_before_preparation_without_output_entries() {
             item.error,
             Some((ErrorCode::DestinationCollision, ErrorPhase::Admission))
         );
-        assert_eq!(item.removals, None);
+        assert_eq!(item.removals, Some(1));
     }
     assert_eq!(fs::read_dir(root.path().join("out")).unwrap().count(), 0);
     root.close().unwrap();
@@ -512,7 +514,7 @@ fn exact_run_removal_budget_includes_reported_failures_and_refuses_the_next_entr
     }
     fs::write(root.path().join("e.eml"), multipart(1)).unwrap();
     fs::write(
-        root.path().join("a.no-attachments.eml"),
+        root.path().join("a.attachments-removed.eml"),
         b"different owned copy",
     )
     .unwrap();
@@ -667,11 +669,11 @@ fn changed_owned_output_root_after_start_preserves_the_frozen_binding() {
 #[test]
 fn actual_mime_refusals_are_started_failures_and_do_not_hide_later_plans() {
     let root = root();
-    let protected = include_bytes!("../../../tests/contract/mime/inputs/06-smime-signed.eml");
-    fs::write(root.path().join("protected.eml"), protected).unwrap();
+    let trailing = include_bytes!("../../../tests/contract/mime/inputs/16-content-after-end.eml");
+    fs::write(root.path().join("trailing.eml"), trailing).unwrap();
     fs::write(
         root.path().join("no-body.eml"),
-        b"Content-Type: application/octet-stream\r\n\r\nopaque\r\n",
+        include_bytes!("../../../tests/contract/mime/inputs/09-attachment-only.eml"),
     )
     .unwrap();
     fs::write(root.path().join("valid.eml"), INPUT).unwrap();
@@ -679,7 +681,7 @@ fn actual_mime_refusals_are_started_failures_and_do_not_hide_later_plans() {
     let outcome = dry_run(
         &request(
             root.path(),
-            &["protected.eml", "no-body.eml", "valid.eml"],
+            &["trailing.eml", "no-body.eml", "valid.eml"],
             None,
         ),
         &RunControl::default(),
@@ -691,11 +693,11 @@ fn actual_mime_refusals_are_started_failures_and_do_not_hide_later_plans() {
     assert_eq!(outcome.counts().not_processed(), 0);
     assert_eq!(
         sink.items[1].error,
-        Some((ErrorCode::Protected, ErrorPhase::Prepare))
+        Some((ErrorCode::TrailingContent, ErrorPhase::Prepare))
     );
     assert_eq!(
         sink.items[0].error,
-        Some((ErrorCode::NoBody, ErrorPhase::Prepare))
+        Some((ErrorCode::NoSafeCopy, ErrorPhase::Prepare))
     );
     assert_eq!(sink.items[2].action, Some(PlanAction::Create));
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3);
@@ -710,13 +712,13 @@ fn native_filename_units_survive_actual_serial_preparation_and_destination_repor
         use std::os::unix::ffi::OsStringExt;
         (
             OsString::from_vec(b"a\xff.eml".to_vec()),
-            OsString::from_vec(b"a\xff.no-attachments.eml".to_vec()),
+            OsString::from_vec(b"a\xff.attachments-removed.eml".to_vec()),
         )
     };
     #[cfg(target_os = "macos")]
     let (name, expected) = (
         OsString::from("e\u{301}.eml"),
-        OsString::from("e\u{301}.no-attachments.eml"),
+        OsString::from("e\u{301}.attachments-removed.eml"),
     );
     #[cfg(windows)]
     let (name, expected) = {
@@ -724,7 +726,7 @@ fn native_filename_units_survive_actual_serial_preparation_and_destination_repor
         let mut input = vec![0x61, 0xd800];
         input.extend(".eml".encode_utf16());
         let mut output = vec![0x61, 0xd800];
-        output.extend(".no-attachments.eml".encode_utf16());
+        output.extend(".attachments-removed.eml".encode_utf16());
         (OsString::from_wide(&input), OsString::from_wide(&output))
     };
     let root = root();
@@ -806,7 +808,7 @@ fn selected_directory_alias_keeps_reported_spelling_through_preparation_and_comp
         fs::create_dir(&target).unwrap();
         fs::create_dir(root.path().join("out")).unwrap();
         fs::write(target.join("a.eml"), INPUT).unwrap();
-        fs::write(target.join("a.no-attachments.eml"), GOLDEN).unwrap();
+        fs::write(target.join("a.attachments-removed.eml"), GOLDEN).unwrap();
         directory_alias::create(&target, &alias);
         let mut sink = Sink::default();
         let outcome = dry_run(
@@ -819,9 +821,9 @@ fn selected_directory_alias_keeps_reported_spelling_through_preparation_and_comp
         assert_eq!(outcome.total(), 1);
         assert!(sink.items[0].source_native.ends_with("alias/a.eml"));
         let expected = if output.is_some() {
-            "out/alias/a.no-attachments.eml"
+            "out/alias/a.attachments-removed.eml"
         } else {
-            "alias/a.no-attachments.eml"
+            "alias/a.attachments-removed.eml"
         };
         assert_eq!(
             sink.items[0].destination.as_deref(),
@@ -845,7 +847,7 @@ fn selected_directory_alias_keeps_reported_spelling_through_preparation_and_comp
         assert_eq!(sink.items[0].removals, Some(1));
         assert_eq!(fs::read(target.join("a.eml")).unwrap(), INPUT);
         assert_eq!(
-            fs::read(target.join("a.no-attachments.eml")).unwrap(),
+            fs::read(target.join("a.attachments-removed.eml")).unwrap(),
             GOLDEN
         );
         assert_eq!(fs::read_dir(root.path().join("out")).unwrap().count(), 0);
@@ -858,7 +860,7 @@ fn check_admits_unavailable_folder_but_create_stays_prestream() {
     let root = tempfile::tempdir().unwrap();
     let folder = fs::canonicalize(root.path()).unwrap();
     let input = folder.join("mail.eml");
-    fs::write(&input, b"Subject: Mail\r\n\r\nBody\r\n").unwrap();
+    fs::write(&input, INPUT).unwrap();
     let missing = folder.join("missing/copies");
     let file = folder.join("file");
     fs::write(&file, b"owned").unwrap();
@@ -899,5 +901,5 @@ fn check_admits_unavailable_folder_but_create_stays_prestream() {
         Err(InvalidRequest::OutputDirectory { .. })
     ));
     assert!(check.start.is_none() && check.items.is_empty());
-    assert!(!folder.join("mail.no-attachments.eml").exists());
+    assert!(!folder.join("mail.attachments-removed.eml").exists());
 }

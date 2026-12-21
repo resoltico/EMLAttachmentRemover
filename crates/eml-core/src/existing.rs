@@ -396,13 +396,19 @@ mod tests {
         let source_name = std::ffi::OsStr::new("source.eml");
         let existing_name = std::ffi::OsStr::new("copy.eml");
         let source_path = root.path().join(source_name);
-        let bytes = b"Subject: Test\r\n\r\nBody\r\n";
-        std::fs::write(&source_path, bytes).unwrap();
+        let source_bytes =
+            include_bytes!("../../../tests/contract/mime/inputs/01-gmail-attachment.eml");
+        let bytes = include_bytes!("../../../tests/contract/mime/golden/01-gmail-attachment.eml");
+        std::fs::write(&source_path, source_bytes).unwrap();
         std::fs::write(root.path().join(existing_name), bytes).unwrap();
         let control = RunControl::default();
         let source_file = directory.open_file(source_name, false).unwrap();
         let signature = source_file.initial_signature();
-        let source = crate::prepare_source(source_file, signature, &control).unwrap();
+        let crate::SourcePreparation::Edited(source) =
+            crate::prepare_source(source_file, signature, &control).unwrap()
+        else {
+            panic!("expected edit")
+        };
         let existing = directory.open_file(existing_name, false).unwrap();
         let identity = existing.initial_signature().identity;
         let mut observations = 0;

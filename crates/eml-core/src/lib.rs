@@ -25,11 +25,11 @@ pub use existing::{
 pub use outcome::{
     AddressState, Counts, CreatedCopy, DeliveryFailure, DeliveryPhase, Event, EventSink,
     ExistingCopy, ExistingObservation, FailureEffect, ItemEvent, ItemFailure, ItemResult,
-    KnownSource, MAX_NAMESPACE_EDGES, MessageMetadata, NamespaceObservation, PlanAction,
+    KnownSource, MAX_NAMESPACE_EDGES, MessageMetadata, NamespaceObservation, NoChange, PlanAction,
     PlannedCopy, PublishedCopy, ReportPath, RunOutcome, RunResult, RunStart, UnknownPublication,
 };
 #[cfg(any(unix, windows))]
-pub use run::{MAX_REMOVAL_ENTRIES, dry_run, preview, run};
+pub use run::{MAX_REMOVAL_ENTRIES, MAX_REMOVAL_METADATA_BYTES, dry_run, preview, run};
 #[cfg(any(unix, windows))]
 mod failure;
 #[cfg(any(unix, windows))]
@@ -66,7 +66,7 @@ pub use request::{
     validate_save_folder_path,
 };
 #[cfg(any(unix, windows))]
-pub use source::{PreparedSource, SourcePreparationError, prepare_source};
+pub use source::{PreparedSource, SourcePreparation, SourcePreparationError, prepare_source};
 
 pub mod display;
 pub mod product;
@@ -74,14 +74,13 @@ pub mod product;
 pub mod qualification;
 pub mod vocabulary;
 pub use eml_message::{
-    Filename, MAX_MESSAGE_BYTES, MAX_MESSAGE_PARTS, PreparationError, PreparedMessage, Refusal,
-    RemovalReason, RemovedPart, RunControl, prepare_message,
+    Filename, MAX_MESSAGE_BYTES, MAX_MESSAGE_PARTS, Preparation, PreparationError, PreparedMessage,
+    Refusal, RemovalReason, RemovedPart, Retention, RunControl, prepare_message,
 };
 pub(crate) fn error(kind: Refusal, detail: &'static str) -> PreparationError {
     PreparationError::Refused {
         kind,
         section: None,
-        forwarded: None,
         detail,
     }
 }

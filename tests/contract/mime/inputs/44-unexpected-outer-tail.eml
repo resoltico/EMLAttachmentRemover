@@ -1,0 +1,19 @@
+From: sender@example.test
+To: receiver@example.test
+Date: Fri, 18 Dec 2026 10:00:00 +0000
+Subject: Tail outside the editable scope
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="TOP"
+
+--TOP
+Content-Type: text/plain; charset=utf-8
+
+The meeting is at noon.
+--TOP
+Content-Type: text/plain; name="notes.txt"
+Content-Disposition: attachment; filename="notes.txt"
+
+SYNTHETIC DETACHABLE FILE
+--TOP--
+
+Unclassified tail.

@@ -1,4 +1,4 @@
-//! Strict bounded protocol-2 input; JSON never enters the business library.
+//! Strict bounded protocol-3 input; JSON never enters the business library.
 use crate::path::NativePath;
 use eml_core::{OutputLocation, RequestPath, RequestPathError, RunMode, RunRequest};
 use serde::{Deserialize, Deserializer};
@@ -21,7 +21,7 @@ pub enum RequestDecodeError {
         /// Structured, payload-free reason owned by core vocabulary.
         reason: eml_core::vocabulary::RequestDocumentReason,
     },
-    /// Only protocol 2 is supported.
+    /// Only protocol 3 is supported.
     UnsupportedProtocol,
     /// Native encoding must match the executing host.
     WrongEncoding {
@@ -106,7 +106,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     }
 }
 
-/// Decode one complete protocol-2 request and apply pure core path limits.
+/// Decode one complete protocol-3 request and apply pure core path limits.
 ///
 /// This consumes a bounded buffer whose EOF has already been established by the
 /// caller. It does not read stdin, install signals, resolve paths, bind output or

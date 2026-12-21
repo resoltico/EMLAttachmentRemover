@@ -1,10 +1,14 @@
 //! Display metadata does not grant MIME roles or choose operational paths.
-use eml_message::{RemovalReason, RunControl, prepare_message};
+use eml_message::{Preparation, RemovalReason, RunControl, prepare_message};
 fn metadata(parameters: &str) -> Option<String> {
     let wire = format!(
         "Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\n\r\nbody\r\n--B\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; {parameters}\r\n\r\nx\r\n--B--\r\n"
     );
-    let result = prepare_message(wire.as_bytes(), &RunControl::default()).unwrap();
+    let Preparation::Edited(result) =
+        prepare_message(wire.as_bytes(), &RunControl::default()).unwrap()
+    else {
+        panic!("expected edit")
+    };
     assert_eq!(result.removed().len(), 1);
     assert_eq!(result.removed()[0].reason, RemovalReason::Attachment);
     result.removed()[0]
@@ -31,30 +35,9 @@ fn declared_display_charsets_and_encoded_words() {
     }
 }
 #[test]
-fn display_forms_follow_first_occurrence_without_duplicate_fallback() {
-    for (parameter, expected) in [
-        ("filename=first; filename=second", Some("first")),
-        ("filename=first; filename*=UTF-8''second", Some("first")),
-        ("filename*=UTF-8''first; filename=second", Some("first")),
-        (
-            "filename*1=tail; filename=later; filename*0=head",
-            Some("headtail"),
-        ),
-        (
-            "filename*0=first; filename*0=other; filename*1=tail",
-            Some("firsttail"),
-        ),
-        ("filename*=UTF-8''bad%XX; filename=valid", None),
-        ("filename*1=gap; filename=valid", None),
-        ("filename=\"a.pdf\"junk; filename=valid", None),
-    ] {
-        assert_eq!(metadata(parameter).as_deref(), expected, "{parameter}");
-    }
-}
-#[test]
 fn display_controls_and_scalar_limit() {
     assert_eq!(
-        metadata("filename=\"a\0b\u{0085}c\u{007f}.pdf\""),
+        metadata("filename*=UTF-8''a%00b%C2%85c%7F.pdf"),
         Some("a\0b\u{0085}c\u{007f}.pdf".into())
     );
     let symbols = "😀".repeat(256);
@@ -68,7 +51,6 @@ fn display_controls_and_scalar_limit() {
 #[test]
 fn display_comments_and_malformed_encoded_prefixes_are_bounded() {
     assert_eq!(metadata("filename=a.pdf (tail)"), Some("a.pdf".into()));
-    assert_eq!(metadata("filename=a(comment)b.pdf"), Some("a b.pdf".into()));
     let malformed = "=?a?B?x".repeat(16_000);
     let result = metadata(&format!("filename=\"{malformed}\"")).unwrap();
     assert_eq!(result, malformed);

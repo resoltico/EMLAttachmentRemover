@@ -54,7 +54,11 @@ fn actual_source_prepares_independent_golden_and_keeps_the_original_file_held() 
     let root = root();
     let (path, file) = source(root.path(), INPUT);
     let signature = file.initial_signature();
-    let prepared = prepare_source(file, signature, &RunControl::default()).unwrap();
+    let eml_core::SourcePreparation::Edited(prepared) =
+        prepare_source(file, signature, &RunControl::default()).unwrap()
+    else {
+        panic!("expected edit")
+    };
     assert_eq!(prepared.message().as_bytes(), GOLDEN);
     assert_eq!(prepared.source_length(), INPUT.len() as u64);
     assert_eq!(prepared.message().removed().len(), 1);
@@ -102,24 +106,31 @@ fn pre_requested_stop_is_read_interruption_and_creates_no_entries() {
     root.close().unwrap();
 }
 #[test]
-fn real_protected_source_uses_existing_preparation_refusal_and_preserves_bytes() {
-    let root = root();
+fn protected_root_is_admitted_without_a_candidate() {
+    let dir = root();
     let input = include_bytes!("../../../tests/contract/mime/inputs/06-smime-signed.eml");
-    let (path, file) = source(root.path(), input);
+    let (path, file) = source(dir.path(), input);
     let signature = file.initial_signature();
-    let error = failure(prepare_source(file, signature, &RunControl::default()));
-    assert_eq!(error.code(), ErrorCode::Protected);
-    assert_eq!(error.phase(), ErrorPhase::Prepare);
-    assert_eq!(fs::read(&path).unwrap(), input);
-    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
-    root.close().unwrap();
+    let eml_core::SourcePreparation::NoChange(facts) =
+        prepare_source(file, signature, &RunControl::default()).unwrap()
+    else {
+        panic!("expected no change")
+    };
+    assert!(facts.retention.opaque_root);
+    assert_eq!(facts.source_bytes, input.len() as u64);
+    assert_eq!(std::fs::read(path).unwrap(), input);
 }
+
 #[test]
 fn immutable_prepared_bytes_do_not_claim_permanent_source_stability() {
     let root = root();
     let (path, file) = source(root.path(), INPUT);
     let signature = file.initial_signature();
-    let prepared = prepare_source(file, signature, &RunControl::default()).unwrap();
+    let eml_core::SourcePreparation::Edited(prepared) =
+        prepare_source(file, signature, &RunControl::default()).unwrap()
+    else {
+        panic!("expected edit")
+    };
     fs::write(&path, b"observable later change").unwrap();
     assert!(matches!(
         prepared.revalidate(),
@@ -143,18 +154,11 @@ fn actual_eof_at_raw_limit_is_admitted_but_one_byte_more_is_refused() {
         let signature = file.initial_signature();
         let result = prepare_source(file, signature, &RunControl::default());
         if extra == 0 {
-            let prepared = result.unwrap();
-            assert_eq!(prepared.source_length(), MAX_MESSAGE_BYTES as u64);
-            assert_eq!(&prepared.message().as_bytes()[..header.len()], header);
-            assert_eq!(prepared.message().as_bytes().len(), MAX_MESSAGE_BYTES);
-            assert!(
-                prepared.message().as_bytes()[header.len()..]
-                    .iter()
-                    .all(|byte| *byte == 0)
-            );
-            assert!(prepared.message().removed().is_empty());
-            prepared.revalidate().unwrap();
-            drop(prepared);
+            let eml_core::SourcePreparation::NoChange(facts) = result.unwrap() else {
+                panic!("expected no change")
+            };
+            assert_eq!(facts.source_bytes, MAX_MESSAGE_BYTES as u64);
+            assert!(facts.retention.opaque_root);
         } else {
             let error = failure(result);
             assert_eq!(error.code(), ErrorCode::LimitExceeded);

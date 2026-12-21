@@ -24,8 +24,8 @@ fn every_code_and_allowed_or_disallowed_phase_matches_the_contract_table() {
     }
     assert_eq!(
         expected.len(),
-        29,
-        "Protocol 2 has exactly 29 semantic codes"
+        28,
+        "Protocol 3 has exactly 28 semantic codes"
     );
     assert_eq!(ErrorCode::ALL.len(), expected.len());
     assert_eq!(ErrorPhase::ALL.len(), 12);
@@ -55,16 +55,14 @@ fn preparation_classification_is_exhaustive_and_preserves_domain_diagnostics() {
     for (kind, expected) in [
         (Refusal::Malformed, ErrorCode::Malformed),
         (Refusal::LimitExceeded, ErrorCode::LimitExceeded),
-        (Refusal::Protected, ErrorCode::Protected),
-        (Refusal::UnsupportedMime, ErrorCode::UnsupportedMime),
-        (Refusal::NoBody, ErrorCode::NoBody),
+        (Refusal::NoSafeCopy, ErrorCode::NoSafeCopy),
+        (Refusal::TrailingContent, ErrorCode::TrailingContent),
         (Refusal::Internal, ErrorCode::Internal),
     ] {
         let error = PreparationError::Refused {
             kind,
             section: Some("2.1".into()),
             detail: "Independent source refusal",
-            forwarded: Some("2".into()),
         };
         let before = error.clone();
         assert_eq!(ErrorCode::from_preparation(&error), expected);

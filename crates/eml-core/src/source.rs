@@ -170,7 +170,15 @@ fn obtain_bytes(
     }
 }
 
-/// Read one ordinary held source and independently prepare its body-only bytes.
+/// Source classification after checked read and reobservation.
+pub enum SourcePreparation {
+    /// An admitted source with no supported removals.
+    NoChange(crate::NoChange),
+    /// A verified edit tied to the held source.
+    Edited(Box<PreparedSource>),
+}
+
+/// Read one ordinary held source and independently classify it.
 ///
 /// Inventory equality, bounded reads through EOF (or one byte over the raw limit),
 /// native signature/binding checks and cooperative checkpoints precede a result.
@@ -181,7 +189,7 @@ pub fn prepare_source(
     source: BoundFile,
     inventory: FileSignature,
     control: &RunControl,
-) -> Result<PreparedSource, SourcePreparationError> {
+) -> Result<SourcePreparation, SourcePreparationError> {
     read_checkpoint(control)?;
     let initial = source.initial_signature();
     if initial != inventory {
@@ -209,7 +217,15 @@ pub fn prepare_source(
     let message = crate::prepare_message(&bytes, control)?;
     drop(bytes);
     validate_binding(|| source.check_binding(), control)?;
-    Ok(PreparedSource { source, message })
+    Ok(match message {
+        crate::Preparation::NoChange(retention) => SourcePreparation::NoChange(crate::NoChange {
+            source_bytes: initial.size,
+            retention,
+        }),
+        crate::Preparation::Edited(message) => {
+            SourcePreparation::Edited(Box::new(PreparedSource { source, message }))
+        }
+    })
 }
 
 #[cfg(test)]

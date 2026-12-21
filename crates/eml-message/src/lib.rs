@@ -15,7 +15,7 @@ use std::sync::{
 pub const MAX_MESSAGE_BYTES: usize = 256 * 1024 * 1024;
 // Payload scanning, copying and equality comparisons share this work-unit bound.
 pub(crate) const PREPARATION_CHUNK_BYTES: usize = 64 * 1024;
-/// Maximum parsed MIME entities in one message, including containers/root.
+/// Maximum inspected MIME entities in one message, including the root and direct mixed children.
 pub const MAX_MESSAGE_PARTS: usize = 10_000;
 
 /// Per-run cooperative cancellation; independent of process-global signals.
@@ -39,7 +39,7 @@ impl RunControl {
     }
 }
 
-/// Why immutable source bytes cannot be prepared as a body-only copy.
+/// Why immutable source bytes cannot be prepared as an attachment-removal copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// Required MIME syntax or structure is ambiguous or damaged.
@@ -57,12 +57,10 @@ pub enum Refusal {
     MessageTooLarge,
     /// An explicit resource admission bound was exceeded.
     LimitExceeded,
-    /// Protected MIME occurred in a retained body context.
-    Protected,
-    /// A retained semantic container is outside the supported MIME profile.
-    UnsupportedMime,
-    /// No supported text entity would remain.
-    NoBody,
+    /// No direct child with absent or inline disposition would survive.
+    NoSafeCopy,
+    /// An otherwise editable outer mixed has non-whitespace trailing content.
+    TrailingContent,
     /// Independent authorization or candidate verification detected a defect.
     Internal,
 }
@@ -77,8 +75,6 @@ pub enum PreparationError {
         kind: Refusal,
         /// Source MIME section, absent for the outer root.
         section: Option<String>,
-        /// Section of the enclosing forwarded message, when present.
-        forwarded: Option<String>,
         /// Bounded authored explanation, never raw source header text.
         detail: &'static str,
     },
@@ -105,7 +101,6 @@ pub(crate) fn error(kind: Refusal, detail: &'static str) -> PreparationError {
     PreparationError::Refused {
         kind,
         section: None,
-        forwarded: None,
         detail,
     }
 }
@@ -113,31 +108,17 @@ pub(crate) fn error(kind: Refusal, detail: &'static str) -> PreparationError {
 /// One independently authorized reason for removing an entity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RemovalReason {
-    /// Present non-inline disposition on an ordinary entity, including extensions.
+    /// Explicit direct attachment without Content-ID or Content-Location.
     Attachment,
-    /// Non-root direct child of a retained related compound.
-    RelatedResource,
-    /// A leaf that is neither plain nor HTML body content.
-    NonBodyPart,
-    /// Non-whitespace bytes following a multipart closing delimiter.
-    AfterMessageEnd,
 }
 impl RemovalReason {
-    /// Exhaustive domain vocabulary; wire adapters consume the canonical names.
-    pub const ALL: &'static [Self] = &[
-        Self::Attachment,
-        Self::RelatedResource,
-        Self::NonBodyPart,
-        Self::AfterMessageEnd,
-    ];
+    /// Canonical protocol removal reasons.
+    pub const ALL: &'static [Self] = &[Self::Attachment];
 
-    /// Canonical protocol-2 name; rendering does not duplicate MIME decisions.
+    /// Canonical protocol name.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Attachment => "attachment",
-            Self::RelatedResource => "related_resource",
-            Self::NonBodyPart => "non_body_part",
-            Self::AfterMessageEnd => "after_message_end",
         }
     }
 }
@@ -213,6 +194,7 @@ pub struct PreparedMessage {
     bytes: Vec<u8>,
     removed: Vec<RemovedPart>,
     stripped_fields: Vec<String>,
+    retention: Retention,
 }
 impl PreparedMessage {
     /// Verified copy bytes; retained content is not decoded or regenerated.
@@ -223,20 +205,48 @@ impl PreparedMessage {
     pub fn removed(&self) -> &[RemovedPart] {
         &self.removed
     }
-    /// Sorted unique stale field names removed from retained ancestors.
+    /// Sorted unique stale field names removed from the root.
     pub fn stripped_fields(&self) -> &[String] {
         &self.stripped_fields
     }
 }
 
-/// Prepare an immutable message without filesystem access or frontend policy.
-///
-/// A successful value has passed independent source authorization, exact-byte
-/// reconstruction, output reparsing, retained-structure comparison and policy checks.
+/// Fixed-size observations about entities retained within the inspected scope.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Retention {
+    /// Explicit attachments retained because a resource field was present.
+    pub possible_resources: usize,
+    /// Direct children with an unrecognized disposition.
+    pub unknown_dispositions: usize,
+    /// Named direct children without a disposition.
+    pub filename_only: usize,
+    /// Retained direct multipart or message entities with uninspected interiors.
+    pub opaque_compounds: usize,
+    /// The root body lies outside the editable mixed envelope.
+    pub opaque_root: bool,
+}
+
+impl PreparedMessage {
+    /// Bounded observations about retained entities.
+    pub fn retention(&self) -> Retention {
+        self.retention
+    }
+}
+
+/// Successful classification of an immutable message.
+#[derive(Debug)]
+pub enum Preparation {
+    /// No supported removal. No copy was built.
+    NoChange(Retention),
+    /// An independently verified exact-byte edit.
+    Edited(PreparedMessage),
+}
+
+/// Inspect an immutable message without filesystem access or frontend policy.
 pub fn prepare_message(
     input: &[u8],
     control: &RunControl,
-) -> Result<PreparedMessage, PreparationError> {
+) -> Result<Preparation, PreparationError> {
     control.checkpoint()?;
     if input.len() > MAX_MESSAGE_BYTES {
         return Err(error(
@@ -249,52 +259,46 @@ pub fn prepare_message(
     let source = message::parse(input, control)?;
     #[cfg(test)]
     work_bounds::stage(work_bounds::Stage::Planning);
-    let plan = plan::build(&source, control)?;
+    let (plan, retention) = plan::build(&source, control)?;
+    let Some(plan) = plan else {
+        return Ok(Preparation::NoChange(retention));
+    };
     #[cfg(test)]
     work_bounds::stage(work_bounds::Stage::Authorization);
     let authorization = verify::authorize_deletions(&source, &plan.claims, control)?;
     if authorization.stripped != plan.stripped {
         return Err(error(
             Refusal::Internal,
-            "Stripped-field metadata disagrees with independent authorization",
+            "Stripped-field metadata disagrees with authorization",
         ));
     }
     #[cfg(test)]
     work_bounds::stage(work_bounds::Stage::CandidateCopy);
     let bytes = plan::apply(input, &plan.edits, control)?;
     verify::verify_candidate(&source, &authorization, &bytes, control)?;
+    let children = &source
+        .mixed
+        .expect("an edit requires an outer mixed")
+        .children;
     let removed = plan
         .claims
         .iter()
-        .map(|claim| {
-            let node = &source.nodes[claim.id];
+        .map(|&index| {
+            let node = &children[index].node;
             RemovedPart {
-                section: node.section.clone().unwrap_or_default(),
-                content_type: if claim.reason == RemovalReason::AfterMessageEnd {
-                    "application/octet-stream".into()
-                } else {
-                    node.media.clone()
-                },
-                filename: if claim.reason == RemovalReason::AfterMessageEnd {
-                    None
-                } else {
-                    node.filename.clone()
-                },
-                bytes: if claim.reason == RemovalReason::AfterMessageEnd {
-                    match &node.kind {
-                        message::Kind::Multipart { epilogue, .. } => epilogue.len() as u64,
-                        _ => unreachable!(),
-                    }
-                } else {
-                    node.span.len() as u64
-                },
-                reason: claim.reason,
+                section: (index + 1).to_string(),
+                content_type: node.media.clone(),
+                filename: node.filename.clone(),
+                bytes: node.span.len() as u64,
+                reason: RemovalReason::Attachment,
             }
         })
         .collect();
-    Ok(PreparedMessage {
+    control.checkpoint()?;
+    Ok(Preparation::Edited(PreparedMessage {
         bytes,
         removed,
         stripped_fields: plan.stripped.into_iter().collect(),
-    })
+        retention,
+    }))
 }

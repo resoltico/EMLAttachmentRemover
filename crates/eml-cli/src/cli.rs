@@ -31,10 +31,10 @@ struct Arguments {
     /// Check inputs and planned destinations without writing copies.
     #[arg(long, conflicts_with = "request")]
     dry_run: bool,
-    /// Choose readable results or protocol-2 JSON lines.
+    /// Choose readable results or protocol-3 JSON lines.
     #[arg(long, value_enum, default_value = "human")]
     format: Format,
-    /// Read a protocol-2 JSON request from FILE, or from stdin with '-'.
+    /// Read a protocol-3 JSON request from FILE, or from stdin with '-'.
     #[arg(long,value_name="FILE|-",conflicts_with_all=["paths","output_directory","dry_run"])]
     request: Option<OsString>,
     /// EML files or folders to process. Use '--' before filenames starting with '-'.

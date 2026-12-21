@@ -1,0 +1,11 @@
+From: sender@example.test
+To: receiver@example.test
+Date: Fri, 18 Dec 2026 10:00:00 +0000
+Subject: Standalone image
+MIME-Version: 1.0
+Content-Type: image/png
+Content-ID: <image@example.test>
+Content-Transfer-Encoding: base64
+Content-Disposition: inline
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgSDsDAAGcATPhsmC5AAAAAElFTkSuQmCC

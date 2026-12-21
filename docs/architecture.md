@@ -7,7 +7,7 @@ and human outcome vocabulary. Frontends adapt inputs and render those facts.
 |---|---|
 | `eml-message` | Pure byte-based MIME parsing, body classification, plans, independent retained-span authorization and verification |
 | `eml-core` | Native request admission, collection, destination preflight, filesystem execution, receipt qualification, settled-item facts, human display, diagnostics, product identity and vocabulary |
-| `eml-protocol` | Wire-only protocol-2 request decoding, native path encoding, records and bounded JSON output |
+| `eml-protocol` | Wire-only protocol-3 request decoding, native path encoding, records and bounded JSON output |
 | `emlattachmentremover` | Public CLI arguments, request transport, signals and human/JSON sinks |
 | `eml-gui` | Pure batch transitions, Slint views and GUI wording, exact report export, native ingress/preferences and macOS adapters |
 | `xtask` | Distribution archives, notices and the local merge gate |
@@ -38,7 +38,7 @@ turning it into native navigation. The GUI retains core’s native operational
 paths directly instead of reconstructing them from records.
 GUI details use current accepted observations, without reinterpreting a previous
 preview as a current create result. Human diagnostics keep canonical phases and
-separate cleanup resource/native causes from protocol-2 serialization.
+separate cleanup resource/native causes from protocol-3 serialization.
 `eml_core::product` owns the command/display names, purpose and source-identity formatting;
 the workspace manifest owns the release version. `EML_SOURCE_REVISION` optionally
 embeds a full commit ID for both frontends; About displays its first 12 characters.
@@ -64,12 +64,13 @@ Explicitly selected source and output directories can resolve their own final
 links. Links encountered during a walk or below an output root are refused or
 skipped under the applicable discovery or destination rule. Discovery orders
 names by Unicode lowercase with numeric ASCII digit runs and a native ordinal
-tie-break. Collection also skips explicitly selected generated copies.
+tie-break. Automatic scans skip observed ordinary files with either reserved
+copy suffix. Explicit ordinary files are accepted and directories remain walkable.
 
 The same 32,768 limit bounds explicit input paths and collected files/failures.
 Requests admit 4 MiB of native input path bytes. Collection also bounds work at
 100,000 visited entries, 64 directory levels and 8 MiB of charged reported paths.
-A source is bounded by 256 MiB. MIME limits also bound entity count, nesting, headers, parameters and metadata; see
+A source is bounded by 256 MiB. MIME limits also bound inspected entity count, headers, parameters and metadata. See
 [the source constants](../crates/eml-message/src/lib.rs) and [MIME policy](mime.md).
 
 An unknown directory edge stops explicit-output processing even under a skipped
@@ -77,13 +78,18 @@ branch. A handle or stat result proving a non-directory before a signature
 failure permits an item refusal. Neither the extension nor an enumeration hint
 proves that distinction. On Windows, Hidden is read from the observed handle.
 
-Destination preflight groups native names, existing object identities and
-file/mirror-prefix conflicts. All known contenders are refused. Explicit files
-are flat beneath an existing output root; walked files retain their selected-root
-and relative layout. Without an output root, copies stay beside sources. Names
-use `.no-attachments.eml`, shortening stems to native component limits without
-retry counters or hashes. Existing generated names and source aliases participate
-in conflict checks.
+Destination preflight reserves the native output names and mirror prefixes
+for all distinct selected sources. Source and hypothetical destination names
+share the 8 MiB path budget before MIME preparation. The run can exceed this
+budget before emitting any items, even if the selected sources would need no
+edits. A no-change source keeps its lexical
+reservation for the run, but does not inspect its hypothetical copy or
+perform any destination action. Competing changed items are refused.
+Explicit files are flat beneath an existing output root and walked files retain
+their selected-root and relative layout. Without an output root, copies stay
+beside sources. Names use `.attachments-removed.eml` and shorten stems to
+fit native component limits. Changed items recheck actual destination identities
+against selected sources and previously qualified outputs.
 
 Windows validates ordinary operands before normalization and keeps structurally
 validated extended DOS/UNC addresses literal. Copy and mirror components escape
@@ -97,8 +103,9 @@ the host table. Publication still requires an atomic no-replace operation.
 Sources are opened read-only. A bounded read checks identity, size and modification
 time before and after. Preparation produces expected bytes without rewriting
 retained payloads. Independent source-span authorization and verification must
-accept the plan. Create probes the configured save folder and each destination
-filesystem before preparation. Check predicts those probes. When inspection
+accept the plan. A no-change result has no candidate buffer or destination.
+Create probes the configured save folder and each destination filesystem only
+for eligible edits. Check predicts those probes. When inspection
 finds a copy is missing, Check looks for the right to create a file or the
 next missing mirror in the deepest existing parent. Core rechecks selected root
 identities during execution and before accepting item results. If a selected
@@ -161,7 +168,7 @@ UI boundary; the Rust state mapping is exhaustive.
 
 `worker.rs` owns one thread per run and the runner seam. A sink sends owned
 core `SettledItem`, start and summary values through a channel. An optional
-protocol-2 capture uses `JsonSink` and a buffer strictly below 256 MiB. Capture
+protocol-3 capture uses `JsonSink` and a buffer strictly below 256 MiB. Capture
 failure discards the prefix and leaves typed delivery running. The UI drains
 typed facts in its tick and does not
 decode report bytes. Earlier receipts, failures and native paths stay typed
@@ -208,7 +215,7 @@ copies. Every operation still admits the current request against native state.
 `eml_core::vocabulary` owns `Outcome`, severity, explanations, run failures,
 part names, decimal byte formatting and `BatchTotals`. The CLI and GUI render
 these values; `wording.rs` holds only desktop interaction and layout wording.
-`eml_protocol` owns only protocol-2 wire representation; `RunReport` projects
+`eml_protocol` owns only protocol-3 wire representation; `RunReport` projects
 settled core facts through core aggregation. `present.rs` unites check/create rows by lossless native source
 path. A current create item takes precedence; before it arrives, the previous
 create result or a known check failure remains visible. Otherwise the row waits.
@@ -272,7 +279,7 @@ whole-run core failure, including a panic, the expandable control is absent. Cor
 wording. There is no stderr capture or subprocess protocol reducer in the GUI.
 
 Mailbox admission and multipart preamble/epilogue framing belong to
-[the MIME policy](mime.md#mailbox-and-multipart-framing).
+[the MIME policy](mime.md).
 
 The app’s read-only preview can prepare sources when its configured save folder
 is missing. Core reports that fact before item observations and on settlement.
@@ -284,8 +291,7 @@ budget and lexical collision checks. Create always binds the real output folder
 and refuses an unavailable one before processing or writing. Reconnecting a
 folder requires a fresh check; choosing it again or choosing Next to originals
 starts one. Create probes private no-replace publication in the explicitly bound
-output root and on each destination filesystem before preparing its first
-message. Probe failures retain their cleanup receipt. Typed core failures own
+output root and on each destination filesystem when an eligible edit first needs them. Probe failures retain their cleanup receipt. Typed core failures own
 shared explanations, including native write causes and damaged-versus-headerless
 messages.
 

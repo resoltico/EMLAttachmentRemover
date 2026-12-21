@@ -525,7 +525,7 @@ fn walked_spelling_never_uses_an_explicit_alias_resolution() {
 
 #[cfg(unix)]
 #[test]
-fn skipped_walk_names_require_no_observation_and_leaf_errors_respect_eligibility() {
+fn only_observed_regular_files_receive_reserved_name_exclusion() {
     let root = scratch();
     let source = root.path().join("source");
     std::fs::create_dir(&source).unwrap();
@@ -545,11 +545,12 @@ fn skipped_walk_names_require_no_observation_and_leaf_errors_respect_eligibility
         .directory(Path::new("source"))
         .ok()
         .unwrap();
-    for name in [".gone.eml", "gone.no-attachments.eml"] {
+    std::fs::write(source.join("copy.attachments-removed.eml"), b"reserved").unwrap();
+    for name in [".gone.eml", "copy.attachments-removed.eml"] {
         collector.walk_entry(0, &directory, name.into(), Path::new(""), true, 1);
     }
     assert_eq!(collector.result.skipped.hidden, 1);
-    assert_eq!(collector.result.skipped.generated_copy, 1);
+    assert_eq!(collector.result.skipped.reserved_name, 1);
     assert!(!collector.unknown);
     let output = root.path().join("output");
     std::fs::create_dir(&output).unwrap();
@@ -576,4 +577,18 @@ fn skipped_walk_names_require_no_observation_and_leaf_errors_respect_eligibility
         collector.result.items[0].native_path(),
         Path::new("source/visible.eml")
     );
+    collector.result.output = None;
+    collector.walk_entry(
+        0,
+        &directory,
+        "gone.attachments-removed.eml".into(),
+        Path::new(""),
+        true,
+        1,
+    );
+    assert_eq!(collector.result.skipped.reserved_name, 1);
+    assert!(collector.result.items().iter().any(|row| {
+        row.native_path().ends_with("gone.attachments-removed.eml")
+            && matches!(row.observation(), CollectedObservation::Failed(_))
+    }));
 }

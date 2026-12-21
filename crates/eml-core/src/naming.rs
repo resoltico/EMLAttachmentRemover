@@ -2,7 +2,7 @@
 use std::ffi::{OsStr, OsString};
 
 /// Fixed copy-name suffix, also recognized when skipping directory-walk outputs.
-pub const COPY_SUFFIX: &str = ".no-attachments.eml";
+pub const COPY_SUFFIX: &str = ".attachments-removed.eml";
 
 /// A source component or destination limit cannot supply the required copy name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,37 +126,40 @@ mod tests {
         use super::*;
         assert_eq!(
             copy_basename(OsStr::new("CONifer.eml"), COPY_SUFFIX.len() + 3).unwrap(),
-            "_CO.no-attachments.eml"
+            "_CO.attachments-removed.eml"
         );
     }
     use super::*;
     #[test]
     fn names_use_the_final_extension_fallback_and_fixed_suffix_only() {
         for (source, expected) in [
-            ("letter.EML", "letter.no-attachments.eml"),
-            ("letter.eml.backup", "letter.eml.backup.no-attachments.eml"),
-            (".eml", "message.no-attachments.eml"),
-            ("plain", "plain.no-attachments.eml"),
+            ("letter.EML", "letter.attachments-removed.eml"),
+            (
+                "letter.eml.backup",
+                "letter.eml.backup.attachments-removed.eml",
+            ),
+            (".eml", "message.attachments-removed.eml"),
+            ("plain", "plain.attachments-removed.eml"),
         ] {
             assert_eq!(copy_basename(OsStr::new(source), 255).unwrap(), expected);
         }
         assert_eq!(
-            copy_basename(OsStr::new("letter.eml"), 18),
+            copy_basename(OsStr::new("letter.eml"), 23),
             Err(NamingError::SuffixDoesNotFit)
         );
         assert_eq!(
-            copy_basename(OsStr::new("letter.eml"), 19).unwrap(),
-            ".no-attachments.eml"
+            copy_basename(OsStr::new("letter.eml"), 24).unwrap(),
+            ".attachments-removed.eml"
         );
         // These basenames are valid under another parent. Beside-source identity
         // reservations, rather than a basename-only ban, must reject self-output.
         assert_eq!(
-            copy_basename(OsStr::new(".no-attachments.eml"), 19).unwrap(),
-            ".no-attachments.eml"
+            copy_basename(OsStr::new(".attachments-removed.eml"), 24).unwrap(),
+            ".attachments-removed.eml"
         );
         assert_eq!(
-            copy_basename(OsStr::new("long.no-attachments.eml"), 23).unwrap(),
-            "long.no-attachments.eml"
+            copy_basename(OsStr::new("long.attachments-removed.eml"), 28).unwrap(),
+            "long.attachments-removed.eml"
         );
         for source in ["", ".", "..", "a/b", "a\0b"] {
             assert_eq!(
@@ -170,55 +173,61 @@ mod tests {
     fn unix_truncation_preserves_unicode_or_exact_nonunicode_units() {
         use std::os::unix::ffi::{OsStrExt, OsStringExt};
         assert_eq!(
-            copy_basename(OsStr::new("a🦀b.eml"), 23).unwrap(),
-            "a.no-attachments.eml"
+            copy_basename(OsStr::new("a🦀b.eml"), 28).unwrap(),
+            "a.attachments-removed.eml"
         );
         assert_eq!(
-            copy_basename(OsStr::new("a🦀b.eml"), 24).unwrap(),
-            "a🦀.no-attachments.eml"
+            copy_basename(OsStr::new("a🦀b.eml"), 29).unwrap(),
+            "a🦀.attachments-removed.eml"
         );
         let source = OsString::from_vec(b"a\xffb.EML".to_vec());
         assert_eq!(
-            copy_basename(&source, 21).unwrap().as_bytes(),
-            b"a\xff.no-attachments.eml"
+            copy_basename(&source, 26).unwrap().as_bytes(),
+            b"a\xff.attachments-removed.eml"
         );
         let long = "z".repeat(1000);
         let name = copy_basename(OsStr::new(&long), 255).unwrap();
         assert_eq!(name.as_bytes().len(), 255);
-        assert!(name.as_bytes().ends_with(b".no-attachments.eml"));
+        assert!(name.as_bytes().ends_with(b".attachments-removed.eml"));
     }
     #[test]
     fn utf16_preserves_paired_boundaries_and_unpaired_surrogates() {
         let source: Vec<_> = "a🦀b.EML".encode_utf16().collect();
         assert_eq!(
-            String::from_utf16(&copy_utf16(&source, 21).unwrap()).unwrap(),
-            "a.no-attachments.eml"
+            String::from_utf16(&copy_utf16(&source, 26).unwrap()).unwrap(),
+            "a.attachments-removed.eml"
         );
         assert_eq!(
-            String::from_utf16(&copy_utf16(&source, 22).unwrap()).unwrap(),
-            "a🦀.no-attachments.eml"
+            String::from_utf16(&copy_utf16(&source, 27).unwrap()).unwrap(),
+            "a🦀.attachments-removed.eml"
         );
-        let actual = copy_utf16(&[0xd800, 120, 46, 101, 109, 108], 20).unwrap();
+        let actual = copy_utf16(&[0xd800, 120, 46, 101, 109, 108], 25).unwrap();
         assert_eq!(actual[0], 0xd800);
         assert_eq!(
             &actual[1..],
-            ".no-attachments.eml".encode_utf16().collect::<Vec<_>>()
+            ".attachments-removed.eml"
+                .encode_utf16()
+                .collect::<Vec<_>>()
         );
-        let mixed = copy_utf16(&[0xd800, 0xd801, 0xdc00, 46, 101, 109, 108], 21).unwrap();
+        let mixed = copy_utf16(&[0xd800, 0xd801, 0xdc00, 46, 101, 109, 108], 26).unwrap();
         assert_eq!(mixed[0], 0xd800);
         assert_eq!(
             &mixed[1..],
-            ".no-attachments.eml".encode_utf16().collect::<Vec<_>>()
+            ".attachments-removed.eml"
+                .encode_utf16()
+                .collect::<Vec<_>>()
         );
-        let terminal = copy_utf16(&[0xd800], 20).unwrap();
+        let terminal = copy_utf16(&[0xd800], 25).unwrap();
         assert_eq!(terminal[0], 0xd800);
         assert_eq!(
             &terminal[1..],
-            ".no-attachments.eml".encode_utf16().collect::<Vec<_>>()
+            ".attachments-removed.eml"
+                .encode_utf16()
+                .collect::<Vec<_>>()
         );
         assert_eq!(
             copy_utf16(&[46, 101, 109, 108], 255).unwrap(),
-            "message.no-attachments.eml"
+            "message.attachments-removed.eml"
                 .encode_utf16()
                 .collect::<Vec<_>>()
         );
@@ -226,9 +235,9 @@ mod tests {
             assert_eq!(copy_utf16(source, 255), Err(NamingError::InvalidComponent));
         }
         for (source, expected) in [
-            ("a", "a.no-attachments.eml"),
-            ("a.eMl", "a.no-attachments.eml"),
-            ("a.emx", "a.emx.no-attachments.eml"),
+            ("a", "a.attachments-removed.eml"),
+            ("a.eMl", "a.attachments-removed.eml"),
+            ("a.emx", "a.emx.attachments-removed.eml"),
         ] {
             let source: Vec<_> = source.encode_utf16().collect();
             assert_eq!(
@@ -242,15 +251,17 @@ mod tests {
     fn native_windows_component_round_trips_unpaired_units_and_counts_pairs() {
         use std::os::windows::ffi::{OsStrExt, OsStringExt};
         let source = OsString::from_wide(&[0xd800, 120, 46, 69, 77, 76]);
-        let actual: Vec<_> = copy_basename(&source, 20).unwrap().encode_wide().collect();
+        let actual: Vec<_> = copy_basename(&source, 25).unwrap().encode_wide().collect();
         assert_eq!(actual[0], 0xd800);
         assert_eq!(
             &actual[1..],
-            ".no-attachments.eml".encode_utf16().collect::<Vec<_>>()
+            ".attachments-removed.eml"
+                .encode_utf16()
+                .collect::<Vec<_>>()
         );
         assert_eq!(
-            copy_basename(OsStr::new("a🦀b.eml"), 22).unwrap(),
-            "a🦀.no-attachments.eml"
+            copy_basename(OsStr::new("a🦀b.eml"), 27).unwrap(),
+            "a🦀.attachments-removed.eml"
         );
     }
 }

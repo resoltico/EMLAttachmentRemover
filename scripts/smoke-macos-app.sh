@@ -60,8 +60,10 @@ while pgrep -f "${app}/Contents/MacOS/${executable}" >/dev/null; do
   [[ "${SECONDS}" -lt "${deadline}" ]] || { echo "app did not quit" >&2; exit 1; }
   sleep 1
 done
+shopt -s dotglob nullglob
+entries=("${work}"/*)
+[[ "${#entries[@]}" -eq 2 ]] || { echo "unexpected entries after idle launch" >&2; exit 1; }
 for original in "${work}/one.eml" "${work}/two.eml"; do
-  [[ ! -e "${original%.eml}.no-attachments.eml" ]] || { echo "app wrote a copy without Start" >&2; exit 1; }
   cmp -s "${fixture}" "${original}" || { echo "an original changed: ${original}" >&2; exit 1; }
 done
 os_version=$(sw_vers -productVersion)

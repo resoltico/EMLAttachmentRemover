@@ -54,7 +54,7 @@ if [[ ${identity} != "emlattachmentremover ${version} (${revision})" ]]; then
     echo "Packaged CLI identity differs from archive version and source revision: ${identity}" >&2
     exit 1
 fi
-bash "${repo}/scripts/smoke-cli.sh" "${cli}" "${repo}/tests/contract/mime"
+EML_SOURCE_REVISION="${revision}" bash "${repo}/scripts/smoke-cli.sh" "${cli}" "${repo}/tests/contract/mime"
 
 if [[ $# -eq 4 ]]; then
     docker run --rm \

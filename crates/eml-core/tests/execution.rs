@@ -39,7 +39,6 @@ struct Sink {
     fail_item: bool,
     stop_after: Option<RunControl>,
     after_first: Option<Box<dyn FnOnce()>>,
-    before_second_source: Option<Box<dyn FnOnce()>>,
     after_start: Option<Box<dyn FnOnce()>>,
     failed_cleanup: Vec<eml_core::fs::CleanupReceipt>,
 }
@@ -53,16 +52,6 @@ fn namespace(receipt: eml_core::NamespaceObservation) {
     );
 }
 impl EventSink for Sink {
-    fn copying(&mut self, index: usize) -> io::Result<()> {
-        if index == 1
-            && let Some(action) = self.before_second_source.take()
-        {
-            assert_eq!(self.items.len(), 1);
-            action();
-        }
-        Ok(())
-    }
-
     fn emit(&mut self, event: Event<'_>) -> io::Result<()> {
         match event {
             Event::Start(start) => {
@@ -127,6 +116,16 @@ impl EventSink for Sink {
                             equality: failure.existing().and_then(|observed| observed.bytes_equal),
                         }
                     }
+                    ItemResult::NoChange(facts) => {
+                        assert!(event.destination.is_none());
+                        assert!(facts.source_bytes > 0);
+                        Item {
+                            status: "no_change",
+                            code: None,
+                            namespace_edges: 0,
+                            equality: None,
+                        }
+                    }
                     ItemResult::Planned(_) => {
                         panic!("Create execution cannot silently become a plan")
                     }
@@ -148,7 +147,12 @@ impl EventSink for Sink {
                 assert!(self.summary.replace(outcome.counts()).is_none());
                 let c = outcome.counts();
                 assert_eq!(
-                    c.created() + c.up_to_date() + c.planned() + c.failed() + c.not_processed(),
+                    c.no_change()
+                        + c.created()
+                        + c.up_to_date()
+                        + c.planned()
+                        + c.failed()
+                        + c.not_processed(),
                     outcome.total()
                 );
             }
@@ -160,7 +164,7 @@ impl EventSink for Sink {
 fn real_run_creates_independent_golden_then_resynchronizes_the_existing_copy() {
     let root = root();
     let source = root.path().join("a.eml");
-    let copy = root.path().join("a.no-attachments.eml");
+    let copy = root.path().join("a.attachments-removed.eml");
     fs::write(&source, INPUT).unwrap();
     let req = request(root.path(), &["a.eml"], None);
     let mut first = Sink::default();
@@ -230,7 +234,7 @@ fn unresolved_staging_cleanup_blocks_only_the_bound_directory_after_admission() 
         }
         let locked = target.join("m-locked");
         fs::create_dir_all(&locked).unwrap();
-        let matching = locked.join("matching.no-attachments.eml");
+        let matching = locked.join("matching.attachments-removed.eml");
         fs::write(&matching, GOLDEN).unwrap();
         let before = fs::metadata(&matching).unwrap();
 
@@ -287,8 +291,8 @@ fn unresolved_staging_cleanup_blocks_only_the_bound_directory_after_admission() 
         assert_eq!(entries.len(), expected.len());
         assert!(expected.iter().all(|path| entries.contains(path)));
         for saved in [
-            "a-writable/a.no-attachments.eml",
-            "z-writable/z.no-attachments.eml",
+            "a-writable/a.attachments-removed.eml",
+            "z-writable/z.attachments-removed.eml",
         ] {
             assert_eq!(fs::read(target.join(saved)).unwrap(), GOLDEN);
         }
@@ -321,7 +325,7 @@ fn explicit_source_leaf_link_uses_its_target_and_keeps_its_selected_name() {
     .unwrap();
     assert_eq!(outcome.counts().created(), 1, "{:?}", sink.items);
     assert_eq!(
-        fs::read(root.path().join("alias.no-attachments.eml")).unwrap(),
+        fs::read(root.path().join("alias.attachments-removed.eml")).unwrap(),
         GOLDEN
     );
     assert_eq!(fs::read(root.path().join("target.eml")).unwrap(), INPUT);
@@ -329,7 +333,7 @@ fn explicit_source_leaf_link_uses_its_target_and_keeps_its_selected_name() {
         fs::read_link(root.path().join("alias.eml")).unwrap(),
         Path::new("target.eml")
     );
-    assert!(!root.path().join("target.no-attachments.eml").exists());
+    assert!(!root.path().join("target.attachments-removed.eml").exists());
 }
 #[test]
 fn new_multilevel_mirrors_have_all_required_namespace_edges_and_no_staging_residue() {
@@ -337,7 +341,7 @@ fn new_multilevel_mirrors_have_all_required_namespace_edges_and_no_staging_resid
     fs::create_dir_all(root.path().join("Inbox/deep")).unwrap();
     fs::create_dir(root.path().join("out")).unwrap();
     let source = root.path().join("Inbox/deep/a.eml");
-    let copy = root.path().join("out/Inbox/deep/a.no-attachments.eml");
+    let copy = root.path().join("out/Inbox/deep/a.attachments-removed.eml");
     fs::write(&source, INPUT).unwrap();
     let req = request(root.path(), &["Inbox"], Some("out"));
     let mut sink = Sink::default();
@@ -375,7 +379,7 @@ fn new_multilevel_mirrors_have_all_required_namespace_edges_and_no_staging_resid
 fn readable_different_readonly_copy_is_a_conflict_before_any_sync_access() {
     let root = root();
     let source = root.path().join("a.eml");
-    let copy = root.path().join("a.no-attachments.eml");
+    let copy = root.path().join("a.attachments-removed.eml");
     fs::write(&source, INPUT).unwrap();
     fs::write(&copy, b"different owned data").unwrap();
     let permissions = fs::metadata(&copy).unwrap().permissions();
@@ -408,8 +412,8 @@ fn same_run_output_identity_is_a_collision_even_when_its_bytes_match() {
     for name in ["a.eml", "b.eml"] {
         fs::write(root.path().join(name), INPUT).unwrap();
     }
-    let a = root.path().join("a.no-attachments.eml");
-    let b = root.path().join("b.no-attachments.eml");
+    let a = root.path().join("a.attachments-removed.eml");
+    let b = root.path().join("b.attachments-removed.eml");
     let (from, to) = (a.clone(), b.clone());
     let mut sink = Sink {
         after_first: Some(Box::new(move || fs::hard_link(from, to).unwrap())),
@@ -455,10 +459,10 @@ fn delivery_failure_retains_the_created_result_and_stops_the_next_source() {
     assert!(!control.is_stopped());
     assert!(sink.summary.is_none());
     assert_eq!(
-        fs::read(root.path().join("a.no-attachments.eml")).unwrap(),
+        fs::read(root.path().join("a.attachments-removed.eml")).unwrap(),
         GOLDEN
     );
-    assert!(!root.path().join("b.no-attachments.eml").exists());
+    assert!(!root.path().join("b.attachments-removed.eml").exists());
     root.close().unwrap();
 }
 #[test]
@@ -478,10 +482,10 @@ fn stop_after_a_published_terminal_item_keeps_its_complete_copy_and_counts() {
         assert_eq!(outcome.counts().created(), 1, "{:?}", sink.items);
         assert_eq!(outcome.counts().not_processed(), paths.len() - 1);
         assert_eq!(
-            fs::read(root.path().join("a.no-attachments.eml")).unwrap(),
+            fs::read(root.path().join("a.attachments-removed.eml")).unwrap(),
             GOLDEN
         );
-        assert!(!root.path().join("b.no-attachments.eml").exists());
+        assert!(!root.path().join("b.attachments-removed.eml").exists());
         root.close().unwrap();
     }
 }
@@ -512,7 +516,7 @@ fn refused_namespaces_are_not_opened_and_do_not_suppress_a_walk() {
     assert_eq!(result.counts().failed(), 7);
     assert_eq!(result.counts().created(), 1);
     assert_eq!(
-        fs::read(root.path().join("out/mail/good.no-attachments.eml")).unwrap(),
+        fs::read(root.path().join("out/mail/good.attachments-removed.eml")).unwrap(),
         GOLDEN
     );
 }
@@ -543,7 +547,7 @@ fn missing_explicit_root_prevents_every_other_copy_before_processing() {
 fn identical_readonly_copy_retains_equality_and_never_clears_its_attribute() {
     let root = root();
     let source = root.path().join("a.eml");
-    let copy = root.path().join("a.no-attachments.eml");
+    let copy = root.path().join("a.attachments-removed.eml");
     fs::write(&source, INPUT).unwrap();
     fs::write(&copy, GOLDEN).unwrap();
     let permissions = fs::metadata(&copy).unwrap().permissions();
@@ -600,7 +604,7 @@ fn multiple_items_keep_frozen_missing_layout_provenance_without_retaining_batch_
         sink.items[1].namespace_edges,
         if cfg!(windows) { 5 } else { 1 }
     );
-    for name in ["a.no-attachments.eml", "b.no-attachments.eml"] {
+    for name in ["a.attachments-removed.eml", "b.attachments-removed.eml"] {
         assert_eq!(
             fs::read(root.path().join("out/Inbox/deep").join(name)).unwrap(),
             GOLDEN
@@ -632,9 +636,9 @@ fn selected_aliases_keep_requested_paths_through_real_publication_and_resynchron
         assert_eq!(outcome.result(), RunResult::Success, "{:?}", first.items);
         assert_eq!(outcome.counts().created(), 1);
         let copy = if output.is_some() {
-            root.path().join("out/alias/a.no-attachments.eml")
+            root.path().join("out/alias/a.attachments-removed.eml")
         } else {
-            target.join("a.no-attachments.eml")
+            target.join("a.attachments-removed.eml")
         };
         assert_eq!(fs::read(&copy).unwrap(), GOLDEN);
         assert_eq!(fs::read(target.join("a.eml")).unwrap(), INPUT);
@@ -680,7 +684,7 @@ fn losing_the_save_folder_after_one_copy_stops_the_remaining_run() {
     assert_eq!(sink.items.len(), 1);
     assert!(!output.exists());
     assert_eq!(
-        fs::read(moved.join("a.no-attachments.eml")).unwrap(),
+        fs::read(moved.join("a.attachments-removed.eml")).unwrap(),
         GOLDEN
     );
     assert_eq!(fs::read_dir(moved).unwrap().count(), 1);
@@ -695,15 +699,15 @@ fn losing_a_selected_directory_stops_the_batch_in_both_output_modes() {
             let moved = root.path().join("moved");
             fs::create_dir(&source).unwrap();
             fs::create_dir(root.path().join("out")).unwrap();
-            for name in ["a.eml", "b.eml", "c.eml"] {
+            fs::write(root.path().join("0-first.eml"), INPUT).unwrap();
+            for name in ["b.eml", "c.eml"] {
                 fs::write(source.join(name), INPUT).unwrap();
             }
             let original = source.clone();
             let renamed = moved.clone();
             let mut sink = Sink {
-                // The first item event still borrows the open source. Move the
-                // directory after that handle closes so Windows can rename it.
-                before_second_source: Some(Box::new(move || {
+                // Publish an independent item before moving the still unopened source tree.
+                after_first: Some(Box::new(move || {
                     fs::rename(&original, &renamed).unwrap();
                     if replace {
                         fs::create_dir(original).unwrap();
@@ -712,7 +716,7 @@ fn losing_a_selected_directory_stops_the_batch_in_both_output_modes() {
                 ..Sink::default()
             };
             let outcome = run(
-                &request(root.path(), &["source"], output),
+                &request(root.path(), &["0-first.eml", "source"], output),
                 &RunControl::default(),
                 &mut sink,
             )
@@ -732,9 +736,9 @@ fn losing_a_selected_directory_stops_the_batch_in_both_output_modes() {
             assert_eq!(outcome.counts().failed(), 0);
             assert_eq!(outcome.counts().not_processed(), 2);
             assert_eq!(sink.items.len(), 1);
-            let saved = output.map_or(moved, |_| root.path().join("out/source"));
+            let saved = output.map_or_else(|| root.path().to_owned(), |_| root.path().join("out"));
             assert_eq!(
-                fs::read(saved.join("a.no-attachments.eml")).unwrap(),
+                fs::read(saved.join("0-first.attachments-removed.eml")).unwrap(),
                 GOLDEN
             );
         }
@@ -783,6 +787,52 @@ fn losing_a_source_subfolder_or_an_explicit_parent_only_fails_its_emails() {
                     .filter_map(|item| item.code)
                     .collect::<Vec<_>>(),
                 [(ErrorCode::BindFailed, ErrorPhase::Read); 2]
+            );
+        }
+    }
+}
+
+#[test]
+fn lexical_reservations_fail_only_changed_contenders_in_either_input_order() {
+    for clean in [false, true] {
+        for reverse in [false, true] {
+            let dir = root();
+            for name in ["first", "second", "out"] {
+                fs::create_dir(dir.path().join(name)).unwrap();
+            }
+            fs::write(dir.path().join("first/shared.eml"), INPUT).unwrap();
+            let peer = if clean {
+                b"Subject: clean\r\n\r\nbody".as_slice()
+            } else {
+                INPUT
+            };
+            fs::write(dir.path().join("second/shared.eml"), peer).unwrap();
+            fs::write(dir.path().join("first/sibling.eml"), INPUT).unwrap();
+            let mut paths = ["first/shared.eml", "second/shared.eml", "first/sibling.eml"];
+            if reverse {
+                paths.swap(0, 1);
+            }
+            let request = request(dir.path(), &paths, Some("out"));
+            let mut sink = Sink::default();
+            let outcome = run(&request, &RunControl::default(), &mut sink).unwrap();
+            let counts = outcome.counts();
+            assert_eq!(counts.no_change(), usize::from(clean));
+            assert_eq!(counts.failed(), 2 - usize::from(clean));
+            assert_eq!(counts.created(), 1);
+            assert!(
+                sink.items
+                    .iter()
+                    .filter_map(|item| item.code)
+                    .all(|(code, _)| code == ErrorCode::DestinationCollision)
+            );
+            assert_eq!(fs::read_dir(dir.path().join("out")).unwrap().count(), 1);
+            assert_eq!(
+                fs::read(dir.path().join("out/sibling.attachments-removed.eml")).unwrap(),
+                GOLDEN
+            );
+            assert_eq!(
+                fs::read(dir.path().join("second/shared.eml")).unwrap(),
+                peer
             );
         }
     }

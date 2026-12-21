@@ -1,0 +1,35 @@
+From: sender@example.test
+To: receiver@example.test
+Date: Fri, 18 Dec 2026 10:00:00 +0000
+Subject: Forward using 8bit
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="TOP"
+
+--TOP
+Content-Type: text/plain; charset=utf-8
+
+The meeting is at noon.
+--TOP
+Content-Type: message/global
+Content-Transfer-Encoding: 8bit
+Content-Disposition: inline
+
+From: sender@example.test
+To: receiver@example.test
+Date: Fri, 18 Dec 2026 10:00:00 +0000
+Subject: Café
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="FWD"
+
+--FWD
+Content-Type: text/plain; charset=utf-8
+
+The meeting is at noon.
+--FWD
+Content-Type: text/plain; name="notes.txt"
+Content-Disposition: attachment; filename="notes.txt"
+
+SYNTHETIC DETACHABLE FILE
+--FWD--
+
+--TOP--

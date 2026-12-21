@@ -20,7 +20,11 @@ fn older_export_finishes_without_accepting_ingress_for_a_new_report() {
         }
     };
     let mail = root.path().join("old.eml");
-    std::fs::write(&mail, b"Subject: Test\r\n\r\nBody").unwrap();
+    std::fs::write(
+        &mail,
+        include_bytes!("../../../../tests/contract/mime/inputs/01-gmail-attachment.eml"),
+    )
+    .unwrap();
     c.stage(vec![mail]).unwrap();
     wait(&|| !c.is_busy());
     let (generation, source) = c.settled_report().unwrap();

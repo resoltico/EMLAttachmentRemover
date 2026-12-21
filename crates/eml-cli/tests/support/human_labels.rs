@@ -4,9 +4,8 @@ use super::*;
 fn cli_renders_every_core_outcome_label() {
     let mut outcomes = vec![
         Outcome::Ready,
-        Outcome::NothingToRemove,
+        Outcome::NoChange,
         Outcome::CopySaved,
-        Outcome::CopiedAsIs,
         Outcome::AlreadyExists,
         Outcome::WillVerify,
         Outcome::NeedsChecking,

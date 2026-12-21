@@ -255,8 +255,16 @@ impl From<OperationFailure> for PlanningFailure {
 /// duplicate inventory; later execution must revalidate every native binding,
 /// naming assumption and actual no-replace outcome.
 pub fn plan_destinations<'a>(
+    sources: CollectedSources<'a>,
+    control: &RunControl,
+) -> DestinationPlan<'a> {
+    plan_with_leaf_observation(sources, control, true)
+}
+
+pub(super) fn plan_with_leaf_observation<'a>(
     mut sources: CollectedSources<'a>,
     control: &RunControl,
+    observe_leaf: bool,
 ) -> DestinationPlan<'a> {
     sources.items.sort_by_cached_key(|item| {
         crate::collection::DiscoveryName::new(item.native_path().as_os_str())
@@ -307,7 +315,13 @@ pub fn plan_destinations<'a>(
             plan_unavailable(&result.sources, index, &mut result.labels)
                 .map_err(PlanningFailure::from)
         } else {
-            plan_one(&result.sources, index, control, &mut result.labels)
+            plan_one(
+                &result.sources,
+                index,
+                control,
+                &mut result.labels,
+                observe_leaf,
+            )
         };
         match planned {
             Ok(planned) => {
@@ -403,7 +417,7 @@ impl DestinationPlan<'_> {
             self.error = Some(OperationFailure::new(
                 ErrorCode::InputLimitExceeded,
                 ErrorPhase::Admission,
-                "Combined reported destination paths exceed run bounds",
+                "Combined source and planned destination paths exceed run bounds",
             ));
             return false;
         };
@@ -750,6 +764,7 @@ fn plan_one(
     index: usize,
     control: &RunControl,
     labels: &mut HashMap<usize, Option<OsString>>,
+    observe_leaf: bool,
 ) -> Result<(DestinationInfo, PathBuf, Option<OperationFailure>), PlanningFailure> {
     checkpoint(control)?;
     let item = &sources.items()[index];
@@ -820,7 +835,7 @@ fn plan_one(
     let native = native_destination_path(sources, index, &route, &basename)?;
     let observation = if missing {
         DestinationObservation::MissingParent
-    } else {
+    } else if observe_leaf {
         match directory.observe_child_if_present(&basename) {
             Ok(None) => DestinationObservation::Missing,
             Ok(Some(value)) => DestinationObservation::Present(value),
@@ -833,6 +848,8 @@ fn plan_one(
                 DestinationObservation::Unobserved
             }
         }
+    } else {
+        DestinationObservation::Unobserved
     };
     let unbound_parents = components.len() + 1 - prefix.len();
     Ok((
@@ -1279,9 +1296,9 @@ mod execution_tests {
         assert_eq!(
             paths,
             [
-                out.join("inbox/a.no-attachments.eml"),
-                out.join("inbox/b.no-attachments.eml"),
-                out.join("single.no-attachments.eml"),
+                out.join("inbox/a.attachments-removed.eml"),
+                out.join("inbox/b.attachments-removed.eml"),
+                out.join("single.attachments-removed.eml"),
             ]
         );
         assert!(!out.exists());
@@ -1573,10 +1590,51 @@ mod reservation_tests {
     use super::*;
 
     #[test]
+    fn hypothetical_destination_for_clean_source_counts_toward_preflight_bound() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("clean.eml");
+        std::fs::write(&source, b"Subject: Clean\r\n\r\nBody\r\n").unwrap();
+        let request = crate::RunRequest::from_absolute(
+            vec![source],
+            OutputLocation::BesideSource,
+            crate::RunMode::DryRun,
+        )
+        .unwrap();
+        let control = RunControl::default();
+        for extra in [0, 1] {
+            let sources = crate::collect_sources(&request, &control).unwrap();
+            let source_entries = SourceReservations::new(&sources);
+            let mut plan = plan_with_leaf_observation(sources, &control, false);
+            let proposed = plan_one(plan.sources(), 0, &control, &mut HashMap::new(), false)
+                .unwrap_or_else(|_| panic!("Expected a hypothetical destination"));
+            let charge = native_bytes(&proposed.0.native).max(native_bytes(&proposed.1));
+            let bound = crate::MAX_COLLECTED_PATH_BYTES;
+            plan.path_bytes = bound - charge + extra;
+            let admitted = plan.admit_destination(
+                0,
+                proposed,
+                &source_entries,
+                &mut Reservations::default(),
+                &control,
+            );
+            if extra == 0 {
+                assert!(admitted);
+                assert_eq!(plan.reported_path_bytes(), bound);
+            } else {
+                assert!(!admitted);
+                assert_eq!(plan.state(), DestinationPlanState::InputLimitExceeded);
+                let error = plan.run_error().unwrap();
+                assert_eq!(error.code(), ErrorCode::InputLimitExceeded);
+                assert_eq!(error.phase(), ErrorPhase::Admission);
+            }
+        }
+    }
+
+    #[test]
     fn file_reserves_a_parent_and_name_and_missing_output_checks_each_source_key() {
         let root = tempfile::tempdir().unwrap();
         let source = root.path().join("mail.eml");
-        let output = root.path().join("mail.no-attachments.eml");
+        let output = root.path().join("mail.attachments-removed.eml");
         std::fs::write(&source, b"source").unwrap();
         std::fs::write(&output, b"existing").unwrap();
         let request = crate::RunRequest::from_absolute(
