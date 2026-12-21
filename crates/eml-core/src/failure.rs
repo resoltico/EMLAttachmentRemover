@@ -136,7 +136,7 @@ impl OperationFailure {
         self.context = FailureContext::Message(refusal, None);
         self
     }
-    pub(super) fn in_forwarded_message(mut self, section: Option<String>) -> Self {
+    pub(super) fn in_mime_section(mut self, section: Option<String>) -> Self {
         if let FailureContext::Message(_, message_section) = &mut self.context {
             *message_section = section;
         }
@@ -410,10 +410,7 @@ mod tests {
     fn raw_message_size_and_mime_complexity_have_distinct_guidance() {
         for (refusal, guidance) in [
             (Refusal::MessageTooLarge, "268.4 MB"),
-            (
-                Refusal::LimitExceeded,
-                "deeply nested or has too many parts",
-            ),
+            (Refusal::LimitExceeded, "inspected MIME part or header"),
         ] {
             let failure = OperationFailure::new(
                 ErrorCode::LimitExceeded,

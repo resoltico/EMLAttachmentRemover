@@ -1,6 +1,11 @@
 use super::*;
 use std::{fs, path::Path};
 
+const EDIT_INPUT: &[u8] =
+    include_bytes!("../../../../tests/contract/mime/inputs/01-gmail-attachment.eml");
+const EDIT_COPY: &[u8] =
+    include_bytes!("../../../../tests/contract/mime/golden/01-gmail-attachment.eml");
+
 #[test]
 fn publication_checkpoint_reports_a_requested_stop_in_its_own_phase() {
     let control = RunControl::default();
@@ -105,14 +110,13 @@ fn preparation_failure_keeps_the_native_mime_section() {
     for section in [None, Some("2.1")] {
         let item = preparation_failure(SourcePreparationError::Preparation(
             PreparationError::Refused {
-                kind: crate::Refusal::Protected,
+                kind: crate::Refusal::NoSafeCopy,
                 section: section.map(str::to_owned),
-                forwarded: None,
                 detail: "Protected test entity",
             },
         ));
         assert_eq!(item.section(), section);
-        assert_eq!(item.error().code(), ErrorCode::Protected);
+        assert_eq!(item.error().code(), ErrorCode::NoSafeCopy);
     }
 }
 
@@ -216,6 +220,7 @@ fn stage_checkpoint_origin_is_distinct_from_a_native_interrupted_error() {
 #[test]
 fn prepublication_receipts_keep_changed_unverified_and_unchecked_addresses_distinct() {
     let metadata = MessageMetadata {
+        retention: crate::Retention::default(),
         source_bytes: 4,
         copy_bytes: 2,
         removed: &[],
@@ -317,11 +322,10 @@ fn only_an_unknown_effect_can_be_confirmed_by_an_observed_candidate_identity() {
 fn existing_copy_address_is_checked_again_after_comparison() {
     let root = tempfile::tempdir().unwrap();
     let input = root.path().join("source.eml");
-    let output = root.path().join("source.no-attachments.eml");
+    let output = root.path().join("source.attachments-removed.eml");
     let moved = root.path().join("previous-copy.eml");
-    let bytes = b"Subject: Test\r\n\r\nBody\r\n";
-    fs::write(&input, bytes).unwrap();
-    fs::write(&output, bytes).unwrap();
+    fs::write(&input, EDIT_INPUT).unwrap();
+    fs::write(&output, EDIT_COPY).unwrap();
     let request = RunRequest::from_absolute(
         vec![input.clone()],
         crate::OutputLocation::BesideSource,
@@ -343,7 +347,9 @@ fn existing_copy_address_is_checked_again_after_comparison() {
     )
     .ok()
     .unwrap();
-    let source = bind_source(&plan, 0, &control).ok().unwrap();
+    let SourcePreparation::Edited(source) = bind_source(&plan, 0, &control).ok().unwrap() else {
+        panic!("expected edit")
+    };
     let info = plan.records()[0].destination().unwrap();
     let file = open_existing(binding.directory(), info).unwrap();
     let compared = crate::compare_existing(&source, file, &control).unwrap();
@@ -361,7 +367,7 @@ fn existing_copy_address_is_checked_again_after_comparison() {
     )
     .unwrap();
     fs::rename(&output, &moved).unwrap();
-    fs::write(&output, bytes).unwrap();
+    fs::write(&output, EDIT_COPY).unwrap();
     assert_ne!(
         binding
             .directory()
@@ -386,13 +392,14 @@ fn existing_copy_address_is_checked_again_after_comparison() {
     );
     assert!(!observed.stable);
     assert_eq!(observed.bytes_equal, Some(true));
-    for path in [input, output, moved] {
-        assert_eq!(fs::read(path).unwrap(), bytes);
+    assert_eq!(fs::read(input).unwrap(), EDIT_INPUT);
+    for path in [output, moved] {
+        assert_eq!(fs::read(path).unwrap(), EDIT_COPY);
     }
 }
 
 #[test]
-fn mirrored_destinations_probe_once_per_filesystem_before_preparation() {
+fn mirrored_destinations_probe_once_per_filesystem_for_eligible_edits() {
     use std::{cell::RefCell, path::Path};
     thread_local! {
         static PROBED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
@@ -437,7 +444,7 @@ fn mirrored_destinations_probe_once_per_filesystem_before_preparation() {
                     (result.error().code(), result.error().phase()),
                     (ErrorCode::DestinationUnsupported, ErrorPhase::Admission)
                 );
-                assert!(result.metadata().is_none(), "File was prepared");
+                assert!(result.metadata().is_some(), "Probe needs an eligible edit");
                 assert_eq!(
                     result.error().cleanup().map(|receipt| receipt.state),
                     (self.rejected == 0).then_some(CleanupState::Complete)
@@ -453,11 +460,7 @@ fn mirrored_destinations_probe_once_per_filesystem_before_preparation() {
         let source = root.join("inbox").join(folder);
         std::fs::create_dir_all(&source).unwrap();
         std::fs::create_dir_all(root.join("out/inbox").join(folder)).unwrap();
-        let body = if folder == "refusing" {
-            b"".as_slice()
-        } else {
-            b"Subject: Test\r\n\r\nBody".as_slice()
-        };
+        let body = EDIT_INPUT;
         std::fs::write(source.join("a.eml"), body).unwrap();
         if folder == "refusing" {
             std::fs::write(source.join("b.eml"), body).unwrap();
@@ -620,7 +623,7 @@ fn check_requires_directory_write_access_for_the_first_probe_or_a_new_copy() {
 
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    let input = b"Subject: Test\r\n\r\nBody\r\n";
+    let input = EDIT_INPUT;
     for folder in ["restricted", "writable"] {
         fs::create_dir_all(root.join("input").join(folder)).unwrap();
     }
@@ -629,8 +632,8 @@ fn check_requires_directory_write_access_for_the_first_probe_or_a_new_copy() {
     }
     let child = root.join("out/input/restricted");
     fs::create_dir_all(&child).unwrap();
-    let saved = child.join("a.no-attachments.eml");
-    fs::write(&saved, input).unwrap();
+    let saved = child.join("a.attachments-removed.eml");
+    fs::write(&saved, EDIT_COPY).unwrap();
 
     let request = RunRequest::from_absolute(
         vec![root.join("input")],
@@ -676,16 +679,22 @@ fn check_requires_directory_write_access_for_the_first_probe_or_a_new_copy() {
             ]
         );
     }
-    assert_eq!(fs::read(saved).unwrap(), input);
+    assert_eq!(fs::read(saved).unwrap(), EDIT_COPY);
     assert_eq!(fs::read_dir(child).unwrap().count(), 1);
     assert!(!root.join("out/input/writable").exists());
 }
 
 #[test]
 fn check_admission_predicts_each_publication_capability() {
-    struct NoEvents;
-    impl EventSink for NoEvents {
-        fn emit(&mut self, _: Event<'_>) -> std::io::Result<()> {
+    #[derive(Default)]
+    struct Observed(Option<OperationFailure>);
+    impl EventSink for Observed {
+        fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
+            if let Event::Item(item) = event
+                && let ItemResult::Failed(failure) = &item.result
+            {
+                self.0 = Some(failure.error().clone());
+            }
             Ok(())
         }
     }
@@ -693,7 +702,7 @@ fn check_admission_predicts_each_publication_capability() {
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("a.eml");
     let output = temp.path().join("out");
-    std::fs::write(&input, b"Subject: Test\r\n\r\nBody").unwrap();
+    std::fs::write(&input, EDIT_INPUT).unwrap();
     std::fs::create_dir(&output).unwrap();
     let request = RunRequest::from_absolute(
         vec![input],
@@ -715,10 +724,11 @@ fn check_admission_predicts_each_publication_capability() {
         Some((ErrorCode::StageFailed, "permission to save")),
     ];
     for (capability, expected) in capabilities.into_iter().zip(expected) {
+        let mut observed = Observed::default();
         let result = run_inner(
             &request,
             &RunControl::default(),
-            &mut NoEvents,
+            &mut observed,
             false,
             &PublicationChecks {
                 capability,
@@ -728,19 +738,19 @@ fn check_admission_predicts_each_publication_capability() {
         .unwrap();
         match expected {
             Some((code, wording)) => {
-                let error = result.run_error().unwrap();
+                let error = observed.0.as_ref().unwrap();
                 assert_eq!((error.code(), error.phase()), (code, ErrorPhase::Admission));
                 assert!(error.explanation().contains(wording));
                 assert_eq!(
                     crate::vocabulary::create_scope(
                         1,
-                        [crate::vocabulary::Outcome::NotProcessed],
-                        Some(error)
+                        [crate::vocabulary::Outcome::Failed(code)],
+                        None
                     ),
-                    None,
+                    Some(0),
                     "A refused preview must not promise a copy"
                 );
-                assert_eq!(result.counts().not_processed(), 1);
+                assert_eq!(result.counts().failed(), 1);
             }
             None => assert_eq!(result.counts().planned(), 1),
         }
@@ -787,7 +797,7 @@ fn a_moved_save_folder_keeps_the_staged_cleanup_with_its_item() {
     fs::create_dir(&output).unwrap();
     let paths = ["a.eml", "b.eml", "c.eml"].map(|name| root.path().join(name));
     for path in &paths {
-        fs::write(path, b"Subject: example\r\n\r\nbody\r\n").unwrap();
+        fs::write(path, EDIT_INPUT).unwrap();
     }
     let request = RunRequest::from_absolute(
         paths.into(),
@@ -831,7 +841,7 @@ fn a_moved_save_folder_keeps_the_staged_cleanup_with_its_item() {
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
             .collect::<Vec<_>>(),
-        [std::ffi::OsString::from("a.no-attachments.eml")]
+        [std::ffi::OsString::from("a.attachments-removed.eml")]
     );
 }
 
@@ -887,7 +897,7 @@ fn losing_the_final_items_source_after_staging_prevents_publication() {
             let output = root.path().join("out");
             fs::create_dir(&source).unwrap();
             fs::create_dir(&output).unwrap();
-            let bytes = b"Subject: example\r\n\r\nbody\r\n";
+            let bytes = EDIT_INPUT;
             fs::write(source.join("a.eml"), bytes).unwrap();
             let request = RunRequest::from_absolute(
                 vec![source.clone()],
@@ -961,11 +971,11 @@ fn losing_the_final_items_source_after_inspection_prevents_check_or_existing_suc
         let output = root.path().join("out");
         fs::create_dir(&source).unwrap();
         fs::create_dir_all(output.join("replace")).unwrap();
-        let bytes = b"Subject: example\r\n\r\nbody\r\n";
+        let bytes = EDIT_INPUT;
         fs::write(source.join("a.eml"), bytes).unwrap();
-        let copy = output.join("replace/a.no-attachments.eml");
+        let copy = output.join("replace/a.attachments-removed.eml");
         if existing {
-            fs::write(&copy, bytes).unwrap();
+            fs::write(&copy, EDIT_COPY).unwrap();
         }
         let request =
             RunRequest::from_absolute(vec![source], crate::OutputLocation::Directory(output), mode)
@@ -993,7 +1003,7 @@ fn losing_the_final_items_source_after_inspection_prevents_check_or_existing_suc
         assert_eq!(result.counts().planned(), 0);
         assert_eq!(result.counts().up_to_date(), 0);
         if existing {
-            assert_eq!(fs::read(copy).unwrap(), bytes);
+            assert_eq!(fs::read(copy).unwrap(), EDIT_COPY);
         } else {
             assert!(!copy.exists());
         }
@@ -1038,10 +1048,10 @@ fn check_final_plan_after_save_folder_move(expected: PlanAction) {
         let source = root.path().join("a.eml");
         let output = root.path().join("out");
         fs::create_dir(&output).unwrap();
-        let bytes = b"Subject: example\r\n\r\nbody\r\n";
+        let bytes = EDIT_INPUT;
         fs::write(&source, bytes).unwrap();
         if expected == PlanAction::VerifyExisting {
-            fs::write(output.join("a.no-attachments.eml"), bytes).unwrap();
+            fs::write(output.join("a.attachments-removed.eml"), EDIT_COPY).unwrap();
         }
         let request = RunRequest::from_absolute(
             vec![source],
@@ -1130,10 +1140,10 @@ fn save_folder_loss_after_qualification_preserves_final_create_receipts() {
         let source = root.path().join("a.eml");
         let output = root.path().join("out");
         fs::create_dir(&output).unwrap();
-        let bytes = b"Subject: example\r\n\r\nbody\r\n";
+        let bytes = EDIT_INPUT;
         fs::write(&source, bytes).unwrap();
         if existing {
-            fs::write(output.join("a.no-attachments.eml"), bytes).unwrap();
+            fs::write(output.join("a.attachments-removed.eml"), EDIT_COPY).unwrap();
         }
         let request = RunRequest::from_absolute(
             vec![source],
@@ -1146,7 +1156,9 @@ fn save_folder_loss_after_qualification_preserves_final_create_receipts() {
             crate::collect_sources(&request, &control).unwrap(),
             &control,
         );
-        let source = bind_source(&plan, 0, &control).unwrap();
+        let SourcePreparation::Edited(source) = bind_source(&plan, 0, &control).unwrap() else {
+            panic!("expected edit")
+        };
         let mut context = RunContext::new(plan.sources());
         let result = execute_prepared(
             &plan,
@@ -1155,6 +1167,7 @@ fn save_folder_loss_after_qualification_preserves_final_create_receipts() {
             &mut context,
             &control,
             &PublicationChecks::default(),
+            metadata(&source),
         );
         let moved = output.with_file_name("moved");
         fs::rename(&output, &moved).unwrap();
@@ -1170,7 +1183,14 @@ fn save_folder_loss_after_qualification_preserves_final_create_receipts() {
             delivery_failure: None,
         };
         let mut sink = Qualified(false);
-        assert!(!finish_item(&plan, 0, result, &mut outcome, &mut sink));
+        assert!(!finish_item(
+            &plan,
+            0,
+            result,
+            true,
+            &mut outcome,
+            &mut sink
+        ));
         let error = outcome
             .run_error()
             .expect("The lost save folder must stop Create");
@@ -1183,15 +1203,17 @@ fn save_folder_loss_after_qualification_preserves_final_create_receipts() {
         assert_eq!(outcome.counts().created(), usize::from(!existing));
         assert_eq!(outcome.counts().up_to_date(), usize::from(existing));
         assert_eq!(outcome.counts().not_processed(), 0);
-        assert_eq!(fs::read(moved.join("a.no-attachments.eml")).unwrap(), bytes);
+        assert_eq!(
+            fs::read(moved.join("a.attachments-removed.eml")).unwrap(),
+            EDIT_COPY
+        );
     }
 }
 
 #[cfg(unix)]
 #[test]
 fn a_failed_winner_qualification_preserves_losing_candidate_cleanup() {
-    const INPUT: &[u8] = b"Subject: example\r\n\r\nbody\r\n";
-    const COPY: &str = "a.no-attachments.eml";
+    const COPY: &str = "a.attachments-removed.eml";
 
     struct ReceiptSink(bool);
 
@@ -1222,7 +1244,7 @@ fn a_failed_winner_qualification_preserves_losing_candidate_cleanup() {
     let source = root.path().join("a.eml");
     let output = root.path().join("out");
     fs::create_dir(&output).unwrap();
-    fs::write(&source, INPUT).unwrap();
+    fs::write(&source, EDIT_INPUT).unwrap();
     let request = RunRequest::from_absolute(
         vec![source],
         crate::OutputLocation::Directory(output.clone()),
@@ -1243,7 +1265,7 @@ fn a_failed_winner_qualification_preserves_losing_candidate_cleanup() {
                 };
                 assert_eq!(fs::read_dir(output).unwrap().count(), 1);
                 assert!(!output.join(COPY).exists());
-                fs::write(output.join(COPY), INPUT).unwrap();
+                fs::write(output.join(COPY), EDIT_COPY).unwrap();
             },
             after_destination_sync: |plan, _| {
                 let crate::OutputLocation::Directory(output) = &plan.sources().request.output
@@ -1251,7 +1273,7 @@ fn a_failed_winner_qualification_preserves_losing_candidate_cleanup() {
                     panic!("Expected a chosen save folder");
                 };
                 assert_eq!(fs::read_dir(output).unwrap().count(), 1);
-                assert_eq!(fs::read(output.join(COPY)).unwrap(), INPUT);
+                assert_eq!(fs::read(output.join(COPY)).unwrap(), EDIT_COPY);
                 fs::rename(output, output.with_file_name("moved")).unwrap();
             },
             ..PublicationChecks::default()
@@ -1271,7 +1293,7 @@ fn a_failed_winner_qualification_preserves_losing_candidate_cleanup() {
     assert_eq!(outcome.counts().not_processed(), 0);
     assert_eq!(
         fs::read(output.with_file_name("moved").join(COPY)).unwrap(),
-        INPUT
+        EDIT_COPY
     );
 }
 
@@ -1345,15 +1367,15 @@ fn check_destination_receipts_after_folder_move(existing: bool) {
         let output = root.path().join("out");
         fs::create_dir(&source).unwrap();
         fs::create_dir_all(output.join("source")).unwrap();
-        let bytes = b"Subject: example\r\n\r\nbody\r\n";
+        let bytes = EDIT_INPUT;
         fs::write(source.join("a.eml"), bytes).unwrap();
         let copy = if beside_source {
-            source.join("a.no-attachments.eml")
+            source.join("a.attachments-removed.eml")
         } else {
-            output.join("source/a.no-attachments.eml")
+            output.join("source/a.attachments-removed.eml")
         };
         if existing {
-            fs::write(&copy, bytes).unwrap();
+            fs::write(&copy, EDIT_COPY).unwrap();
         }
         let request = RunRequest::from_absolute(
             vec![source],
@@ -1406,11 +1428,13 @@ fn check_destination_receipts_after_folder_move(existing: bool) {
         );
         assert_eq!(result.counts().failed(), usize::from(!address_verified));
         let actual_copy = match (beside_source, phase) {
-            (true, _) => root.path().join("moved/a.no-attachments.eml"),
-            (false, ErrorPhase::Existing) => root.path().join("moved/source/a.no-attachments.eml"),
+            (true, _) => root.path().join("moved/a.attachments-removed.eml"),
+            (false, ErrorPhase::Existing) => {
+                root.path().join("moved/source/a.attachments-removed.eml")
+            }
             _ => copy,
         };
-        assert_eq!(fs::read(actual_copy).unwrap(), bytes);
+        assert_eq!(fs::read(actual_copy).unwrap(), EDIT_COPY);
     }
 }
 
@@ -1465,9 +1489,9 @@ fn existing_file_sync_failure_stops_the_run_only_when_the_save_folder_is_lost() 
         let source = root.path().join("a.eml");
         let output = root.path().join("out");
         fs::create_dir(&output).unwrap();
-        let bytes = b"Subject: example\r\n\r\nbody\r\n";
+        let bytes = EDIT_INPUT;
         fs::write(&source, bytes).unwrap();
-        fs::write(output.join("a.no-attachments.eml"), bytes).unwrap();
+        fs::write(output.join("a.attachments-removed.eml"), EDIT_COPY).unwrap();
         let request = RunRequest::from_absolute(
             vec![source],
             crate::OutputLocation::Directory(output.clone()),
@@ -1512,14 +1536,19 @@ fn existing_file_sync_failure_stops_the_run_only_when_the_save_folder_is_lost() 
             assert!(error.cleanup().is_none());
             assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
             assert_eq!(
-                fs::read(output.with_file_name("moved").join("a.no-attachments.eml")).unwrap(),
-                bytes
+                fs::read(
+                    output
+                        .with_file_name("moved")
+                        .join("a.attachments-removed.eml")
+                )
+                .unwrap(),
+                EDIT_COPY
             );
         } else {
             assert!(result.run_error().is_none());
             assert_eq!(
-                fs::read(output.join("a.no-attachments.eml")).unwrap(),
-                bytes
+                fs::read(output.join("a.attachments-removed.eml")).unwrap(),
+                EDIT_COPY
             );
         }
     }
@@ -1596,10 +1625,10 @@ fn existing_copy_read_failure_stops_check_and_create_only_when_the_save_folder_i
             let source = root.path().join("a.eml");
             let output = root.path().join("out");
             fs::create_dir(&output).unwrap();
-            let bytes = b"Subject: example\r\n\r\nbody\r\n";
-            let copy = "a.no-attachments.eml";
+            let bytes = EDIT_INPUT;
+            let copy = "a.attachments-removed.eml";
             fs::write(&source, bytes).unwrap();
-            fs::write(output.join(copy), bytes).unwrap();
+            fs::write(output.join(copy), EDIT_COPY).unwrap();
             let identity = BoundDirectory::open(&output)
                 .unwrap()
                 .observe_child(std::ffi::OsStr::new(copy))
@@ -1635,11 +1664,11 @@ fn existing_copy_read_failure_stops_check_and_create_only_when_the_save_folder_i
                 assert!(error.cleanup().is_none());
                 assert_eq!(
                     fs::read(output.with_file_name("moved").join(copy)).unwrap(),
-                    bytes
+                    EDIT_COPY
                 );
             } else {
                 assert!(result.run_error().is_none());
-                assert_eq!(fs::read(output.join(copy)).unwrap(), bytes);
+                assert_eq!(fs::read(output.join(copy)).unwrap(), EDIT_COPY);
             }
             assert_eq!(sink.0, Some(identity));
             assert_eq!(result.counts().failed(), 1);
@@ -1799,6 +1828,7 @@ fn item_terminal_observations_keep_interruption_and_prior_source_folder_loss() {
         &plan,
         0,
         ItemResult::Failed(failure(error)),
+        true,
         &mut outcome,
         &mut sink
     ));
@@ -1834,4 +1864,104 @@ fn either_existing_copy_sync_receipt_counts_as_destination_work() {
         });
         assert_eq!(item_touched_destination(&item), file || namespace);
     }
+}
+
+#[test]
+fn no_change_never_reaches_destination_admission_inspection_or_writes() {
+    struct NoDestination(usize);
+    impl EventSink for NoDestination {
+        fn copying(&mut self, _: usize) -> std::io::Result<()> {
+            panic!("no-change reached the copy workflow");
+        }
+        fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
+            if let Event::Item(item) = event {
+                assert!(matches!(item.result, ItemResult::NoChange(_)));
+                assert!(item.destination.is_none());
+                assert!(item.result.metadata().is_none());
+                self.0 += 1;
+            }
+            Ok(())
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("input");
+    let output = root.path().join("output");
+    fs::create_dir_all(&input).unwrap();
+    fs::create_dir_all(output.join("input")).unwrap();
+    let occupied = output.join("input/occupied.attachments-removed.eml");
+    fs::write(&occupied, b"unrelated occupant").unwrap();
+    for filename in ["clean.eml", "occupied.eml"] {
+        fs::write(input.join(filename), b"Subject: clean\r\n\r\nbody").unwrap();
+    }
+    let checks = PublicationChecks {
+        after_staging: |_, _| panic!("staging"),
+        after_inspection: |_, _| panic!("destination inspection"),
+        after_destination_sync: |_, _| panic!("destination synchronization"),
+        read_existing: |_, _, _, _| panic!("existing copy read"),
+        existing_file_sync: |_, _| panic!("existing copy synchronization"),
+        filesystem: |_| panic!("publication filesystem lookup"),
+        probe: |_, _| panic!("publication probe"),
+        mount_access: |_| panic!("mount access probe"),
+        capability: |_| panic!("read-only capability probe"),
+        entry_creation_access: |_, _| panic!("creation access check"),
+    };
+    for mode in [RunMode::DryRun, RunMode::Create] {
+        let request = RunRequest::from_absolute(
+            vec![input.clone()],
+            crate::OutputLocation::Directory(output.clone()),
+            mode,
+        )
+        .unwrap();
+        let control = RunControl::default();
+        let plan = crate::destination::plan_with_leaf_observation(
+            crate::collect_sources(&request, &control).unwrap(),
+            &control,
+            false,
+        );
+        assert!(plan.records().iter().all(|record| matches!(
+            record.destination().unwrap().observation(),
+            crate::DestinationObservation::Unobserved
+        )));
+        let mut sink = NoDestination(0);
+        let outcome = run_inner(&request, &control, &mut sink, false, &checks).unwrap();
+        assert_eq!(sink.0, 2);
+        assert_eq!(outcome.counts().no_change(), 2);
+        assert_eq!(outcome.result(), crate::RunResult::Success);
+        assert_eq!(fs::read(&occupied).unwrap(), b"unrelated occupant");
+        assert_eq!(fs::read_dir(output.join("input")).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn removal_metadata_byte_budget_refuses_one_byte_over_without_consuming_the_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("source.eml");
+    fs::write(&input, EDIT_INPUT).unwrap();
+    let request = RunRequest::from_absolute(
+        vec![input],
+        crate::OutputLocation::BesideSource,
+        RunMode::DryRun,
+    )
+    .unwrap();
+    let control = RunControl::default();
+    let sources = crate::collect_sources(&request, &control).unwrap();
+    let plan = plan_destinations(sources, &control);
+    let SourcePreparation::Edited(source) = bind_source(&plan, 0, &control).unwrap() else {
+        panic!("expected edit")
+    };
+    // Hand-authored metadata: section "2", "application/pdf", "report.pdf".
+    let charge = 1 + 15 + 10;
+    let mut budget = RemovalBudget {
+        entries: 0,
+        bytes: MAX_REMOVAL_METADATA_BYTES - charge + 1,
+    };
+    let rejected = admit_metadata(&source, &control, &mut budget).unwrap_err();
+    assert_eq!(rejected.error().code(), ErrorCode::LimitExceeded);
+    assert!(rejected.error().detail().contains("Split the selection"));
+    assert_eq!(budget.entries, 0);
+    budget.bytes -= 1;
+    let admitted = admit_metadata(&source, &control, &mut budget).unwrap();
+    assert_eq!(admitted.removed.len(), 1);
+    assert_eq!(budget.bytes, MAX_REMOVAL_METADATA_BYTES);
 }

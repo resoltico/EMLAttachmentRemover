@@ -1,0 +1,18 @@
+Content-Type: multipart/mixed; boundary=B
+
+--B
+
+body
+--B
+Content-Disposition: attachment; filename=""
+
+file
+--B
+Content-Disposition: inline
+
+Retain between removals.
+--B
+Content-Disposition: attachment; filename="a b.txt"
+
+file
+--B--

@@ -50,7 +50,7 @@ fn replaced_destination_mirror_reports_a_wire_address_error_without_a_publicatio
     fs::create_dir(&source).unwrap();
     fs::create_dir_all(&mirror).unwrap();
     let message = source.join("a.eml");
-    let input = b"Content-Type: text/plain\r\n\r\nbody\r\n";
+    let input = include_bytes!("../../../tests/contract/mime/inputs/01-gmail-attachment.eml");
     fs::write(&message, input).unwrap();
     let request = RunRequest::from_absolute(
         vec![source],
@@ -84,7 +84,7 @@ fn replaced_destination_mirror_reports_a_wire_address_error_without_a_publicatio
     assert_eq!(fs::read_dir(sink.former).unwrap().count(), 0);
 }
 #[test]
-fn actual_dry_run_matches_hand_authored_native_path_and_fixed_receipt_golden() {
+fn actual_no_change_check_matches_hand_authored_native_path_and_outcome() {
     let root = root();
     let input = b"Content-Type: text/plain\r\n\r\nbody\r\n";
     assert_eq!(input.len(), 34);
@@ -102,42 +102,109 @@ fn actual_dry_run_matches_hand_authored_native_path_and_fixed_receipt_golden() {
         use std::os::windows::ffi::{OsStrExt, OsStringExt};
         let prefix: Vec<_> = req.working_directory.as_os_str().encode_wide().collect();
         let mut events = values(&bytes);
-        for field in ["source", "destination"] {
-            let raw = STANDARD
-                .decode(events[1][field]["native"]["base64"].as_str().unwrap())
-                .unwrap();
-            assert_eq!(raw.len() % 2, 0);
-            let wide: Vec<_> = raw
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-                .collect();
-            assert!(wide.starts_with(&prefix));
-            assert_eq!(wide[prefix.len()], 92);
-            let mut normalized: Vec<_> = r"\\?\C:\ROOT".encode_utf16().collect();
-            normalized.extend_from_slice(&wide[prefix.len()..]);
-            let native = std::ffi::OsString::from_wide(&normalized);
-            let encoded: Vec<_> = native.encode_wide().flat_map(u16::to_le_bytes).collect();
-            events[1][field]["native"]["base64"] = STANDARD.encode(encoded).into();
-        }
+        let raw = STANDARD
+            .decode(events[1]["source"]["native"]["base64"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(raw.len() % 2, 0);
+        let wide: Vec<_> = raw
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        assert!(wide.starts_with(&prefix));
+        assert_eq!(wide[prefix.len()], 92);
+        let mut normalized: Vec<_> = r"\\?\C:\ROOT".encode_utf16().collect();
+        normalized.extend_from_slice(&wide[prefix.len()..]);
+        let native = std::ffi::OsString::from_wide(&normalized);
+        let encoded: Vec<_> = native.encode_wide().flat_map(u16::to_le_bytes).collect();
+        events[1]["source"]["native"]["base64"] = STANDARD.encode(encoded).into();
         // Structural equality preserves the hand-authored protocol values while
         // normalization changes only the random temporary root.
-        let expected =
-            include_str!("../../../tests/contract/protocol/planned-create-windows.jsonl")
-                .replace("@VERSION@", env!("CARGO_PKG_VERSION"));
+        let expected = include_str!("../../../tests/contract/protocol/no-change-windows.jsonl")
+            .replace("@VERSION@", env!("CARGO_PKG_VERSION"));
         assert_eq!(events, values(expected.as_bytes()));
     }
     #[cfg(unix)]
     assert_eq!(
         actual,
-        include_str!("../../../tests/contract/protocol/planned-create-unix.jsonl")
+        include_str!("../../../tests/contract/protocol/no-change-unix.jsonl")
             .replace("@VERSION@", env!("CARGO_PKG_VERSION"))
     );
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
     assert_eq!(fs::read(root.path().join("a.eml")).unwrap(), input);
     root.close().unwrap();
 }
+#[test]
+fn actual_check_matches_both_hand_authored_plan_actions() {
+    let root = root();
+    let input = include_bytes!("../../../tests/contract/mime/inputs/01-gmail-attachment.eml");
+    let golden = include_bytes!("../../../tests/contract/mime/golden/01-gmail-attachment.eml");
+    let source = root.path().join("a.eml");
+    let copy = root.path().join("a.attachments-removed.eml");
+    fs::write(&source, input).unwrap();
+    let req = request(root.path(), RunMode::DryRun);
+    for existing in [false, true] {
+        if existing {
+            fs::write(&copy, golden).unwrap();
+        }
+        let mut sink = JsonSink::new(Vec::new());
+        let outcome = run(&req, &RunControl::default(), &mut sink).unwrap();
+        assert_eq!(outcome.result(), RunResult::Success);
+        let mut actual = values(&sink.into_inner());
+        #[cfg(unix)]
+        let expected = if existing {
+            include_str!("../../../tests/contract/protocol/planned-existing.jsonl")
+        } else {
+            include_str!("../../../tests/contract/protocol/planned-create-unix.jsonl")
+        };
+        #[cfg(windows)]
+        let expected = if existing {
+            include_str!("../../../tests/contract/protocol/planned-existing-windows.jsonl")
+        } else {
+            include_str!("../../../tests/contract/protocol/planned-create-windows.jsonl")
+        };
+        let expected = values(
+            expected
+                .replace("@VERSION@", env!("CARGO_PKG_VERSION"))
+                .as_bytes(),
+        );
+        #[cfg(windows)]
+        for key in ["source", "destination"] {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            use std::os::windows::ffi::OsStrExt;
+            let path = if key == "source" { &source } else { &copy };
+            let path = req.working_directory.join(path.file_name().unwrap());
+            let raw: Vec<_> = path
+                .as_os_str()
+                .encode_wide()
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            assert_eq!(actual[1][key]["native"]["base64"], STANDARD.encode(raw));
+            actual[1][key]["native"]["base64"] = expected[1][key]["native"]["base64"].clone();
+        }
+        if existing {
+            let identity = &mut actual[1]["existing_observation"]["identity"];
+            let reference = &expected[1]["existing_observation"]["identity"];
+            assert_eq!(identity["kind"], reference["kind"]);
+            let value = identity["value"].as_str().unwrap();
+            assert!(
+                value
+                    .split_once(':')
+                    .is_some_and(|(volume, file)| !volume.is_empty() && !file.is_empty())
+            );
+            identity["value"] = reference["value"].clone();
+        }
+        assert_eq!(actual, expected);
+        assert_eq!(fs::read(&source).unwrap(), input);
+        if existing {
+            assert_eq!(fs::read(&copy).unwrap(), golden);
+        } else {
+            assert!(!copy.exists());
+        }
+    }
+}
+
 #[test]
 fn actual_created_and_up_to_date_wire_fields_come_from_qualified_core_results() {
     let root = root();
@@ -176,7 +243,7 @@ fn actual_created_and_up_to_date_wire_fields_come_from_qualified_core_results() 
         #[cfg(unix)]
         assert_unix_result_golden(&events, status);
         assert_eq!(
-            fs::read(root.path().join("a.no-attachments.eml")).unwrap(),
+            fs::read(root.path().join("a.attachments-removed.eml")).unwrap(),
             golden
         );
         assert_eq!(fs::read(root.path().join("a.eml")).unwrap(), input);
@@ -259,21 +326,62 @@ fn actual_json_lines_keep_raw_unicode_separators_inside_strings() {
 }
 
 #[test]
-fn an_explicit_generated_copy_is_counted_even_without_work_items() {
+fn an_explicitly_named_reserved_file_is_admitted_without_a_destination() {
     let root = root();
-    let name = "a.no-attachments.eml";
-    fs::write(root.path().join(name), b"previous copy").unwrap();
-    let mut request = request(root.path(), RunMode::Create);
-    request.paths = vec![name.into()];
-    let mut sink = JsonSink::new(Vec::new());
-    let outcome = run(&request, &RunControl::default(), &mut sink).unwrap();
-    assert_eq!(outcome.result(), RunResult::Failure);
-    let output = String::from_utf8(sink.into_inner()).unwrap();
-    assert_eq!(
-        output,
-        include_str!("../../../tests/contract/protocol/skipped-explicit-copy.jsonl")
-            .replace("@VERSION@", env!("CARGO_PKG_VERSION"))
-    );
-    assert_eq!(fs::read(root.path().join(name)).unwrap(), b"previous copy");
-    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    for name in ["a.attachments-removed.eml", "a.no-attachments.eml"] {
+        let input = b"Subject: original\r\n\r\nbody";
+        fs::write(root.path().join(name), input).unwrap();
+        let mut request = request(root.path(), RunMode::Create);
+        request.paths = vec![name.into()];
+        let mut sink = JsonSink::new(Vec::new());
+        let outcome = run(&request, &RunControl::default(), &mut sink).unwrap();
+        assert_eq!(outcome.result(), RunResult::Success);
+        let wire = values(&sink.into_inner());
+        assert_eq!(wire[0]["skipped"]["reserved_name"], 0);
+        assert_eq!(wire[1]["status"], "no_change");
+        assert_eq!(wire[1]["source_bytes"], input.len());
+        assert!(wire[1]["destination"].is_null());
+        assert_eq!(wire[2]["counts"]["no_change"], 1);
+        assert_eq!(fs::read(root.path().join(name)).unwrap(), input);
+    }
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn interrupted_stream_accounts_for_an_already_settled_no_change() {
+    struct StopAfterFirst {
+        wire: JsonSink<Vec<u8>>,
+        stop: RunControl,
+    }
+    impl EventSink for StopAfterFirst {
+        fn emit(&mut self, event: Event<'_>) -> io::Result<()> {
+            let item = matches!(event, Event::Item(_));
+            self.wire.emit(event)?;
+            if item {
+                self.stop.request_stop();
+            }
+            Ok(())
+        }
+    }
+    let dir = root();
+    fs::write(dir.path().join("a.eml"), b"Subject: clean\n\nbody").unwrap();
+    let edit = include_bytes!("../../../tests/contract/mime/inputs/01-gmail-attachment.eml");
+    fs::write(dir.path().join("b.eml"), edit).unwrap();
+    let mut req = request(dir.path(), RunMode::Create);
+    req.paths.push("b.eml".into());
+    let control = RunControl::default();
+    let mut sink = StopAfterFirst {
+        wire: JsonSink::new(Vec::new()),
+        stop: control.clone(),
+    };
+    let outcome = run(&req, &control, &mut sink).unwrap();
+    assert_eq!(outcome.result(), RunResult::Interrupted);
+    let stream = values(&sink.wire.into_inner());
+    assert_eq!(stream.len(), 3);
+    assert_eq!(stream[1]["status"], "no_change");
+    assert_eq!(stream[2]["counts"]["no_change"], 1);
+    assert_eq!(stream[2]["counts"]["not_processed"], 1);
+    assert_eq!(stream[2]["counts"]["failed"], 0);
+    assert_eq!(stream[2]["result"], "interrupted");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
 }

@@ -30,8 +30,6 @@ fn facts() -> OutcomeFacts {
         },
         existing: None,
         error: None,
-        related_resources: true,
-        content_changed: false,
     }
 }
 fn display_name(filename: Option<&str>, reason: eml_core::RemovalReason, media: &str) -> String {
@@ -46,46 +44,9 @@ fn display_name(filename: Option<&str>, reason: eml_core::RemovalReason, media: 
 }
 
 #[test]
-fn counts_follow_mime_reasons_and_keep_non_attachment_changes() {
-    let body =
-        "Content-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: text/plain\n\nbody\n";
-    let attachment = "--b\nContent-Disposition: attachment; filename=x\n\nabc\n";
-    let other = "--b\nContent-Type: application/octet-stream\n\nabc\n";
-    for (part, tail, count) in [
-        ("", "", "0 attachments"),
-        (attachment, "end", "1 attachment and 1 other removal"),
-        ("", "end", "1 other removal"),
-        (other, "end", "2 other removals"),
-    ] {
-        let mail = format!("{body}{part}--b--\n{tail}");
-        let prepared = eml_core::prepare_message(mail.as_bytes(), &Default::default()).unwrap();
-        let removed = Removals::from_parts(prepared.removed());
-        assert_eq!(removed.counts(), count);
-        // Entity accounting includes its headers but excludes "--b\n" and framing LF.
-        assert_eq!(
-            removed.bytes,
-            (part.len().saturating_sub(5) + tail.len()) as u64
-        );
-        if !tail.is_empty() {
-            assert_eq!(
-                Outcome::from(&facts(), prepared.removed().len()),
-                Outcome::CopySaved
-            );
-        }
-    }
-    let related = b"Content-Type: multipart/related; boundary=b\n\n--b\nContent-Type: text/html\n\nbody\n--b\nContent-Type: image/png\n\nabc\n--b--\n";
-    let prepared = eml_core::prepare_message(related, &Default::default()).unwrap();
-    assert_eq!(
-        Removals::from_parts(prepared.removed()).counts(),
-        "1 other removal"
-    );
-}
-
-#[test]
 fn outcomes_preserve_qualified_rules_and_typed_failures() {
     let mut f = facts();
-    assert_eq!(Outcome::from(&f, 1), Outcome::CopySaved);
-    assert_eq!(Outcome::from(&f, 0), Outcome::CopiedAsIs);
+    assert_eq!(Outcome::from(&f), Outcome::CopySaved);
     f.result = ResultKind::Planned;
     f.publication = Publication::NotPublished;
     f.file_sync = None;
@@ -96,8 +57,15 @@ fn outcomes_preserve_qualified_rules_and_typed_failures() {
         failed_edge_index: None,
     };
     f.plan = Some(PlanAction::Create);
-    assert_eq!(Outcome::from(&f, 1), Outcome::Ready);
-    assert_eq!(Outcome::from(&f, 0), Outcome::NothingToRemove);
+    assert_eq!(Outcome::from(&f), Outcome::Ready);
+    let mut no_change = f.clone();
+    no_change.result = ResultKind::NoChange;
+    no_change.plan = None;
+    no_change.address = AddressState::NotChecked;
+    no_change.candidate_identity_known = false;
+    no_change.final_readback = None;
+    no_change.cleanup.state = CleanupState::NotNeeded;
+    assert_eq!(Outcome::from(&no_change), Outcome::NoChange);
     let good = facts();
     f.existing = Some(ExistingFacts {
         identity_known: true,
@@ -108,19 +76,19 @@ fn outcomes_preserve_qualified_rules_and_typed_failures() {
         namespace_sync: f.namespace_sync,
     });
     f.plan = Some(PlanAction::VerifyExisting);
-    assert_eq!(Outcome::from(&f, 1), Outcome::WillVerify);
+    assert_eq!(Outcome::from(&f), Outcome::WillVerify);
     f.result = ResultKind::Existing;
     f.plan = None;
     f.existing.as_mut().unwrap().file_sync = good.file_sync;
     f.existing.as_mut().unwrap().namespace_sync = good.namespace_sync;
-    assert_eq!(Outcome::from(&f, 1), Outcome::AlreadyExists);
+    assert_eq!(Outcome::from(&f), Outcome::AlreadyExists);
     f.result = ResultKind::Failed;
     f.error = Some(eml_core::ErrorCode::ExistingSyncFailed);
-    assert_eq!(Outcome::from(&f, 1), Outcome::NeedsChecking);
+    assert_eq!(Outcome::from(&f), Outcome::NeedsChecking);
     f.existing = None;
     for code in eml_core::ErrorCode::ALL {
         f.error = Some(*code);
-        let outcome = Outcome::from(&f, 1);
+        let outcome = Outcome::from(&f);
         assert_eq!(
             outcome,
             if *code == eml_core::ErrorCode::Interrupted {
@@ -135,75 +103,27 @@ fn outcomes_preserve_qualified_rules_and_typed_failures() {
     }
     f.publication = Publication::Unknown;
     f.error = Some(eml_core::ErrorCode::WriteFailed);
-    assert_eq!(Outcome::from(&f, 1), Outcome::Unknown);
+    assert_eq!(Outcome::from(&f), Outcome::Unknown);
     f.publication = Publication::Published;
-    assert_eq!(Outcome::from(&f, 1), Outcome::NeedsChecking);
+    assert_eq!(Outcome::from(&f), Outcome::NeedsChecking);
     f.result = ResultKind::Created;
-    assert_eq!(Outcome::from(&f, 1), Outcome::Unknown);
+    assert_eq!(Outcome::from(&f), Outcome::Unknown);
 }
 #[test]
-fn totals_sizes_and_unnamed_parts() {
-    for (n, expected) in [
-        (999, "999 B"),
-        (1000, "1.0 kB"),
-        (1_000_000, "1.0 MB"),
-        (1_000_000_000, "1.0 GB"),
-    ] {
-        assert_eq!(format_bytes(n), expected);
-    }
+fn attachment_totals_and_display_use_the_typed_facts() {
+    assert_eq!(attachment_count(2), "2 attachments");
     assert_eq!(
-        display_name(None, eml_core::RemovalReason::RelatedResource, "image/png"),
-        "Inline image"
+        display_name(None, eml_core::RemovalReason::Attachment, "image/png"),
+        "Attachment"
     );
     assert_eq!(
         display_name(
-            Some("photo.png"),
-            eml_core::RemovalReason::RelatedResource,
-            "image/png"
+            Some("invoice.pdf"),
+            eml_core::RemovalReason::Attachment,
+            "application/pdf"
         ),
-        "photo.png"
+        "invoice.pdf"
     );
-    for (content_type, expected) in [
-        ("Text/Calendar", "Calendar invite"),
-        ("application/pdf", "Other content"),
-    ] {
-        assert_eq!(
-            part_kind(eml_core::RemovalReason::NonBodyPart, content_type),
-            expected
-        );
-    }
-    let totals = BatchTotals::from(
-        [
-            (Outcome::Ready, 2, 1, 600),
-            (Outcome::CopySaved, 3, 2, 700),
-            (Outcome::Failed(eml_core::ErrorCode::Malformed), 0, 0, 0),
-            (Outcome::Unknown, 0, 0, 0),
-            (Outcome::AlreadyExists, 4, 3, 100),
-            (Outcome::NotProcessed, 0, 0, 0),
-        ]
-        .map(|(outcome, attachments, other, bytes)| {
-            (
-                Some(outcome),
-                Removals {
-                    attachments,
-                    other,
-                    bytes,
-                },
-            )
-        }),
-        0,
-    );
-    assert_eq!(
-        (
-            totals.emails,
-            totals.removals.attachments,
-            totals.removals.other,
-            totals.removals.bytes,
-            totals.problems()
-        ),
-        (6, 5, 3, 1300, 2)
-    );
-    assert_eq!(totals.count(Outcome::Ready), 1);
 }
 
 #[test]
@@ -216,7 +136,7 @@ fn unresolved_emails_have_no_invented_terminal_outcome() {
     f.result = ResultKind::Failed;
     f.publication = Publication::NotPublished;
     f.error = None;
-    assert_eq!(Outcome::from(&f, 0), Outcome::Unknown);
+    assert_eq!(Outcome::from(&f), Outcome::Unknown);
 }
 
 #[test]
@@ -229,7 +149,7 @@ fn field_whitespace_names_keep_decoded_spelling() {
     assert_eq!(
         display_name(
             Some("\u{2003}\u{00a0}"),
-            RemovalReason::RelatedResource,
+            RemovalReason::Attachment,
             "image/png"
         ),
         "\u{2003}\u{00a0}"
@@ -263,7 +183,7 @@ fn field_incomplete_qualification_does_not_invent_a_new_write() {
             failed_edge_index: None,
         },
     });
-    let outcome = Outcome::from(&existing, 1);
+    let outcome = Outcome::from(&existing);
     assert_eq!(outcome, Outcome::NeedsChecking);
     let meaning = classify(&existing);
     assert!(
@@ -301,7 +221,7 @@ fn completed_cleanup_with_a_native_error_is_not_reported_as_unconfirmed() {
     assert!(meaning.consequences.iter().any(|c| c.text()
         == "A temporary file was removed, but the system reported an error. See the details."));
     assert_eq!(
-        Outcome::from(&f, 0),
+        Outcome::from(&f),
         Outcome::Failed(eml_core::ErrorCode::CleanupFailed)
     );
 
@@ -441,16 +361,9 @@ fn represented_preexecution_failures_count_without_inventing_outcomes() {
 
 fn assert_headline(outcomes: &[Outcome], mode: HeadlineMode, verdict: &str, parts: &[&str]) {
     let totals = BatchTotals::from(
-        outcomes.iter().map(|o| {
-            (
-                Some(*o),
-                Removals {
-                    attachments: 1,
-                    other: 0,
-                    bytes: 100,
-                },
-            )
-        }),
+        outcomes
+            .iter()
+            .map(|o| (Some(*o), Removals { attachments: 1 })),
         0,
     );
     let headline = totals.headline(mode);
@@ -464,36 +377,17 @@ fn headline_check_removals() {
         &[Outcome::Ready],
         HeadlineMode::Check { total: Some(1) },
         "1 email",
-        &["1 ready", "1 attachment", "100 B would be removed"],
+        &["1 ready", "1 attachment"],
     );
 }
-#[test]
-fn headline_lists_other_removals_without_attachments() {
-    let totals = BatchTotals::from(
-        [(
-            Some(Outcome::Ready),
-            Removals {
-                attachments: 0,
-                other: 2,
-                bytes: 100,
-            },
-        )],
-        0,
-    );
-    assert_eq!(
-        totals
-            .headline(HeadlineMode::Check { total: Some(1) })
-            .parts,
-        ["1 ready", "2 other removals", "100 B would be removed"]
-    );
-}
+
 #[test]
 fn headline_check_plain_and_existing() {
     assert_headline(
-        &[Outcome::NothingToRemove, Outcome::WillVerify],
+        &[Outcome::NoChange, Outcome::WillVerify],
         HeadlineMode::Check { total: Some(2) },
         "2 emails",
-        &["1 with no attachments", "1 copy to verify"],
+        &["1 with no removable attachments", "1 copy to verify"],
     );
 }
 #[test]
@@ -505,29 +399,7 @@ fn headline_check_unknown_inventory() {
         &[],
     );
 }
-#[test]
-fn headline_done_counts_copied_as_is_in_verdict() {
-    assert_headline(
-        &[
-            Outcome::CopySaved,
-            Outcome::CopiedAsIs,
-            Outcome::AlreadyExists,
-            Outcome::Failed(eml_core::ErrorCode::Malformed),
-        ],
-        HeadlineMode::Done {
-            incomplete_create: false,
-        },
-        "Finished",
-        &[
-            "1 copy saved",
-            "1 copied as is",
-            "1 already existed",
-            "1 attachment",
-            "100 B removed",
-            "1 can’t be copied",
-        ],
-    );
-}
+
 #[test]
 fn headline_done_attention() {
     assert_headline(
@@ -577,20 +449,10 @@ fn headline_done_all_existing() {
 #[test]
 fn headline_stopped_omits_zero_counts() {
     assert_headline(
-        &[
-            Outcome::CopySaved,
-            Outcome::CopiedAsIs,
-            Outcome::NotProcessed,
-        ],
+        &[Outcome::CopySaved, Outcome::NotProcessed],
         HeadlineMode::Stopped,
         "Stopped",
-        &[
-            "1 copy saved",
-            "1 copied as is",
-            "1 attachment",
-            "100 B removed",
-            "1 not processed",
-        ],
+        &["1 copy saved", "1 attachment", "1 not processed"],
     );
     assert_headline(
         &[Outcome::NotProcessed],
@@ -633,24 +495,15 @@ fn headlines_count_failures_and_keep_existing_success() {
         } else {
             Outcome::CopySaved
         };
-        let items = std::iter::repeat_n(
-            (
-                Some(good),
-                Removals {
-                    attachments: 1,
-                    other: 0,
-                    bytes: 50,
-                },
+        let items = std::iter::repeat_n((Some(good), Removals { attachments: 1 }), 17).chain(
+            std::iter::repeat_n(
+                (
+                    Some(Outcome::Failed(eml_core::ErrorCode::Malformed)),
+                    Removals::default(),
+                ),
+                6,
             ),
-            17,
-        )
-        .chain(std::iter::repeat_n(
-            (
-                Some(Outcome::Failed(eml_core::ErrorCode::Malformed)),
-                Removals::default(),
-            ),
-            6,
-        ));
+        );
         let totals = BatchTotals::from(items, 0);
         let h = totals.headline(HeadlineMode::Done {
             incomplete_create: false,
@@ -744,14 +597,17 @@ fn failure_wording_preserves_the_specific_cause() {
     use eml_core::ErrorCode::*;
     for (code, label, guidance) in [
         (MailboxFile, "Several emails in a file", "mailbox export"),
-        (NoBody, "No text to keep", "no plain-text or HTML body"),
-        (Protected, "Protected content", "signed or encrypted"),
+        (NoSafeCopy, "No safe copy", "a surviving direct child"),
         (
-            UnsupportedMime,
-            "Unsupported format",
-            "unsupported structure",
+            TrailingContent,
+            "Trailing content",
+            "closing MIME delimiter",
         ),
-        (LimitExceeded, "Too large or complex", "deeply nested"),
+        (
+            LimitExceeded,
+            "Too large or complex",
+            "inspected MIME part or header",
+        ),
         (SourceNotRegular, "Not a file", "isn’t a regular file"),
         (
             SourceChanged,
@@ -766,7 +622,7 @@ fn failure_wording_preserves_the_specific_cause() {
         (
             DestinationCollision,
             "Duplicate copy name",
-            "Another email in this batch would get the same copy name",
+            "Another selected source reserves the same copy name",
         ),
         (
             SourceDestinationAlias,
@@ -816,11 +672,11 @@ fn summary_nouns_and_action_labels_preserve_counts_and_cleanup_state() {
         skipped_summary(eml_core::SkippedEntries {
             hidden: 2,
             link: 1,
-            generated_copy: 3,
+            reserved_name: 3,
             other_extension: 4
         })
         .unwrap(),
-        "Skipped 10: 2 hidden, 1 link, 3 existing copies, 4 not .eml"
+        "Skipped 10: 2 hidden, 1 link, 3 reserved filenames, 4 not .eml"
     );
     assert_eq!(Outcome::CopySaved.count_label(1), "1 copy saved");
     assert_eq!(Outcome::CopySaved.count_label(2), "2 copies saved");
@@ -997,9 +853,8 @@ fn headline_outcome_counts_partition_the_inventory() {
     use eml_core::ErrorCode;
     let outcomes = [
         Outcome::Ready,
-        Outcome::NothingToRemove,
+        Outcome::NoChange,
         Outcome::CopySaved,
-        Outcome::CopiedAsIs,
         Outcome::AlreadyExists,
         Outcome::WillVerify,
         Outcome::NeedsChecking,
@@ -1043,9 +898,8 @@ fn spoken_status_clauses_omit_visual_punctuation() {
     use eml_core::ErrorCode;
     let outcomes = [
         Outcome::Ready,
-        Outcome::NothingToRemove,
+        Outcome::NoChange,
         Outcome::CopySaved,
-        Outcome::CopiedAsIs,
         Outcome::AlreadyExists,
         Outcome::WillVerify,
         Outcome::NeedsChecking,

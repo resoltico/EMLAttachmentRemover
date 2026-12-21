@@ -52,7 +52,9 @@ with tempfile.TemporaryDirectory(prefix="eml-document-event-") as temporary:
     descriptor = os.open(arrival, os.O_RDWR | os.O_NONBLOCK)
     subprocess.run(["codesign", "--force", "--deep", "-s", "-", str(app)], check=True)
     subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
-    warmup, delivered = root / "Warmup.eml", root / "Delivered.eml"
+    originals = root / "messages"
+    originals.mkdir()
+    warmup, delivered = originals / "Warmup.eml", originals / "Delivered.eml"
     for path in (warmup, delivered):
         path.write_bytes(original)
 
@@ -86,7 +88,7 @@ with tempfile.TemporaryDirectory(prefix="eml-document-event-") as temporary:
             assert process.poll() is None, "The original GUI must own both requests"
             for path in (warmup, delivered):
                 assert path.read_bytes() == original, "Source bytes changed"
-                assert not path.with_name(path.stem + ".no-attachments.eml").exists()
+            assert set(originals.iterdir()) == {warmup, delivered}, "Unexpected entries after document delivery"
             print("native document event ok:", subprocess.check_output(["sw_vers", "-productVersion"], text=True).strip(), os.uname().machine)
         except BaseException:
             stderr.flush()

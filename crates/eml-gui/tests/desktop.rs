@@ -13,8 +13,6 @@ use std::{
 };
 const ATTACHMENT: &[u8] =
     include_bytes!("../../../tests/contract/mime/inputs/01-gmail-attachment.eml");
-const INLINE: &[u8] =
-    include_bytes!("../../../tests/contract/mime/inputs/02-outlook-related-image.eml");
 const PLAIN: &[u8] = b"Content-Type: text/plain\r\n\r\nbody\r\n";
 fn write(root: &Path, name: &str, bytes: &[u8]) -> PathBuf {
     let path = root.join(name);

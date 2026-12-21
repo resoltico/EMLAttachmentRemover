@@ -1,4 +1,4 @@
-# Protocol 2
+# Protocol 3
 
 The public `emlattachmentremover` CLI emits LF-delimited UTF-8 start/item/summary
 events with `--format json`. `--request` supplies the same public CLI contract.
@@ -9,11 +9,12 @@ events with the same `JsonSink`, without invoking or parsing the CLI.
 
 `--request FILE|-` accepts one complete EOF-terminated JSON document, at most 8 MiB.
 It cannot be combined with positional paths, `--output-dir` or `--dry-run`.
-All four top-level fields are required. The request must use protocol 2.
-Unknown or duplicate fields are rejected.
+All four top-level fields are required. The request must use protocol 3.
+Unknown or duplicate fields are rejected. Protocol 2 requests fail before native
+path admission or stream start. Read protocol 2 exports with matching tooling.
 
 ```json
-{"protocol":2,"paths":[{"encoding":"unix-bytes","base64":"bWVzc2FnZS5lbWw="}],"output_directory":null,"dry_run":true}
+{"protocol":3,"paths":[{"encoding":"unix-bytes","base64":"bWVzc2FnZS5lbWw="}],"output_directory":null,"dry_run":true}
 ```
 
 This checks `message.eml` relative to the CLI's captured working directory.
@@ -34,24 +35,33 @@ be nonempty. See [architecture](architecture.md) for collection limits.
 | Type | Required fields after `type` |
 |---|---|
 | `start` | `protocol`, `program`, `version`, `dry_run`, `total`, `collection_complete`, `skipped` |
-| `item` | `index`, `source`, `status`, `destination`, `source_bytes`, `copy_bytes`, `removed`, `stripped_fields`, `plan`, `publication`, `existing_observation`, `error` |
+| `item` | `index`, `source`, `status`, `destination`, `source_bytes`, `copy_bytes`, `retention`, `net_reduction_bytes`, `removed`, `stripped_fields`, `plan`, `publication`, `existing_observation`, `error` |
 | `summary` | `counts`, `interrupted`, `collection_complete`, `run_error`, `result` |
 
 `program` is `emlattachmentremover`. `version` is the workspace release version;
 human headers and CLI/GUI `--version` also include the full source revision when supplied.
-Counts contain `created`, `up_to_date`, `planned`, `failed`, `not_processed`.
-The `start.skipped` object records `hidden`, `link`, `generated_copy`, and
-`other_extension` counts. An explicit selection counts as `generated_copy` when
-its selected name has the reserved `.no-attachments.eml` suffix and resolves to
-a regular file. Repeated identical operands count once. Directories with that
-suffix are still walked, and missing or nonregular selections are still
-refused. If every selected path is skipped, the stream ends with `NO_INPUTS`.
+Counts contain `created`, `up_to_date`, `planned`, `no_change`, `failed`, and
+`not_processed`. `start.skipped` contains `hidden`, `link`, `reserved_name`, and
+`other_extension`. Only observed ordinary files with a reserved suffix are
+counted under `reserved_name`, and only on automatic scans. Explicit ordinary
+files are accepted and directories with either suffix are traversed.
+
+A `no_change` item is successful, including in an all-no-change request. Its
+`source_bytes` and `retention` are present. Its `destination`, `copy_bytes`,
+`net_reduction_bytes`, `plan`, `existing_observation`, and `error` are null.
+It has empty `removed` and `stripped_fields` arrays, with unattempted
+publication, synchronization and cleanup. It contributes once to `counts.no_change`.
+
+`retention` is null until classification is available. It then contains the
+counts `possible_resources`, `unknown_dispositions`, `filename_only` and
+`opaque_compounds`, plus the boolean `opaque_root`. Only direct children are
+counted. Opaque interiors are preserved without inspection. `removed[].bytes`
+counts the original entity bytes alone. `net_reduction_bytes` is original size
+minus verified copy size and includes removed framing and stale root fields.
 
 Check reports filesystem capability and creation-access refusals in phase
 `admission`. Create reports probe refusals in `admission`. A per-item refusal
-while acquiring a destination or staging a copy can use `stage`. A run-level
-Create publication probe failure includes `run_error.cleanup` in the same shape
-as an item cleanup receipt. If a probe or item leaves residual or unknown
+while acquiring a destination or staging a copy can use `stage`. An item publication probe failure includes its cleanup receipt. If a probe or item leaves residual or unknown
 cleanup, Create stops further writes in the affected bound directory for the
 run. The original item retains its result and cleanup receipt. Later items
 that need to write or synchronize there receive `CLEANUP_FAILED` in
@@ -82,13 +92,17 @@ and inconsistent state, counts, receipts or results.
 Item indices identify positions in the known work list, rather than argument or
 emission ordinals. They increase strictly within `start.total`; gaps are valid
 when admission prevents known inputs from starting. A collection-limit refusal
-or collection stop can have no item events. Unknown folder contents are never
+or collection stop can have no item events. Destination preflight charges source
+and hypothetical destination paths to a shared budget before MIME preparation.
+An `INPUT_LIMIT_EXCEEDED` admission failure can leave all known items
+`not_processed`, including sources that would otherwise settle as `no_change`.
+Unknown folder contents are never
 invented as work items. `collection_complete` separately records discovery state.
 
 When discovery cannot establish a selected root or exclude an unknown subtree,
 `summary.run_error.path` can identify the affected expression or entry. This
 optional field uses the same `display` and `native` shape as an item source.
-Older streams omit it. For example, a relative Unix selection `in` can produce
+For example, a relative Unix selection `in` can produce
 `"path":{"display":"in","native":{"encoding":"unix-bytes","base64":"aW4="}}`.
 The numeric OS cause stays in `detail` where available. A refused ordinary
 Windows device name, unsupported namespace, stream or known nonregular leaf is
@@ -105,7 +119,12 @@ their publication and cleanup receipts. Without a valid summary, a missing item
 record leaves its result unknown.
 
 Each JSON line includes one LF and is bounded by 64 MiB; total framed run storage
-stays below 256 MiB. Only byte 0x0A delimits records. U+0085/U+2028/U+2029 can occur
+stays below 256 MiB. A run admits 20,000 removal entries and 6 MiB of variable
+removal metadata before reporting and publishing an eligible candidate.
+`LIMIT_EXCEEDED` distinguishes an email that exceeds this limit on its own from
+an email that would exceed the accumulated run budget. Splitting a selection
+can recover the accumulated case. Only byte
+0x0A delimits records. U+0085/U+2028/U+2029 can occur
 inside JSON strings. Native output paths carry both lossy display text and
 lossless native encoding. Retain the native value for operations. Human output
 escapes Unicode Cc, Cf, Zl and Zp scalars as `<U+XXXX>`. Shared human path rendering exposes
@@ -160,9 +179,8 @@ allowed values; individual records carry the observed result and phase.
 | MAILBOX_FILE | prepare |
 | MALFORMED | prepare |
 | LIMIT_EXCEEDED | prepare |
-| PROTECTED | prepare |
-| UNSUPPORTED_MIME | prepare |
-| NO_BODY | prepare |
+| NO_SAFE_COPY | prepare |
+| TRAILING_CONTENT | prepare |
 | INTERNAL | prepare |
 | INPUT_ADMISSION_FAILED | admission/collection |
 | INPUT_LIMIT_EXCEEDED | admission/collection |
@@ -186,8 +204,8 @@ allowed values; individual records carry the observed result and phase.
 <!-- error-vocabulary:end -->
 
 `MAILBOX_FILE` refuses an mbox envelope containing several messages before writing.
-A single message with a From envelope remains supported. Removal reason
-`after_message_end` reports non-whitespace multipart epilogue bytes, with their
-actual byte count and section (empty for the outer root). These bytes have no
-MIME part type; their report type is `application/octet-stream`. Whitespace-only
-epilogues are omitted without a removal entry. Preambles are preserved.
+A single message with a From envelope remains supported. `NO_SAFE_COPY` refuses
+an edit with no direct absent- or inline-disposition survivor.
+`TRAILING_CONTENT` refuses an otherwise eligible edit when non-whitespace
+follows the outer closing MIME delimiter. The only removal reason is
+`attachment`. See the [MIME policy](mime.md).

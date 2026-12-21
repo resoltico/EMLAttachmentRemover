@@ -1,135 +1,46 @@
-# MIME preparation
+# MIME policy
 
-The reusable `eml_message::prepare_message` capability prepares immutable bytes,
-authorizes removal independently, and verifies exact expected bytes and retained
-structure. Retained text/plain and text/html payloads are never decoded or
-regenerated. Filesystem execution is separate; see the [architecture](architecture.md).
+Remove Attachments edits only the outer envelope of a message whose root is
+`multipart/mixed`. Check and Create inspect the same scope. An admitted root of
+any other type has no removable attachments under this operation.
 
-## Message admission
+Within an outer mixed envelope, one valid `Content-Disposition: attachment`
+on a direct child authorizes removal of that complete entity. A `Content-ID` or
+`Content-Location` header, even with an empty value, keeps that entity as a
+possible embedded resource. Inline parts, filename-only parts and parts with
+unrecognized dispositions also stay. If an edit would leave no direct child
+with an absent or inline disposition, it is refused as `NO_SAFE_COPY`.
+Attachment parameters must use valid tokens, quoted strings, or unambiguous
+[RFC 2231 continuations and encoding](https://www.rfc-editor.org/rfc/rfc2231.html).
+Invalid or conflicting attachment parameters cause a `MALFORMED` refusal.
 
-Each parsed message root, including retained identity-encoded forwarded messages,
-must contain at least one syntactically valid header field. Empty files,
-separator-only roots, orphan continuations and text or binary input without an
-initial header block return `MALFORMED` during preparation, without publishing a
-copy. A header appearing after an invalid first line does not rescue the input.
+Surviving MIME entities stay byte for byte, including nested mixed and related
+compounds, calendar alternatives, signed or encrypted wrappers, and forwarded
+messages. Their interiors are opaque. An attached wrapper that independently
+qualifies for removal is removed whole. HTML, its references and resource bytes
+are preserved as supplied. Mail clients may display the message differently and
+may fetch remote content according to their settings.
 
-Subject-only, extension-field-only and Content-Type-only exports are supported,
-including empty bodies and headers ending at EOF. CRLF, LF, CR and a single outer
-Unix `From ` envelope are accepted. A message root may begin with a UTF-8 BOM,
-an envelope, or a BOM immediately followed by an envelope. The prefix stays byte
-for byte, including at the root of an identity-encoded forwarded message.
-Refusals inside a retained forwarded message identify its enclosing part. The
-item error reports the failing MIME section when available and uses the
-enclosing forwarded part otherwise.
-Ordinary MIME parts can still omit fields;
-removable attachments and discarded related resources remain opaque. Body bytes,
-including binary and non-UTF-8 bytes, are preserved rather than validated.
+The outer mixed type, boundaries, order, preamble, closing delimiter and
+whitespace-only epilogue stay. Non-whitespace beyond the outer closing
+delimiter refuses an otherwise eligible edit as `TRAILING_CONTENT`. An opaque
+survivor's internal tail stays with it.
 
-This is a minimum structural admission rule, not whole-message RFC validation or
-semantic identification: arbitrary data that forms valid header syntax may still
-qualify. We do not require the originator/date fields specified by
-[RFC 5322 §3.6](https://www.rfc-editor.org/rfc/rfc5322#section-3.6), because incomplete
-exports are supported. MIME body parts have distinct header requirements; see
-[RFC 2046 §5.1](https://www.rfc-editor.org/rfc/rfc2046#section-5.1).
+For an edited root, the tool removes Content-Length, Lines, Content-MD5,
+DKIM-Signature, DomainKey-Signature, ARC-Seal, ARC-Message-Signature,
+ARC-Authentication-Results and X-MS-Has-Attach when present. The copy has no
+authenticity claim. A splice that would merge a bare CR and LF is refused.
+A no-change result performs no header cleanup or publication.
 
-## Retained body and removal policy
+Admission checks outer headers, BOM and single-message From envelopes,
+including known multi-message mailbox input. For outer mixed, it also checks
+the framing and headers needed to establish direct-entity spans. Limits include
+256 MiB per raw message, 10,000 inspected entities including the root, and
+separate field, header byte and parameter budgets. Opaque descendants do not
+count toward the inspected-entity limit.
 
-Text/plain and text/html in body position are retained byte-exact unless
-explicitly marked `attachment`. A filename from Content-Disposition `filename`
-or Content-Type `name`, including RFC 2231 forms, stays on retained text.
-Every message or embedded message root starts in body position. From a container
-in body position, all direct alternatives, the selected related root, and the
-first child of mixed or an unrecognised multipart subtype inherit that position.
-
-Named text elsewhere is removed as an attachment. Other ordinary non-root
-entities with a non-inline disposition are removed whole, including valid
-extension tokens such as `x-unknown`. A multipart/related selects its direct
-root by `start`, or its first child if `start` is absent. Other children are
-removed as related resources unless they are named text attachments.
-Identity-encoded message/rfc822 and message/global parts descend using the
-embedded root’s own rules; encoded or opaque forwards follow the non-body rule.
-
-Every other leaf is removed as a non-body part, including inline images outside
-related containers, text/calendar and delivery-status parts. A container without
-a retained body descendant collapses. Removal metadata describes the ordered
-decisions, so its byte totals need not equal the actual source-minus-copy saving.
-At least one supported text body must remain, or preparation returns `NoBody`
-without a copy.
-
-Signed/encrypted and protected signature/control content reached in body context
-is refused before descent. An attached protected entity or a protected entity
-inside an already removed related resource can instead be removed whole. A
-disposition on a top-level or embedded message root does not make that root an
-ordinary attachment.
-
-Retained-body `multipart/report` is refused with `UNSUPPORTED_MIME`: a body-only
-copy cannot preserve its required machine-readable parts. Attached reports and
-nonselected related reports remain opaque removable entities.
-
-Stale length/checksum fields are removed from changed retained ancestors, and
-stale authentication fields from changed message roots. Unchanged siblings retain
-their fields. If removing stale fields would join two retained line breaks into
-one CRLF, preparation returns `MALFORMED` without a copy. Independent source
-authorization and byte/structure verification must accept every prepared result.
-Retained HTML, remote references and mislabeled
-data inside text bodies are not sanitized; an attachment-free result is not a
-malware or safe-rendering assessment.
-
-## Mailbox and multipart framing
-
-An outer or embedded message with a `From ` envelope, including one preceded
-by a BOM, is refused as `MAILBOX_FILE` if it
-contains another `From ` line immediately after a blank line and immediately
-before a header field. Refusal happens before writing a copy. A single outer
-`From ` envelope is retained. This rule distinguishes mailbox containers from
-supported single-message exports without requiring a filename extension.
-
-Every retained multipart closing delimiter ends its content. Root and nested
-epilogues are omitted; non-whitespace bytes are independently authorized and
-reported as `after_message_end`. Whitespace-only epilogues produce no removal
-entry. Preambles remain exact, including hidden data. Text bodies, including
-uuencoded text, remain body text. The tool does not search retained body text or
-preambles for disguised attachments.
-
-A nested multipart's non-empty epilogue is omitted with its close-delimiter
-line break: RFC 2046's optional `CRLF epilogue` is one unit. The enclosing
-delimiter's own framing break terminates the retained close line. Transport
-padding stays exact. Empty nested epilogues retain both original framing breaks;
-root epilogues start after the close line's break. No line endings are normalized.
-The `after_message_end` byte count includes the entire omitted unit.
-
-## Unquoted parameter whitespace and comments
-
-Comments in structured MIME control fields are CFWS, including in unquoted
-parameter values. Outside CFWS is removed. Internal literal spaces and tabs are
-preserved; if an internal run contains only comments, one space separates the
-data fragments. Thus `boundary=B (tail)` means B, while B(comment)C means B C
-and cannot match delimiter BC. Comment text is never boundary or filename data.
-An internal tab is retained lexically and then fails structural printable-ASCII
-validation. Invalid structural comments are refused; invalid display values are
-ignored. The bounded comment-depth limit still produces LimitExceeded.
-
-Quoted strings and RFC 2231 percent-decoded values are not scanned again for
-comments. A quoted `"B (tail)"` or decoded B%28tail%29 can contain literal
-parentheses. These rules preserve the deliberate unquoted-space/8-bit lenience
-without allowing a comment to join two token fragments. They affect interpreted
-controls and display metadata; no source body bytes are rewritten.
-
-The structured-field convention is described by
-[RFC 2045 §5.1](https://www.rfc-editor.org/rfc/rfc2045#section-5.1).
-
-## Display encoded-word tolerance
-
-Filename metadata tolerates valid RFC 2047 B/Q word syntax even though RFC 2047
-formally excludes encoded words in MIME parameters. This is display tolerance,
-not a claim of whole-message RFC compliance. A word is at most 75 ASCII bytes;
-encoded-text excludes raw spaces, tabs and question marks. Q hex escapes and
-underscore-as-space are decoded. Invalid or undecodable words remain literal.
-Whitespace is suppressed only between two successfully decoded adjacent words,
-including folded linear whitespace after header unfolding. The scanner's
-lookahead is bounded even for long repeated unterminated prefixes.
-
-The independent verifier compares authorized source spans with the candidate in
-order, reparses the candidate to compare its structure, and checks that a second
-independent retention walk covers every byte of the candidate. A skipped byte
-fails the final check even if it produces no removal entry.
+The writer builds a candidate from authorized deletions. A separate verifier
+walks the expected retained source spans, checks exact bytes and parses the
+candidate's editable envelope. The result must classify as no-change on a
+second pass. Source observation and publication safeguards are described in the
+[filesystem threat model](threat-model.md).

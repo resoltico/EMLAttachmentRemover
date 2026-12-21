@@ -41,6 +41,7 @@ done
 printf 'Archives: %s\n' "$dist"
 ```
 
+The exact CLI archive smoke requires Python 3 and the MIME corpus.
 Run the exact-archive checks on the matching Mac. Set `dist` to the archive
 directory if you are using a different shell or Mac. The example selects Apple
 Silicon. On Intel set `mac_arch=x86_64` and `mac_macho_arch=x86_64`. Each
@@ -218,9 +219,24 @@ diagnostic build and smoke artifacts.
 
 The Release workflow smokes the exact Mac archives on `macos-15` and
 `macos-15-intel`, with native architecture, signature and source-identity
-checks. CLI smoke checks golden copies, byte-exact unchanged copies, expected
-refusals and original bytes. App smoke checks launch with operands and
-idle Quit without writing copies and rejects a `Helpers` directory.
+checks. CLI smoke checks independently curated edited copies, successful
+no-change results without output, typed refusals, and original bytes, file
+identity, modification time, POSIX permission mode and the Windows read-only
+attribute. It checks ordinary
+single-link output files, the workspace version, the full commit ID from a
+nonempty `EML_SOURCE_REVISION`, and LF-framed
+protocol 3 results. It compares the publication identity with the output
+file's native identity on POSIX and on Windows with CPython 3.12 or later.
+On older Windows Python or other Windows interpreters it validates the
+publication identity's shape. Each version probe and fixture invocation has
+a 60-second timeout. The version probe runs in its own empty temporary
+directory and fails if it leaves any entries there. Subprocess output
+spools to temporary files while the subprocess runs. After exit, smoke
+reads up to 1 KiB for version output or stderr and 256 KiB for fixture
+output including framing, plus a one-byte lookahead to detect excess.
+Diagnostic detail is limited to 2,048 characters. App smoke checks launch
+with operands and idle Quit without writing copies and rejects a `Helpers`
+directory.
 
 The floor smoke also runs a [native document-event probe](../scripts/smoke-macos-document-event.sh).
 It requires Python 3 and a separately built architecture-matched probe binary

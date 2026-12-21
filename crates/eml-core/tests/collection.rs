@@ -67,7 +67,7 @@ fn ordered_dfs_skips_only_walked_names_and_explicit_occurrences_own_entries() {
     let root = scratch();
     fs::create_dir_all(root.path().join("selected/nested")).unwrap();
     fs::create_dir_all(root.path().join("selected/.hidden")).unwrap();
-    fs::create_dir_all(root.path().join("selected/ignored.no-attachments.eml")).unwrap();
+    fs::create_dir_all(root.path().join("selected/ignored.attachments-removed.eml")).unwrap();
     for (path, body) in [
         ("selected/a.EML", "a"),
         ("selected/b.eml", "b"),
@@ -75,11 +75,11 @@ fn ordered_dfs_skips_only_walked_names_and_explicit_occurrences_own_entries() {
         ("selected/nested/d.txt", "not walked"),
         ("selected/.hidden/e.eml", "explicit hidden"),
         (
-            "selected/ignored.no-attachments.eml/inside.eml",
+            "selected/ignored.attachments-removed.eml/inside.eml",
             "not walked",
         ),
         ("selected/plain.txt", "explicit any suffix"),
-        ("selected/skip.no-attachments.eml", "not walked"),
+        ("selected/skip.attachments-removed.eml", "not walked"),
     ] {
         fs::write(root.path().join(path), body).unwrap();
     }
@@ -100,6 +100,7 @@ fn ordered_dfs_skips_only_walked_names_and_explicit_occurrences_own_entries() {
         [
             "selected/a.EML",
             "selected/b.eml",
+            "selected/ignored.attachments-removed.eml/inside.eml",
             "selected/nested/c.eml",
             "selected/plain.txt",
             "selected/.hidden/e.eml"
@@ -115,13 +116,14 @@ fn ordered_dfs_skips_only_walked_names_and_explicit_occurrences_own_entries() {
         [
             SourceOrigin::Walked,
             SourceOrigin::Walked,
+            SourceOrigin::Walked,
             SourceOrigin::Explicit,
             SourceOrigin::Explicit,
             SourceOrigin::Explicit
         ]
     );
-    assert_eq!(found.request_index(2), Some(1));
-    assert_eq!(found.items()[2].relative_path(), Path::new(""));
+    assert_eq!(found.request_index(3), Some(1));
+    assert_eq!(found.items()[3].relative_path(), Path::new(""));
     assert!(
         found
             .items()
@@ -243,11 +245,11 @@ fn scanning_hidden_subtrees_for_output_overlap_does_not_count_their_contents() {
     fs::create_dir(root.path().join("out")).unwrap();
     for name in [
         "mail.eml",
-        "copy.no-attachments.eml",
+        "copy.attachments-removed.eml",
         "notes.txt",
         ".hidden/mail.eml",
         ".hidden/.nested.eml",
-        ".hidden/copy.no-attachments.eml",
+        ".hidden/copy.attachments-removed.eml",
         ".hidden/notes.txt",
     ] {
         fs::write(root.path().join("selected").join(name), b"message").unwrap();
@@ -266,7 +268,7 @@ fn scanning_hidden_subtrees_for_output_overlap_does_not_count_their_contents() {
         eml_core::SkippedEntries {
             hidden: 1,
             link: 0,
-            generated_copy: 1,
+            reserved_name: 1,
             other_extension: 1,
         }
     );
@@ -295,7 +297,7 @@ fn largest_admitted_source_spelling_keeps_the_native_refusal() {
 
 #[test]
 fn explicit_output_checks_hidden_and_generated_branches_before_any_write() {
-    for branch in [".hidden", "generated.no-attachments.eml"] {
+    for branch in [".hidden", "generated.attachments-removed.eml"] {
         let root = scratch();
         fs::create_dir_all(root.path().join("selected").join(branch).join("output")).unwrap();
         fs::write(root.path().join("selected/a.eml"), b"owned source").unwrap();
@@ -626,10 +628,10 @@ fn actual_directory_entry_bound_accepts_exact_total_and_refuses_next_name() {
 }
 
 #[test]
-fn explicit_generated_copies_coalesce_only_repeated_operands() {
+fn explicitly_named_reserved_files_coalesce_only_repeated_operands() {
     let root = scratch();
     fs::write(root.path().join("mail.eml"), b"original").unwrap();
-    let copy = "mail.no-attachments.eml";
+    let copy = "mail.attachments-removed.eml";
     let other = "other.no-attachments.eml";
     fs::write(root.path().join(copy), b"copy").unwrap();
     fs::hard_link(root.path().join(copy), root.path().join(other)).unwrap();
@@ -637,21 +639,24 @@ fn explicit_generated_copies_coalesce_only_repeated_operands() {
     let req = request(root.path(), &[copy, "mail.eml", copy, other, other]);
     let found = collect_sources(&req, &RunControl::default()).unwrap();
     assert_eq!(found.state(), CollectionState::Collected);
-    assert_eq!(displays(&found), [PathBuf::from("mail.eml")]);
-    assert_eq!(found.skipped().generated_copy, 2);
-    assert_eq!(found.request_index(0), Some(1));
+    assert_eq!(
+        displays(&found),
+        [copy, "mail.eml", other].map(PathBuf::from)
+    );
+    assert_eq!(found.skipped().reserved_name, 0);
+    assert_eq!(found.request_index(0), Some(0));
 }
 
 #[test]
-fn explicit_generated_copy_suffix_does_not_skip_missing_operands() {
+fn explicit_reserved_name_suffix_does_not_skip_missing_operands() {
     let root = scratch();
     fs::write(root.path().join("mail.eml"), b"original").unwrap();
-    let missing = "missing.no-attachments.eml";
+    let missing = "missing.attachments-removed.eml";
     let req = request(root.path(), &["mail.eml", missing, missing]);
     let found = collect_sources(&req, &RunControl::default()).unwrap();
     assert_eq!(found.state(), CollectionState::InputAdmissionFailed);
     assert_eq!(displays(&found), ["mail.eml", missing].map(PathBuf::from));
-    assert_eq!(found.skipped().generated_copy, 0);
+    assert_eq!(found.skipped().reserved_name, 0);
     let CollectedObservation::Failed(error) = found.items()[1].observation() else {
         panic!("Expected a missing-source refusal");
     };
@@ -665,9 +670,9 @@ fn explicit_generated_copy_suffix_does_not_skip_missing_operands() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn explicit_generated_copy_suffix_does_not_skip_a_fifo() {
+fn explicit_reserved_name_suffix_does_not_skip_a_fifo() {
     let root = scratch();
-    let fifo = "pipe.no-attachments.eml";
+    let fifo = "pipe.attachments-removed.eml";
     rustix::fs::mkfifoat(
         rustix::fs::CWD,
         root.path().join(fifo),
@@ -679,7 +684,7 @@ fn explicit_generated_copy_suffix_does_not_skip_a_fifo() {
     let found = collect_sources(&req, &RunControl::default()).unwrap();
     assert_eq!(found.state(), CollectionState::Collected);
     assert!(found.collection_complete());
-    assert_eq!(found.skipped().generated_copy, 0);
+    assert_eq!(found.skipped().reserved_name, 0);
     assert_eq!(displays(&found), [fifo, "good.eml"].map(PathBuf::from));
     let CollectedObservation::Failed(error) = found.items()[0].observation() else {
         panic!("Expected a nonregular-source refusal");
@@ -740,55 +745,60 @@ fn hidden_and_dot_count_once_and_system_alone_is_eligible() {
 }
 
 #[test]
-fn explicitly_selected_directory_with_generated_copy_suffix_is_walked() {
+fn explicitly_selected_directory_with_reserved_name_suffix_is_walked() {
     let root = scratch();
-    let folder = "folder.no-attachments.eml";
-    let child = "folder.no-attachments.eml/mail.eml";
+    let folder = "folder.attachments-removed.eml";
+    let child = "folder.attachments-removed.eml/mail.eml";
     fs::create_dir(root.path().join(folder)).unwrap();
     fs::write(root.path().join(child), b"original").unwrap();
     let req = request(root.path(), &[folder]);
     let found = collect_sources(&req, &RunControl::default()).unwrap();
     assert_eq!(found.state(), CollectionState::Collected);
-    assert_eq!(found.skipped().generated_copy, 0);
+    assert_eq!(found.skipped().reserved_name, 0);
     assert_eq!(displays(&found), [PathBuf::from(child)]);
 }
 
 #[cfg(unix)]
 #[test]
-fn explicit_alias_skip_uses_selected_name_and_followed_kind() {
+fn explicit_alias_includes_reserved_name_and_followed_kind() {
     use std::os::unix::fs::symlink;
     let root = scratch();
     let path = root.path();
     fs::write(path.join("mail.eml"), b"original").unwrap();
-    fs::write(path.join("copy.no-attachments.eml"), b"copy").unwrap();
+    fs::write(path.join("copy.attachments-removed.eml"), b"copy").unwrap();
     fs::create_dir(path.join("folder")).unwrap();
     fs::write(path.join("folder/nested.eml"), b"nested").unwrap();
-    symlink("mail.eml", path.join("file-alias.no-attachments.eml")).unwrap();
-    symlink("copy.no-attachments.eml", path.join("copy-alias.eml")).unwrap();
-    let folder = "folder-alias.no-attachments.eml";
+    symlink("mail.eml", path.join("file-alias.attachments-removed.eml")).unwrap();
+    symlink("copy.attachments-removed.eml", path.join("copy-alias.eml")).unwrap();
+    let folder = "folder-alias.attachments-removed.eml";
     symlink("folder", path.join(folder)).unwrap();
     let req = request(
         path,
-        &["file-alias.no-attachments.eml", "copy-alias.eml", folder],
+        &[
+            "file-alias.attachments-removed.eml",
+            "copy-alias.eml",
+            folder,
+        ],
     );
     let found = collect_sources(&req, &RunControl::default()).unwrap();
     assert_eq!(found.state(), CollectionState::Collected);
-    assert_eq!(found.skipped().generated_copy, 1);
+    assert_eq!(found.skipped().reserved_name, 0);
     assert_eq!(
         displays(&found),
         [
+            "file-alias.attachments-removed.eml",
             "copy-alias.eml",
-            "folder-alias.no-attachments.eml/nested.eml"
+            "folder-alias.attachments-removed.eml/nested.eml"
         ]
         .map(PathBuf::from)
     );
 
-    let dangling = "dangling.no-attachments.eml";
+    let dangling = "dangling.attachments-removed.eml";
     symlink("missing.eml", path.join(dangling)).unwrap();
     let req = request(path, &[dangling]);
     let found = collect_sources(&req, &RunControl::default()).unwrap();
     assert_eq!(found.state(), CollectionState::InputAdmissionFailed);
-    assert_eq!(found.skipped().generated_copy, 0);
+    assert_eq!(found.skipped().reserved_name, 0);
     assert_eq!(displays(&found), [PathBuf::from(dangling)]);
     assert!(matches!(found.items()[0].observation(),
         CollectedObservation::Failed(error) if error.code() == ErrorCode::ReadFailed));
@@ -935,7 +945,7 @@ fn collection_reports_naturally_ordered_work_and_excluded_entries() {
         "b9999999999999999999999999999999999999999.eml",
         "b999999999999999999999999999999999999999.eml",
         ".hidden.eml",
-        "earlier.no-attachments.eml",
+        "earlier.attachments-removed.eml",
         "other.emlx",
     ] {
         fs::write(folder.join(name), b"Subject: Test\r\n\r\nBody").unwrap();
@@ -978,8 +988,44 @@ fn collection_reports_naturally_ordered_work_and_excluded_entries() {
         eml_core::SkippedEntries {
             hidden: 1,
             link: usize::from(cfg!(unix)),
-            generated_copy: 1,
+            reserved_name: 1,
             other_extension: 1,
         }
     );
+}
+
+#[test]
+fn automatic_scans_distinguish_reserved_regular_files_and_directories() {
+    let dir = scratch();
+    let folder = dir.path().join("in");
+    fs::create_dir(&folder).unwrap();
+    let output = dir.path().join("out");
+    fs::create_dir(&output).unwrap();
+    for (name, filename) in [
+        ("tree.no-attachments.eml", "previous.NO-ATTACHMENTS.EML"),
+        (
+            "tree.attachments-removed.eml",
+            "current.ATTACHMENTS-REMOVED.EML",
+        ),
+    ] {
+        let nested = folder.join(name);
+        fs::create_dir(&nested).unwrap();
+        fs::write(nested.join("source.eml"), b"Subject: nested\r\n\r\nbody").unwrap();
+        fs::write(folder.join(filename), b"Subject: reserved\r\n\r\nbody").unwrap();
+    }
+    for configured in [None, Some(output)] {
+        let mut req = request(dir.path(), &["in"]);
+        if let Some(output) = configured {
+            req.output = OutputLocation::Directory(output);
+        }
+        let found = collect_sources(&req, &RunControl::default()).unwrap();
+        assert_eq!(found.items().len(), 2);
+        assert_eq!(found.skipped().reserved_name, 2);
+        assert!(
+            found
+                .items()
+                .iter()
+                .all(|item| item.native_path().ends_with("source.eml"))
+        );
+    }
 }

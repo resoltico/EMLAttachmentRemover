@@ -3,17 +3,24 @@
 /// Batch promise shared by human interfaces.
 pub const ORIGINALS_UNCHANGED: &str = "Your originals are not changed.";
 
-/// Material consequence of the body-only policy; HTML references are not rewritten.
-pub const RELATED_RESOURCE_NOTICE: &str = "Inline images and other linked content were removed too. They may show as missing in the copy.";
-
-/// Consequence for a prepared candidate that has not been confirmed as published.
-pub const PREPARED_RELATED_RESOURCE_NOTICE: &str = "Inline images and other linked content will be removed too. They may show as missing in the copy.";
+/// Explain the bounded facts established by the shallow inspection.
+pub fn retention_notices(retention: crate::Retention) -> impl Iterator<Item = &'static str> {
+    [
+        (retention.opaque_root, "Only direct children of an outer multipart/mixed can be removed. This message’s body was preserved as supplied."),
+        (retention.opaque_compounds > 0, "Compound entities were kept intact. Their contents were not inspected."),
+        (retention.possible_resources > 0, "Possible embedded resources were kept because they have a Content-ID or Content-Location field."),
+        (retention.unknown_dispositions > 0, "Parts with unrecognized dispositions were kept."),
+        (retention.filename_only > 0, "Named parts without an attachment disposition were kept."),
+    ].into_iter().filter_map(|(present, notice)| present.then_some(notice))
+}
 /// A partial inventory does not establish an I/O failure or a complete email count.
 pub const COLLECTION_INCOMPLETE_NOTICE: &str = "Selection checking did not complete";
 
 /// Terminal result category supplied by the producer, not a capability.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResultKind {
+    /// Successful shallow inspection with no supported removals.
+    NoChange,
     /// Producer reports complete new-copy qualification.
     Created,
     /// Producer reports complete existing-copy qualification.
@@ -74,10 +81,6 @@ pub struct OutcomeFacts {
     pub existing: Option<ExistingFacts>,
     /// Known diagnostic category. Unknown transport codes remain unknown.
     pub error: Option<crate::ErrorCode>,
-    /// Whether the accepted metadata selected related resources.
-    pub related_resources: bool,
-    /// The candidate omits bytes even when no removal entry is reported.
-    pub content_changed: bool,
 }
 /// A deliberate per-item stop, independent of run-wide interruption and side effects.
 pub fn explicitly_interrupted(facts: &OutcomeFacts) -> bool {
@@ -86,6 +89,8 @@ pub fn explicitly_interrupted(facts: &OutcomeFacts) -> bool {
 /// Conservative semantic result shared by renderers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MeaningKind {
+    /// Successful shallow inspection with no supported removals.
+    NoChange,
     /// A new candidate is prepared only.
     Prepared,
     /// An existing candidate remains to be qualified.
@@ -194,11 +199,7 @@ pub struct OutcomeMeaning {
     pub removal_mode: RemovalMode,
     /// At most eight simultaneous consequences, in stable display order.
     pub consequences: Vec<Consequence>,
-    /// Related-resource notice appropriate to this exact qualification.
-    pub related_notice: Option<&'static str>,
 }
-/// Related resources verified absent from an existing matching copy.
-pub const EXISTING_RELATED_RESOURCE_NOTICE: &str = "The existing copy has no inline images or other linked content. They may show as missing in it.";
 /// Classify accepted display facts without granting any filesystem capability.
 pub fn classify(f: &OutcomeFacts) -> OutcomeMeaning {
     use crate::{AddressState, CleanupState, PlanAction};
@@ -226,6 +227,21 @@ pub fn classify(f: &OutcomeFacts) -> OutcomeMeaning {
         )
     });
     let kind = match f.result {
+        ResultKind::NoChange
+            if f.plan.is_none()
+                && f.publication == Publication::NotPublished
+                && f.address == AddressState::NotChecked
+                && !f.candidate_identity_known
+                && f.final_readback.is_none()
+                && f.existing.is_none()
+                && f.error.is_none()
+                && f.cleanup.state == CleanupState::NotNeeded
+                && cleanup_ok
+                && f.file_sync.is_none()
+                && f.namespace_sync.is_unattempted() =>
+        {
+            MeaningKind::NoChange
+        }
         ResultKind::Planned
             if f.publication == Publication::NotPublished
                 && f.error.is_none()
@@ -315,11 +331,6 @@ pub fn classify(f: &OutcomeFacts) -> OutcomeMeaning {
         kind,
         removal_mode,
         consequences,
-        related_notice: f.related_resources.then_some(match removal_mode {
-            RemovalMode::Removed => RELATED_RESOURCE_NOTICE,
-            RemovalMode::Absent => EXISTING_RELATED_RESOURCE_NOTICE,
-            RemovalMode::Selected => PREPARED_RELATED_RESOURCE_NOTICE,
-        }),
     }
 }
 
@@ -354,10 +365,9 @@ impl From<&crate::ItemResult<'_>> for OutcomeFacts {
             },
             existing: None,
             error: None,
-            related_resources: false,
-            content_changed: false,
         };
         match result {
+            ItemResult::NoChange(_) => facts.result = ResultKind::NoChange,
             ItemResult::Created(copy, _) => {
                 facts.result = ResultKind::Created;
                 facts.set_published(copy.publication());
@@ -403,14 +413,6 @@ impl From<&crate::ItemResult<'_>> for OutcomeFacts {
                 }
             }
         };
-        facts.content_changed = result
-            .metadata()
-            .is_some_and(|m| m.source_bytes != m.copy_bytes);
-        facts.related_resources = result.metadata().is_some_and(|data| {
-            data.removed
-                .iter()
-                .any(|part| part.reason == crate::RemovalReason::RelatedResource)
-        });
         facts
     }
 }
@@ -451,9 +453,9 @@ mod tests {
         );
         assert!(
             limit
-                .in_forwarded_message(Some("2".into()))
+                .in_mime_section(Some("2".into()))
                 .explanation()
-                .starts_with("The refusal concerns the forwarded message in part 2.")
+                .starts_with("The refusal concerns MIME part 2.")
         );
 
         let discovery = failed(ErrorCode::BindFailed).at_discovery(PathBuf::from("folder"));
@@ -555,8 +557,6 @@ mod tests {
             },
             existing: None,
             error: None,
-            related_resources: true,
-            content_changed: false,
         }
     }
     #[test]
@@ -707,10 +707,7 @@ mod tests {
         f.existing.as_mut().unwrap().namespace_sync = qualified.namespace_sync;
         assert_eq!(classify(&f).kind, MeaningKind::ExistingVerified);
         assert_eq!(classify(&f).removal_mode, RemovalMode::Absent);
-        assert_eq!(
-            classify(&f).related_notice,
-            Some(EXISTING_RELATED_RESOURCE_NOTICE)
-        );
+
         f.result = ResultKind::Failed;
         f.existing.as_mut().unwrap().file_sync = None;
         assert_eq!(classify(&f).kind, MeaningKind::ExistingMatched);
@@ -723,12 +720,10 @@ mod tests {
 pub enum Outcome {
     /// A checked copy has attachments to remove.
     Ready,
-    /// A checked message has no attachments.
-    NothingToRemove,
+    /// An inspected message has no supported removals.
+    NoChange,
     /// A qualified copy was saved with removals.
     CopySaved,
-    /// A qualified copy was saved unchanged.
-    CopiedAsIs,
     /// Matching existing bytes were qualified.
     AlreadyExists,
     /// An existing candidate awaits qualification.
@@ -742,31 +737,31 @@ pub enum Outcome {
     /// Failure before publication, with its semantic diagnostic.
     Failed(crate::ErrorCode),
 }
-impl Outcome {
-    /// Interpret independently qualified facts and the accepted removal count.
-    pub fn from(facts: &OutcomeFacts, removed: usize) -> Self {
+impl From<&OutcomeFacts> for Outcome {
+    fn from(facts: &OutcomeFacts) -> Self {
         if explicitly_interrupted(facts) {
             return Self::NotProcessed;
         }
         match classify(facts).kind {
-            MeaningKind::Prepared if removed > 0 || facts.content_changed => Self::Ready,
-            MeaningKind::Prepared => Self::NothingToRemove,
+            MeaningKind::Prepared => Self::Ready,
+            MeaningKind::NoChange => Self::NoChange,
             MeaningKind::Comparison => Self::WillVerify,
-            MeaningKind::Created if removed > 0 || facts.content_changed => Self::CopySaved,
-            MeaningKind::Created => Self::CopiedAsIs,
+            MeaningKind::Created => Self::CopySaved,
+
             MeaningKind::ExistingVerified => Self::AlreadyExists,
             MeaningKind::PublishedIncomplete | MeaningKind::ExistingMatched => Self::NeedsChecking,
             MeaningKind::PublicationUncertain | MeaningKind::Unestablished => Self::Unknown,
             MeaningKind::NotPublished => facts.error.map_or(Self::Unknown, Self::Failed),
         }
     }
+}
+impl Outcome {
     /// Short wording shared by every human renderer.
     pub fn label(self) -> &'static str {
         match self {
             Self::Ready => "Ready",
-            Self::NothingToRemove => "No attachments",
+            Self::NoChange => "No removable attachments",
             Self::CopySaved => "Copy saved",
-            Self::CopiedAsIs => "Copied as is",
             Self::AlreadyExists => "Copy already exists",
             Self::WillVerify => "Copy exists, will verify",
             Self::NeedsChecking => "Saved, needs checking",
@@ -798,10 +793,9 @@ impl Outcome {
     pub fn count_label(self, n: usize) -> String {
         let phrase = match self {
             Self::Ready => "ready",
-            Self::NothingToRemove => "with no attachments",
+            Self::NoChange => "with no removable attachments",
             Self::CopySaved if n == 1 => "copy saved",
             Self::CopySaved => "copies saved",
-            Self::CopiedAsIs => "copied as is",
             Self::AlreadyExists => "already existed",
             Self::WillVerify if n == 1 => "copy to verify",
             Self::WillVerify => "copies to verify",
@@ -818,8 +812,8 @@ impl Outcome {
     pub fn severity(self) -> Severity {
         match self {
             Self::Ready | Self::WillVerify => Severity::Pending,
-            Self::NothingToRemove | Self::NotProcessed => Severity::Neutral,
-            Self::CopySaved | Self::CopiedAsIs | Self::AlreadyExists => Severity::Success,
+            Self::NoChange | Self::NotProcessed => Severity::Neutral,
+            Self::CopySaved | Self::AlreadyExists => Severity::Success,
             Self::NeedsChecking | Self::Unknown => Severity::Attention,
             Self::Failed(_) => Severity::Failure,
         }
@@ -828,9 +822,7 @@ impl Outcome {
     pub fn explanation(self) -> &'static str {
         match self {
             Self::Ready => "These will be removed from the copy:",
-            Self::NothingToRemove | Self::CopiedAsIs => {
-                "Nothing to remove. The copy keeps the whole message."
-            }
+            Self::NoChange => "No removable attachments were found. No copy was made.",
             Self::WillVerify => {
                 "A copy with this name already exists. It will be checked, never replaced."
             }
@@ -860,21 +852,17 @@ fn failure(code: crate::ErrorCode) -> (&'static str, &'static str) {
             "Damaged email",
             "This email’s MIME structure is damaged or incomplete, so it can’t be copied safely.",
         ),
-        NoBody => (
-            "No text to keep",
-            "This email has no plain-text or HTML body, so a copy would be empty.",
+        NoSafeCopy => (
+            "No safe copy",
+            "A copy needs a surviving direct child with an absent or inline disposition.",
         ),
-        Protected => (
-            "Protected content",
-            "This email contains signed or encrypted content that can’t be changed safely.",
-        ),
-        UnsupportedMime => (
-            "Unsupported format",
-            "This email uses an unsupported structure.",
+        TrailingContent => (
+            "Trailing content",
+            "Data follows the outer closing MIME delimiter, so the email was preserved as supplied.",
         ),
         LimitExceeded => (
             "Too large or complex",
-            "This email is too deeply nested or has too many parts.",
+            "An inspected MIME part or header limit was exceeded.",
         ),
         ReadFailed | BindFailed => (
             "Can’t be read",
@@ -894,7 +882,7 @@ fn failure(code: crate::ErrorCode) -> (&'static str, &'static str) {
         ),
         DestinationCollision => (
             "Duplicate copy name",
-            "Another email in this batch would get the same copy name. Save the copies beside their originals or in a different folder.",
+            "Another selected source reserves the same copy name. Change the selection or save the copies beside their originals.",
         ),
         SourceDestinationAlias => (
             "Would overwrite original",
@@ -1013,22 +1001,12 @@ pub(super) fn operation_explanation(
         Context::Message(Refusal::HeaderSyntax { line }, Some(section)) => {
             let line = format_count(*line);
             format!(
-                "Line {line} of the forwarded message’s headers in part {section} isn’t a valid header, so this email can’t be copied safely."
+                "Line {line} of the headers in MIME part {section} isn’t a valid header, so this email can’t be copied safely."
             )
         }
-        Context::Message(Refusal::NotEmail | Refusal::Malformed, Some(section)) => {
-            format!(
-                "The forwarded message in part {section} is damaged or incomplete, so this email can’t be copied safely."
-            )
-        }
-        Context::Message(Refusal::MailboxFile, Some(section)) => {
-            format!(
-                "The forwarded message in part {section} contains several mailbox messages, so this email can’t be copied safely."
-            )
-        }
-        Context::Message(_, Some(section)) => {
+        Context::Message(refusal, Some(section)) if *refusal != Refusal::MessageTooLarge => {
             let remedy = Outcome::Failed(failure.code()).explanation();
-            format!("The refusal concerns the forwarded message in part {section}. {remedy}")
+            format!("The refusal concerns MIME part {section}. {remedy}")
         }
         Context::Message(Refusal::HeaderSyntax { line }, _) => {
             let line = format_count(*line);
@@ -1127,87 +1105,37 @@ pub(super) fn limit_headline(context: &crate::failure::FailureContext) -> String
     }
 }
 
-/// Human part kind; the MIME policy remains owned by message preparation.
-pub fn part_kind(reason: crate::RemovalReason, content_type: &str) -> &'static str {
-    match reason {
-        crate::RemovalReason::RelatedResource
-            if content_type
-                .get(..6)
-                .is_some_and(|s| s.eq_ignore_ascii_case("image/")) =>
-        {
-            "Inline image"
-        }
-        crate::RemovalReason::RelatedResource => "Inline resource",
-        crate::RemovalReason::NonBodyPart if content_type.eq_ignore_ascii_case("text/calendar") => {
-            "Calendar invite"
-        }
-        crate::RemovalReason::NonBodyPart => "Other content",
-        crate::RemovalReason::AfterMessageEnd => "Content after the email’s end",
-        crate::RemovalReason::Attachment => "",
-    }
-}
-/// An unnamed part is named by its kind, never its raw MIME type.
+/// The decoded name or the shared label for an unnamed attachment.
 pub fn part_name(part: &crate::RemovedPart) -> crate::display::DisplayText<'_> {
     part.filename.as_ref().map_or_else(
-        || {
-            let kind = part_kind(part.reason, &part.content_type);
-            crate::display::DisplayText::new(if kind.is_empty() { "Attachment" } else { kind })
-        },
+        || crate::display::DisplayText::new("Attachment"),
         crate::display::DisplayText::filename,
     )
 }
 /// Column heading for both attachments and other removed content.
 pub const REMOVALS: &str = "Removals";
-/// Counts and original section bytes, independent of copy size reduction.
+/// Attachment counts, independent of copy size reduction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Removals {
     /// Sections classified as attachments.
     pub attachments: usize,
-    /// Other removed sections, including multipart epilogues.
-    pub other: usize,
-    /// Total entity-content bytes across both categories.
-    pub bytes: u64,
 }
 impl Removals {
     /// Summarize in source order without changing the section evidence.
     pub fn from_parts(parts: &[crate::RemovedPart]) -> Self {
-        use crate::RemovalReason::*;
-        let mut counts = Self::default();
-        for part in parts {
-            match part.reason {
-                Attachment => counts.attachments += 1,
-                RelatedResource | NonBodyPart | AfterMessageEnd => counts.other += 1,
-            }
-            counts.bytes += part.bytes;
+        Self {
+            attachments: parts.len(),
         }
-        counts
     }
     /// Shared row, spoken and aggregate counts.
     pub fn counts(self) -> String {
-        if self.other == 0 {
-            return attachment_count(self.attachments);
-        }
-        let n = format_count(self.other);
-        let other = if self.other == 1 {
-            format!("{n} other removal")
-        } else {
-            format!("{n} other removals")
-        };
-        if self.attachments == 0 {
-            other
-        } else {
-            format!("{} and {other}", attachment_count(self.attachments))
-        }
+        attachment_count(self.attachments)
     }
     /// Fallback chip when individual names are unavailable.
     pub fn chip(counts: Option<Self>) -> String {
         match counts {
             None => "—".into(),
-            Some(Self {
-                attachments: 0,
-                other: 0,
-                ..
-            }) => "None".into(),
+            Some(Self { attachments: 0, .. }) => "None".into(),
             Some(counts) => counts.counts(),
         }
     }
@@ -1240,8 +1168,6 @@ impl BatchTotals {
             *totals.counts.entry(outcome).or_default() += 1;
             if matches!(outcome, Outcome::Ready | Outcome::CopySaved) {
                 totals.removals.attachments += parts.attachments;
-                totals.removals.other += parts.other;
-                totals.removals.bytes += parts.bytes;
             }
         }
         totals.emails += unprocessed;
@@ -1273,27 +1199,15 @@ impl BatchTotals {
     pub fn count(&self, outcome: Outcome) -> usize {
         self.counts.get(&outcome).copied().unwrap_or(0)
     }
-    /// Whether the run saved any new copy, including an unchanged message.
+    /// Whether the run saved any new copy, during the run.
     pub fn any_output(&self) -> bool {
-        self.count(Outcome::CopySaved) > 0 || self.count(Outcome::CopiedAsIs) > 0
+        self.count(Outcome::CopySaved) > 0
     }
     /// Whether any result has unconfirmed publication or qualification.
     pub fn has_attention(&self) -> bool {
         self.counts
             .keys()
             .any(|o| o.severity() == Severity::Attention)
-    }
-    /// Removal consequence for check-only or completed copy metadata.
-    pub fn removal_summary(&self, checking: bool) -> String {
-        format!(
-            "{} {}",
-            format_bytes(self.removals.bytes),
-            if checking {
-                "would be removed"
-            } else {
-                "removed"
-            }
-        )
     }
     /// Include whole-run collection/admission facts without presenting a partial count.
     pub fn run_headline(
@@ -1321,14 +1235,12 @@ impl BatchTotals {
     }
     /// Shared verdict and nonzero supporting facts for a settled batch.
     pub fn headline(&self, mode: HeadlineMode) -> Headline {
-        let checking = matches!(mode, HeadlineMode::Check { .. });
         let mut parts = Vec::new();
         for outcome in [
             Outcome::CopySaved,
-            Outcome::CopiedAsIs,
             Outcome::AlreadyExists,
             Outcome::Ready,
-            Outcome::NothingToRemove,
+            Outcome::NoChange,
             Outcome::WillVerify,
         ] {
             let count = self.count(outcome);
@@ -1336,11 +1248,8 @@ impl BatchTotals {
                 parts.push(outcome.count_label(count));
             }
         }
-        if self.removals.attachments + self.removals.other > 0 {
+        if self.removals.attachments > 0 {
             parts.push(self.removals.counts());
-        }
-        if self.removals.bytes > 0 {
-            parts.push(self.removal_summary(checking));
         }
         let remaining = self.count(Outcome::NotProcessed);
         if remaining > 0 {
@@ -1430,6 +1339,8 @@ pub mod fields {
     pub const SOURCE_BYTES: &str = "Source bytes";
     /// Copy bytes.
     pub const COPY_BYTES: &str = "Copy bytes";
+    /// Original size less verified copy size.
+    pub const NET_REDUCTION: &str = "Net size reduction";
     /// Technical diagnostic code.
     pub const CODE: &str = "Code";
     /// Technical diagnostic phase.
@@ -1481,11 +1392,9 @@ pub fn can_offer_copy(
         return false;
     }
     outcomes.into_iter().any(|outcome| match outcome {
-        Outcome::Failed(_) => false,
+        Outcome::Failed(_) | Outcome::NoChange => false,
         Outcome::Ready
-        | Outcome::NothingToRemove
         | Outcome::CopySaved
-        | Outcome::CopiedAsIs
         | Outcome::AlreadyExists
         | Outcome::WillVerify
         | Outcome::NeedsChecking
@@ -1736,7 +1645,7 @@ pub(crate) fn blocks_copy(error: Option<crate::ErrorCode>) -> bool {
             )
         )
 }
-/// Emails a create can act on, excluding established failures without pretending to predict success.
+/// Emails a create can act on, excluding established failures and no-change items without pretending to predict success.
 pub fn create_scope(
     total: usize,
     outcomes: impl IntoIterator<Item = Outcome>,
@@ -1749,7 +1658,7 @@ pub fn create_scope(
         total.saturating_sub(
             outcomes
                 .into_iter()
-                .filter(|o| matches!(o, Outcome::Failed(_)))
+                .filter(|o| matches!(o, Outcome::Failed(_) | Outcome::NoChange))
                 .count(),
         ),
     )
@@ -1805,14 +1714,18 @@ pub const LICENSES_FAILED: &str = "Couldn’t open bundled third-party notices."
 
 /// Summary of skipped discovery entries, absent when all counts are zero.
 pub fn skipped_summary(skipped: crate::SkippedEntries) -> Option<String> {
-    let count = skipped.hidden + skipped.link + skipped.generated_copy + skipped.other_extension;
+    let count = skipped.hidden + skipped.link + skipped.reserved_name + skipped.other_extension;
     if count == 0 {
         return None;
     }
     let parts: Vec<_> = [
         (skipped.hidden, "hidden", "hidden"),
         (skipped.link, "link", "links"),
-        (skipped.generated_copy, "existing copy", "existing copies"),
+        (
+            skipped.reserved_name,
+            "reserved filename",
+            "reserved filenames",
+        ),
         (skipped.other_extension, "not .eml", "not .eml"),
     ]
     .into_iter()

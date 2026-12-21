@@ -85,7 +85,7 @@ fn about_contents_and_actions_fit_display_scales() {
                 "Application icon",
                 eml_core::product::DISPLAY_NAME,
                 version.as_str(),
-                "Create body-only copies of EML messages.\nKeep original messages unchanged.",
+                "Remove identifiable attachments from EML messages.\nPreserve message content and originals.",
                 about.get_copyright().as_str(),
                 "Project website",
                 "Licenses",

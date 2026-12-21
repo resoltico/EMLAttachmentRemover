@@ -239,6 +239,8 @@ pub enum FailureEffect {
 /// The event borrows no output byte buffer and RunOutcome retains no item list.
 #[derive(Clone, Copy, Debug)]
 pub struct MessageMetadata<'a> {
+    /// Bounded observations about retained entities.
+    pub retention: crate::Retention,
     /// Original held-source length.
     pub source_bytes: u64,
     /// Verified candidate length.
@@ -247,6 +249,12 @@ pub struct MessageMetadata<'a> {
     pub removed: &'a [RemovedPart],
     /// Sorted unique stripped field names.
     pub stripped_fields: &'a [String],
+}
+impl MessageMetadata<'_> {
+    /// Source size less verified candidate size.
+    pub fn copy_size_reduction(&self) -> Option<u64> {
+        self.source_bytes.checked_sub(self.copy_bytes)
+    }
 }
 /// Read-only action, never a synchronization promise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -308,10 +316,21 @@ impl<'a> ItemFailure<'a> {
         self.existing.as_ref()
     }
 }
+/// Observed source facts for a successful inspection without a copy.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NoChange {
+    /// Original held-source length.
+    pub source_bytes: u64,
+    /// Bounded observations about retained entities.
+    pub retention: crate::Retention,
+}
+
 /// Exactly one terminal item result. Successful qualification values have private
 /// construction; a known destination never manufactures a publication result.
 #[derive(Debug)]
 pub enum ItemResult<'a> {
+    /// No supported removal and no destination action.
+    NoChange(NoChange),
     /// Qualified new publication.
     Created(CreatedCopy, MessageMetadata<'a>),
     /// Qualified byte-identical resynchronized existing copy.
@@ -322,18 +341,34 @@ pub enum ItemResult<'a> {
     Failed(Box<ItemFailure<'a>>),
 }
 impl<'a> ItemResult<'a> {
+    /// Observed source length, including no-change.
+    pub fn source_bytes(&self) -> Option<u64> {
+        match self {
+            Self::NoChange(facts) => Some(facts.source_bytes),
+            _ => self.metadata().map(|data| data.source_bytes),
+        }
+    }
+    /// Observed retained MIME facts, including no-change.
+    pub fn retention(&self) -> Option<crate::Retention> {
+        match self {
+            Self::NoChange(facts) => Some(facts.retention),
+            _ => self.metadata().map(|data| data.retention),
+        }
+    }
     /// Fully admitted immutable message metadata, when available.
     pub fn metadata(&self) -> Option<MessageMetadata<'a>> {
         match self {
             Self::Created(_, data) | Self::UpToDate(_, data) => Some(*data),
             Self::Planned(plan) => Some(plan.metadata()),
             Self::Failed(failure) => failure.metadata(),
+            Self::NoChange(_) => None,
         }
     }
 }
 /// Aggregate terminal accounting, computed once in the reusable workflow.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
+    pub(super) no_change: usize,
     pub(super) created: usize,
     pub(super) up_to_date: usize,
     pub(super) planned: usize,
@@ -341,6 +376,10 @@ pub struct Counts {
     pub(super) not_processed: usize,
 }
 impl Counts {
+    /// Successful inspections with no supported removals.
+    pub fn no_change(&self) -> usize {
+        self.no_change
+    }
     /// Successfully qualified new copies.
     pub fn created(&self) -> usize {
         self.created

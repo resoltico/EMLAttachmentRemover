@@ -4,7 +4,8 @@ use eml_core::fs::{
 };
 use eml_core::{Event, EventSink, OutputLocation, RunControl, RunMode, RunRequest, run};
 use std::{fs, io, path::Path};
-const MESSAGE: &[u8] = b"Content-Type: text/plain\r\n\r\nbody\r\n";
+const MESSAGE: &[u8] =
+    include_bytes!("../../../tests/contract/mime/inputs/01-gmail-attachment.eml");
 struct Sink;
 impl EventSink for Sink {
     fn emit(&mut self, _: Event<'_>) -> io::Result<()> {
@@ -28,7 +29,11 @@ fn originals_keep_their_bytes_and_mtime_after_create_refuse_and_stop() {
         fs::write(&source, MESSAGE).unwrap();
         let before = fs::metadata(&source).unwrap().modified().unwrap();
         if action == "refuse" {
-            fs::write(root.path().join("source.no-attachments.eml"), b"winner").unwrap();
+            fs::write(
+                root.path().join("source.attachments-removed.eml"),
+                b"winner",
+            )
+            .unwrap();
         }
         let control = RunControl::default();
         if action == "stop" {
@@ -42,13 +47,13 @@ fn originals_keep_their_bytes_and_mtime_after_create_refuse_and_stop() {
             "refuse" => {
                 assert_eq!(result.counts().failed(), 1);
                 assert_eq!(
-                    fs::read(root.path().join("source.no-attachments.eml")).unwrap(),
+                    fs::read(root.path().join("source.attachments-removed.eml")).unwrap(),
                     b"winner"
                 );
             }
             _ => {
                 assert!(result.interrupted());
-                assert!(!root.path().join("source.no-attachments.eml").exists());
+                assert!(!root.path().join("source.attachments-removed.eml").exists());
             }
         }
     }
@@ -229,7 +234,7 @@ fn a_changed_source_signature_is_refused_after_an_actual_read() {
         source.check_binding(),
         Err(BoundFileError::Changed)
     ));
-    assert!(!root.path().join("source.no-attachments.eml").exists());
+    assert!(!root.path().join("source.attachments-removed.eml").exists());
 }
 
 #[cfg(unix)]
@@ -349,7 +354,7 @@ fn moved_directory_address_is_refused_before_staging_or_child_observation() {
 }
 
 #[test]
-fn whitespace_after_end_is_silent_without_claiming_byte_identical_copy() {
+fn whitespace_after_end_keeps_the_no_change_result_without_a_copy() {
     let root = tempfile::tempdir().unwrap();
     let folder = fs::canonicalize(root.path()).unwrap();
     let input = folder.join("mail.eml");
@@ -359,16 +364,17 @@ fn whitespace_after_end_is_silent_without_claiming_byte_identical_copy() {
         RunRequest::from_absolute(vec![input], OutputLocation::BesideSource, RunMode::Create)
             .unwrap();
     let mut sink = SettledRows::default();
-    eml_core::run(&request, &RunControl::default(), &mut sink).unwrap();
+    let result = eml_core::run(&request, &RunControl::default(), &mut sink).unwrap();
+    assert_eq!(result.counts().no_change(), 1);
     assert!(sink.items[0].removed.is_empty());
     assert_eq!(
         sink.items[0].outcome(),
-        eml_core::vocabulary::Outcome::CopySaved
+        eml_core::vocabulary::Outcome::NoChange
     );
-    assert_eq!(
-        fs::read(folder.join("mail.no-attachments.eml")).unwrap(),
-        &original[..original.len() - 4]
-    );
+    assert!(sink.items[0].copy_bytes.is_none());
+    assert!(sink.items[0].destination.is_none());
+    assert!(!folder.join("mail.attachments-removed.eml").exists());
+    assert_eq!(fs::read(folder.join("mail.eml")).unwrap(), original);
 }
 
 #[cfg(unix)]
@@ -379,8 +385,8 @@ fn copies_keep_only_source_read_and_write_bits() {
     let folder = fs::canonicalize(root.path()).unwrap();
     for mode in [0o644, 0o640, 0o444, 0o755] {
         let source = folder.join(format!("{mode:o}.eml"));
-        let target = folder.join(format!("{mode:o}.no-attachments.eml"));
-        fs::write(&source, b"Subject: Mail\r\n\r\nBody\r\n").unwrap();
+        let target = folder.join(format!("{mode:o}.attachments-removed.eml"));
+        fs::write(&source, MESSAGE).unwrap();
         fs::set_permissions(&source, fs::Permissions::from_mode(mode)).unwrap();
         let request = RunRequest::from_absolute(
             vec![source.clone()],

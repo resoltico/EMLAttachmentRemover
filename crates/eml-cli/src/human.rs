@@ -66,9 +66,8 @@ impl<W: Write> EventSink for HumanSink<W> {
                 Event::Start(start) => self.checking = start.dry_run,
                 Event::Item(item) => {
                     let data = item.result.metadata();
-                    let parts = data.map_or(0, |d| d.removed.len());
                     self.items.push((
-                        Outcome::from(facts.as_ref().unwrap(), parts),
+                        Outcome::from(facts.as_ref().unwrap()),
                         data.map(|d| Removals::from_parts(d.removed))
                             .unwrap_or_default(),
                     ));
@@ -232,7 +231,7 @@ fn write_run_failure(
 fn write_item(writer: &mut impl Write, value: &eml_core::ItemEvent<'_>) -> io::Result<()> {
     let facts = OutcomeFacts::from(&value.result);
     let data = value.result.metadata();
-    let outcome = Outcome::from(&facts, data.map_or(0, |d| d.removed.len()));
+    let outcome = Outcome::from(&facts);
     let failure = match &value.result {
         eml_core::ItemResult::Failed(f) => Some(f.error()),
         _ => None,
@@ -269,17 +268,25 @@ fn write_item(writer: &mut impl Write, value: &eml_core::ItemEvent<'_>) -> io::R
             )?;
         }
     }
+    if let eml_core::ItemResult::NoChange(facts) = &value.result {
+        write!(writer, " · {}", format_bytes(facts.source_bytes))?;
+    }
     writeln!(writer)?;
     if let Some(data) = data {
         for part in data.removed {
             let name = eml_core::vocabulary::part_name(part);
-            let kind = eml_core::vocabulary::part_kind(part.reason, &part.content_type);
             write!(writer, "{:PATH_COLUMN$}{name}", "")?;
-            if !kind.is_empty() && part.filename.is_some() {
-                write!(writer, " ({kind})")?;
-            }
             writeln!(writer, " · {}", format_bytes(part.bytes))?;
         }
+    }
+    if let Some(reduction) = data.and_then(|data| data.copy_size_reduction()) {
+        writeln!(
+            writer,
+            "{:PATH_COLUMN$}{}: {}",
+            "",
+            fields::NET_REDUCTION,
+            format_bytes(reduction)
+        )?;
     }
     if let eml_core::ItemResult::Failed(failure) = &value.result {
         writeln!(
@@ -294,8 +301,10 @@ fn write_item(writer: &mut impl Write, value: &eml_core::ItemEvent<'_>) -> io::R
         }
         write_item_cleanup(writer, &facts.cleanup, failure.error().cleanup())?;
     }
-    if let Some(notice) = eml_core::vocabulary::classify(&facts).related_notice {
-        writeln!(writer, "{:PATH_COLUMN$}{notice}", "")?;
+    if let Some(retention) = value.result.retention() {
+        for notice in eml_core::vocabulary::retention_notices(retention) {
+            writeln!(writer, "{:PATH_COLUMN$}{notice}", "")?;
+        }
     }
     Ok(())
 }
@@ -407,8 +416,6 @@ mod tests {
                 native_code: None,
             },
             existing: None,
-            related_resources: false,
-            content_changed: false,
         };
         for (remaining, fail_flush) in [(Some(3), false), (None, true), (None, false)] {
             let mut sink = HumanSink::new(Writer {
@@ -503,7 +510,7 @@ mod tests {
         let text = String::from_utf8(sink.human.into_inner()).unwrap();
         assert_eq!(
             text.lines().last().unwrap(),
-            "Stopped · 1 copy saved · 1 copied as is · 1 attachment · 507 B removed · 1 not processed. Exit 130; interrupted"
+            "Stopped · 1 copy saved · 1 with no removable attachments · 1 attachment · 1 not processed. Exit 130; interrupted"
         );
     }
     fn root() -> tempfile::TempDir {
@@ -537,7 +544,7 @@ mod tests {
         let root = root();
         let input = b"Content-Type: text/plain\r\n\r\nbody\r\n";
         fs::write(root.path().join("a.eml"), input).unwrap();
-        fs::write(root.path().join("a.no-attachments.eml"), b"different").unwrap();
+        fs::write(root.path().join("a.attachments-removed.eml"), b"different").unwrap();
         let mut req = request(root.path(), RunMode::Create);
         req.paths.push(PathBuf::from("missing\u{2028}\u{1b}.eml"));
         let mut sink = HumanSink::new(Vec::new());
@@ -553,7 +560,7 @@ mod tests {
             "{text}"
         );
         assert_eq!(
-            fs::read(root.path().join("a.no-attachments.eml")).unwrap(),
+            fs::read(root.path().join("a.attachments-removed.eml")).unwrap(),
             b"different"
         );
         root.close().unwrap();

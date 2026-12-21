@@ -1,0 +1,29 @@
+From: sender@example.test
+To: receiver@example.test
+Date: Fri, 18 Dec 2026 10:00:00 +0000
+Subject: Forward using base64
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="TOP"
+
+--TOP
+Content-Type: text/plain; charset=utf-8
+
+The meeting is at noon.
+--TOP
+Content-Type: message/global
+Content-Transfer-Encoding: base64
+Content-Disposition: inline
+
+RnJvbTogc2VuZGVyQGV4YW1wbGUudGVzdA0KVG86IHJlY2VpdmVyQGV4YW1wbGUudGVzdA0KRGF0
+ZTogRnJpLCAxOCBEZWMgMjAyNiAxMDowMDowMCArMDAwMA0KU3ViamVjdDogQ2Fmw6kNCk1JTUUt
+VmVyc2lvbjogMS4wDQpDb250ZW50LVR5cGU6IG11bHRpcGFydC9taXhlZDsgYm91bmRhcnk9IkZX
+RCINCg0KLS1GV0QNCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbjsgY2hhcnNldD11dGYtOA0KDQpU
+aGUgbWVldGluZyBpcyBhdCBub29uLg0KLS1GV0QNCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbjsg
+bmFtZT0ibm90ZXMudHh0Ig0KQ29udGVudC1EaXNwb3NpdGlvbjogYXR0YWNobWVudDsgZmlsZW5h
+bWU9Im5vdGVzLnR4dCINCg0KU1lOVEhFVElDIERFVEFDSEFCTEUgRklMRQ0KLS1GV0QtLQ0K
+--TOP
+Content-Type: text/plain; name="notes.txt"
+Content-Disposition: attachment; filename="notes.txt"
+
+SYNTHETIC DETACHABLE FILE
+--TOP--

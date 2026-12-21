@@ -29,7 +29,12 @@ fn bind(path: &Path) -> BoundFile {
 fn prepared(root: &Path) -> PreparedSource {
     let file = bind(&root.join("source.eml"));
     let signature = file.initial_signature();
-    prepare_source(file, signature, &RunControl::default()).unwrap()
+    let eml_core::SourcePreparation::Edited(source) =
+        prepare_source(file, signature, &RunControl::default()).unwrap()
+    else {
+        panic!("expected edit")
+    };
+    *source
 }
 #[test]
 fn matching_golden_retains_the_actual_file_and_preserves_both_contents() {
