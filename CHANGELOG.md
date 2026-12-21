@@ -2,7 +2,22 @@
 
 ## [Unreleased]
 
+### Action required
+
+- Regenerate copies from original EML files. v13 removes only identifiable outer attachments and preserves surviving MIME entities, including resources, byte for byte.
+- Update copy consumers to look for `.attachments-removed.eml`. Earlier copies stay intact. Check and Create now succeed without a copy when no supported attachment can be removed.
+- Use protocol 3 for requests and reports. Handle `no_change`, nullable copy fields, retained-entity counts and `net_reduction_bytes`. [Protocol](docs/protocol.md)
+- Separate unexpected outer trailing content from messages before editing. The tool refuses an eligible edit when the outer closing delimiter is followed by non-whitespace.
+
+- Split selections that together exceed 6 MiB of removal metadata. An email that exceeds the limit on its own is refused even when selected alone.
+
+### Fixed
+
+- Folder scans walk directories with reserved copy suffixes and accept explicitly selected ordinary suffixed files. Only automatic scans skip ordinary files with those names.
+
 ### Contributors
+
+- Refresh Cargo locks and qualify releases against explicit edited, no-change and typed refusal outcomes.
 
 - Verify shared installer harnesses against the existing source pin. Native Windows tests require a live prior executable during an update.
 - Smoke-test the published installers by release tag on Linux and Windows.

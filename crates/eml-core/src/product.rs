@@ -25,7 +25,7 @@ fn version_text(version: &str, revision: Option<&str>) -> String {
     )
 }
 
-/// Canonical public CLI executable/command and protocol-2 program identity.
+/// Canonical public CLI executable/command and protocol-3 program identity.
 /// The desktop executable and bundle use the display name.
 pub const CLI_NAME: &str = "emlattachmentremover";
 
@@ -33,7 +33,7 @@ pub const CLI_NAME: &str = "emlattachmentremover";
 pub const DISPLAY_NAME: &str = "EML Attachment Remover";
 /// Shared description of the product's message and original-preservation capability.
 pub const PURPOSE: &str =
-    "Create body-only copies of EML messages.\nKeep original messages unchanged.";
+    "Remove identifiable attachments from EML messages.\nPreserve message content and originals.";
 /// Project source and documentation.
 pub const WEBSITE: &str = "https://github.com/resoltico/EMLAttachmentRemover";
 

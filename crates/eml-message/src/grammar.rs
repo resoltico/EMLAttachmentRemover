@@ -1,11 +1,13 @@
 //! MIME control grammar; shared immutable syntax, never policy eligibility.
 use crate::{PreparationError, Refusal, error};
 use base64::Engine;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Parameter {
     pub name: Vec<u8>,
     pub value: Option<Vec<u8>>,
+    quoted: bool,
 }
 #[derive(Clone, Debug)]
 pub(crate) struct Structured {
@@ -227,22 +229,6 @@ mod tests {
     }
 
     #[test]
-    fn content_identifier_requires_nonempty_delimiters_after_comments() {
-        assert_eq!(
-            identifier(br"(outer(inner\)escaped)) <mail@host> (tail)").unwrap(),
-            b"mail@host"
-        );
-        for invalid in [
-            b"<>".as_slice(),
-            b"<mail@host",
-            b"mail@host>",
-            b"<mail@host> extra",
-        ] {
-            assert!(identifier(invalid).is_err(), "{invalid:?}");
-        }
-    }
-
-    #[test]
     fn parameter_delimiters_respect_quote_comment_and_escape_context() {
         for first in [
             br"a=plain\".as_slice(),
@@ -262,8 +248,10 @@ fn parameter(piece: &[u8]) -> Parameter {
         return Parameter {
             name: Vec::new(),
             value: None,
+            quoted: false,
         };
     };
+    let mut quoted = false;
     let value = (|| -> Result<Vec<u8>, PreparationError> {
         cfws(piece, &mut cursor)?;
         if piece.get(cursor) != Some(&b'=') {
@@ -272,6 +260,7 @@ fn parameter(piece: &[u8]) -> Parameter {
         cursor += 1;
         cfws(piece, &mut cursor)?;
         if piece.get(cursor) == Some(&b'"') {
+            quoted = true;
             let mut bytes = piece[cursor + 1..].iter();
             let mut value = Vec::new();
             loop {
@@ -295,10 +284,11 @@ fn parameter(piece: &[u8]) -> Parameter {
     Parameter {
         name: name.to_ascii_lowercase(),
         value,
+        quoted,
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Form {
     Plain,
     Extended,
@@ -328,99 +318,152 @@ pub(crate) struct DecodedParameter {
     pub bytes: Vec<u8>,
     pub charset: Option<Vec<u8>>,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParameterUse {
+    Display,
+    Boundary,
+    Attachment,
+}
+
+/// Validate a direct attachment disposition before its token can authorize deletion.
+pub(crate) fn validate_attachment(field: &Structured) -> Result<(), PreparationError> {
+    let mut groups = BTreeMap::<&[u8], Vec<&Parameter>>::new();
+    for parameter in &field.parameters {
+        let value = parameter.value.as_deref().ok_or_else(malformed)?;
+        let valid = if parameter.quoted {
+            std::str::from_utf8(value).is_ok()
+                && value.iter().all(|&b| b == b'\t' || (b >= 32 && b != 127))
+        } else {
+            !value.is_empty() && value.iter().copied().all(token)
+        };
+        if !valid {
+            return Err(malformed());
+        }
+        let attribute = parameter.name.split(|&b| b == b'*').next().unwrap();
+        if attribute.is_empty() {
+            return Err(malformed());
+        }
+        groups.entry(attribute).or_default().push(parameter);
+    }
+    for (attribute, parameters) in groups {
+        assemble_parameter(parameters, attribute, ParameterUse::Attachment)?;
+    }
+    Ok(())
+}
+
 /// Returns chosen octets and optional display charset; structural octets are never transcoded.
 pub(crate) fn parameter_value(
     parameters: &[Parameter],
     attribute: &[u8],
     structural: bool,
 ) -> Result<Option<DecodedParameter>, PreparationError> {
-    let mut chosen: Option<Form> = None;
-    let mut plain: Option<Option<Vec<u8>>> = None;
-    let mut segments: Vec<(usize, bool, Option<Vec<u8>>)> = Vec::new();
-    let mut duplicate = false;
+    assemble_parameter(
+        parameters,
+        attribute,
+        if structural {
+            ParameterUse::Boundary
+        } else {
+            ParameterUse::Display
+        },
+    )
+}
+
+fn assemble_parameter<'a>(
+    parameters: impl IntoIterator<Item = &'a Parameter>,
+    attribute: &[u8],
+    usage: ParameterUse,
+) -> Result<Option<DecodedParameter>, PreparationError> {
+    let mut chosen = None;
+    let mut segments = BTreeMap::new();
     for parameter in parameters {
         let Some(suffix) = parameter.name.strip_prefix(attribute) else {
             continue;
         };
-        let Some((form, segment, starred)) = parameter_form(suffix)? else {
+        let Some((form, index, starred)) = parameter_form(suffix)? else {
+            if usage == ParameterUse::Attachment {
+                return Err(malformed());
+            }
             continue;
         };
-        if let Some(previous) = &chosen {
-            if previous != &form {
-                if structural {
-                    return Err(malformed());
-                } else {
-                    continue;
-                }
-            }
-        } else {
-            chosen = Some(form.clone());
+        if usage == ParameterUse::Attachment
+            && (starred && parameter.quoted
+                || suffix.starts_with(b"*0") && suffix.get(2).is_some_and(u8::is_ascii_digit))
+        {
+            return Err(malformed());
         }
-        if form == Form::Plain || form == Form::Extended {
-            if plain.is_some() {
-                duplicate = true;
-            } else {
-                plain = Some(parameter.value.clone());
+        if chosen.get_or_insert(form) != &form {
+            if usage != ParameterUse::Display {
+                return Err(malformed());
             }
-        } else if segments.iter().any(|(i, _, _)| *i == segment) {
-            duplicate = true;
-        } else {
-            segments.push((segment, starred, parameter.value.clone()));
+            continue;
+        }
+        match segments.entry(index) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert((starred, parameter));
+            }
+            std::collections::btree_map::Entry::Occupied(_) if usage != ParameterUse::Display => {
+                return Err(malformed());
+            }
+            std::collections::btree_map::Entry::Occupied(_) => {}
         }
     }
-    if structural && duplicate {
-        return Err(malformed());
-    }
-    let Some(form) = chosen else {
+    if segments.is_empty() {
         return Ok(None);
-    };
-    let assemble = || -> Result<DecodedParameter, PreparationError> {
-        let values = if form == Form::Continuation {
-            let mut values = segments.clone();
-            values.sort_by_key(|(i, _, _)| *i);
-            if values
-                .iter()
-                .enumerate()
-                .any(|(expected, (actual, _, _))| expected != *actual)
+    }
+    match decode_segments(segments, usage) {
+        Ok(value) => Ok(Some(value)),
+        Err(failure) if usage != ParameterUse::Display => Err(failure),
+        Err(_) => Ok(None),
+    }
+}
+
+fn decode_segments(
+    segments: BTreeMap<usize, (bool, &Parameter)>,
+    usage: ParameterUse,
+) -> Result<DecodedParameter, PreparationError> {
+    let mut output = Vec::new();
+    let mut charset = None;
+    for (expected, (index, (starred, parameter))) in segments.into_iter().enumerate() {
+        if index != expected {
+            return Err(malformed());
+        }
+        let mut bytes = parameter.value.as_deref().ok_or_else(malformed)?;
+        if index == 0 && starred {
+            let mut fields = bytes.splitn(3, |&b| b == b'\'');
+            let charset_label = fields.next().unwrap();
+            let language = fields.next().ok_or_else(malformed)?;
+            bytes = fields.next().ok_or_else(malformed)?;
+            if usage == ParameterUse::Attachment
+                && (!charset_label.iter().copied().all(attribute_char)
+                    || !language
+                        .iter()
+                        .all(|b| b.is_ascii_alphanumeric() || *b == b'-'))
             {
                 return Err(malformed());
             }
-            values
-        } else {
-            vec![(0, form == Form::Extended, plain.flatten())]
-        };
-        let mut output = Vec::new();
-        let mut charset = None;
-        for (index, starred, bytes) in values {
-            let mut bytes = bytes.ok_or_else(malformed)?;
-            if index == 0 && starred {
-                let first = bytes
-                    .iter()
-                    .position(|b| *b == b'\'')
-                    .ok_or_else(malformed)?;
-                let second = bytes[first + 1..]
-                    .iter()
-                    .position(|b| *b == b'\'')
-                    .map(|n| n + first + 1)
-                    .ok_or_else(malformed)?;
-                charset = Some(bytes[..first].to_vec());
-                bytes = bytes[second + 1..].to_vec();
+            charset = Some(charset_label.to_vec());
+        }
+        if starred {
+            if usage == ParameterUse::Attachment
+                && !bytes.iter().all(|&b| b == b'%' || attribute_char(b))
+            {
+                return Err(malformed());
             }
-            output.extend(if starred { percent(&bytes)? } else { bytes });
+            output.extend(percent(bytes)?);
+        } else {
+            output.extend_from_slice(bytes);
         }
-        if structural && output.iter().any(|b| !(32..=126).contains(b)) {
-            return Err(malformed());
-        }
-        Ok(DecodedParameter {
-            bytes: output,
-            charset,
-        })
-    };
-    match assemble() {
-        Ok(value) => Ok(Some(value)),
-        Err(failure) if structural => Err(failure),
-        Err(_) => Ok(None),
     }
+    if usage == ParameterUse::Boundary && output.iter().any(|b| !(32..=126).contains(b)) {
+        return Err(malformed());
+    }
+    Ok(DecodedParameter {
+        bytes: output,
+        charset,
+    })
+}
+fn attribute_char(byte: u8) -> bool {
+    token(byte) && !matches!(byte, b'*' | b'\'' | b'%')
 }
 fn parameter_form(suffix: &[u8]) -> Result<Option<(Form, usize, bool)>, PreparationError> {
     let value = if suffix.is_empty() {
@@ -453,29 +496,7 @@ fn parameter_form(suffix: &[u8]) -> Result<Option<(Form, usize, bool)>, Preparat
     };
     Ok(Some(value))
 }
-pub(crate) fn identifier(value: &[u8]) -> Result<Vec<u8>, PreparationError> {
-    let mut cursor = 0;
-    cfws(value, &mut cursor)?;
-    if value.get(cursor) != Some(&b'<') {
-        return Err(malformed());
-    }
-    let start = cursor + 1;
-    let length = value[start..]
-        .iter()
-        .take_while(|&&b| (33..=126).contains(&b) && !b"<>".contains(&b))
-        .count();
-    let end = start + length;
-    if length == 0 || value.get(end) != Some(&b'>') {
-        return Err(malformed());
-    }
-    let id = value[start..end].to_vec();
-    cursor = end + 1;
-    cfws(value, &mut cursor)?;
-    if cursor != value.len() {
-        return Err(malformed());
-    }
-    Ok(id)
-}
+
 pub(crate) fn transfer(value: &[u8]) -> Result<String, PreparationError> {
     let parsed = structured(value, false, &mut 0)?;
     if !parsed.parameters.is_empty() {
@@ -642,7 +663,7 @@ pub(crate) fn display_name(
 }
 
 #[test]
-fn media_tokens_and_comment_nesting_enforce_inclusive_bounds() {
+fn media_tokens_enforce_inclusive_bounds() {
     for (major, minor) in [(127, 1), (1, 127)] {
         let value = format!("{}/{}", "a".repeat(major), "b".repeat(minor));
         assert_eq!(
@@ -660,15 +681,6 @@ fn media_tokens_and_comment_nesting_enforce_inclusive_bounds() {
             })
         ));
     }
-    let with_comment = |depth: usize| format!("{}{}<x@y>", "(".repeat(depth), ")".repeat(depth));
-    assert_eq!(identifier(with_comment(32).as_bytes()).unwrap(), b"x@y");
-    assert!(matches!(
-        identifier(with_comment(33).as_bytes()),
-        Err(PreparationError::Refused {
-            kind: Refusal::LimitExceeded,
-            ..
-        })
-    ));
 }
 
 #[test]
@@ -726,4 +738,32 @@ fn parameter_comment_scan_accepts_exactly_the_nesting_limit() {
             ..
         })
     ));
+}
+
+#[test]
+fn display_forms_follow_first_occurrence_without_duplicate_fallback() {
+    let metadata = |parameters: &str| {
+        let field = structured(format!("inline; {parameters}").as_bytes(), false, &mut 0).unwrap();
+        let media = structured(b"text/plain", true, &mut 0).unwrap();
+        display_name(Some(&field), &media)
+            .unwrap()
+            .map(|name| name.to_string_lossy().into_owned())
+    };
+    for (parameter, expected) in [
+        ("filename=first; filename=second", Some("first")),
+        ("filename=first; filename*=UTF-8''second", Some("first")),
+        ("filename*=UTF-8''first; filename=second", Some("first")),
+        (
+            "filename*1=tail; filename=later; filename*0=head",
+            Some("headtail"),
+        ),
+        (
+            "filename*0=first; filename*0=other; filename*1=tail",
+            Some("firsttail"),
+        ),
+        ("filename*=UTF-8''bad%XX; filename=valid", None),
+        ("filename*1=gap; filename=valid", None),
+    ] {
+        assert_eq!(metadata(parameter).as_deref(), expected, "{parameter}");
+    }
 }

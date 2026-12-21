@@ -3,4 +3,8 @@ Content-Type: multipart/mixed; boundary=B
 --B
 
 body
+--B
+Content-Disposition: inline
+
+Retain between removals.
 --B--

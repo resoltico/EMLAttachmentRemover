@@ -14,16 +14,15 @@ fn hand_authored_records_decode_without_the_producer() {
 }
 
 #[test]
-fn discovery_path_is_additive_to_protocol_two_run_errors() {
+fn discovery_path_can_be_present_or_absent_in_run_errors() {
     #[derive(serde::Deserialize)]
-    struct LegacySummary {
+    struct SummaryProjection {
         run_error: eml_protocol::records::ErrorRecord,
     }
     let mut summary = created().pop().unwrap();
     summary["result"] = "failure".into();
     summary["collection_complete"] = false.into();
-    summary["counts"] =
-        serde_json::json!({"created":0,"failed":0,"planned":0,"up_to_date":0,"not_processed":1});
+    summary["counts"] = serde_json::json!({"no_change":0,"created":0,"failed":0,"planned":0,"up_to_date":0,"not_processed":1});
     summary["run_error"] = serde_json::json!({"code":"BIND_FAILED","phase":"admission","section":null,"cleanup":null,"detail":"Directory enumeration failed (OS error 5)"});
     for present in [false, true] {
         if present {
@@ -31,7 +30,7 @@ fn discovery_path_is_additive_to_protocol_two_run_errors() {
         }
         let bytes = serde_json::to_vec(&summary).unwrap();
         assert_eq!(
-            serde_json::from_slice::<LegacySummary>(&bytes)
+            serde_json::from_slice::<SummaryProjection>(&bytes)
                 .unwrap()
                 .run_error
                 .code,
@@ -119,7 +118,7 @@ fn every_known_field_is_required_across_all_scenarios_including_present_nullable
         }
     }
     assert_eq!(
-        scenarios, 26,
+        scenarios, 27,
         "Every shared hand-authored scenario must be discovered"
     );
 }
@@ -161,13 +160,13 @@ fn additive_fields_are_ignored_and_do_not_enter_technical_record_exports() {
 }
 
 #[test]
-fn protocol_one_and_invalid_summary_results_are_refused() {
+fn old_protocols_and_invalid_summary_results_are_refused() {
     let records = created();
     let encode = |record: &serde_json::Value| serde_json::to_vec(record).unwrap();
     let mut start = records[0].clone();
     for version in [
         serde_json::json!(1),
-        serde_json::json!(3),
+        serde_json::json!(2),
         serde_json::json!("2"),
     ] {
         start["protocol"] = version;
@@ -190,22 +189,54 @@ fn protocol_one_and_invalid_summary_results_are_refused() {
 }
 
 #[test]
-fn explicit_probe_refusal_keeps_run_level_cleanup() {
+fn explicit_probe_refusal_keeps_item_cleanup() {
     let fixture = include_str!("../../../tests/contract/protocol/publication-probe-refusal.jsonl");
-    let summary = fixture.lines().nth(1).unwrap();
-    let EventRecord::Summary(record) = decode_record(summary.as_bytes()).unwrap() else {
-        panic!("Expected a summary");
+    let line = fixture.lines().nth(1).unwrap();
+    let EventRecord::Item(record) = decode_record(line.as_bytes()).unwrap() else {
+        panic!("Expected an item");
     };
-    let error = record.run_error.value().unwrap();
-    assert_eq!(error.code, "DESTINATION_UNSUPPORTED");
     assert_eq!(
-        error.cleanup.value().unwrap().state,
+        record.error.value().unwrap().code,
+        "DESTINATION_UNSUPPORTED"
+    );
+    assert_eq!(
+        record.publication.cleanup.state,
         eml_protocol::records::Cleanup::Complete
     );
-    let mut invalid: serde_json::Value = serde_json::from_str(summary).unwrap();
-    invalid["run_error"]["cleanup"]
+    let mut invalid: serde_json::Value = serde_json::from_str(line).unwrap();
+    invalid["publication"]["cleanup"]
         .as_object_mut()
         .unwrap()
         .remove("state");
     assert!(decode_record(&serde_json::to_vec(&invalid).unwrap()).is_err());
+}
+
+#[test]
+fn no_change_refuses_forged_destination_and_receipt_facts() {
+    let input = include_str!("../../../tests/contract/protocol/no-change-unix.jsonl")
+        .lines()
+        .nth(1)
+        .unwrap();
+    let item: serde_json::Value = serde_json::from_str(input).unwrap();
+    decode_record(input.as_bytes()).unwrap();
+    for (field, invalid) in [
+        ("source_bytes", serde_json::Value::Null),
+        ("retention", serde_json::Value::Null),
+        ("plan", serde_json::json!("create")),
+        ("destination", item["source"].clone()),
+        ("copy_bytes", serde_json::json!(34)),
+        ("net_reduction_bytes", serde_json::json!(0)),
+        ("stripped_fields", serde_json::json!(["content-length"])),
+    ] {
+        let mut forged = item.clone();
+        forged[field] = invalid;
+        let error = decode_record(&serde_json::to_vec(&forged).unwrap()).unwrap_err();
+        assert!(
+            error.to_string().contains("Inconsistent no-change item"),
+            "{field}: {error}"
+        );
+    }
+    let mut forged = item;
+    forged["publication"]["namespace_sync"]["required_edges"] = 1.into();
+    assert!(decode_record(&serde_json::to_vec(&forged).unwrap()).is_err());
 }

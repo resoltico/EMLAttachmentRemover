@@ -1,9 +1,12 @@
 //! Resource boundaries independent of the production parser's counting helpers.
-use eml_message::{MAX_MESSAGE_BYTES, PreparationError, Refusal, RunControl, prepare_message};
+use eml_message::{
+    MAX_MESSAGE_BYTES, Preparation, PreparationError, Refusal, RunControl, prepare_message,
+};
 fn accepted(bytes: &[u8]) {
-    let prepared = prepare_message(bytes, &RunControl::default()).unwrap();
-    assert!(prepared.as_bytes() == bytes);
-    assert!(prepared.removed().is_empty());
+    assert!(matches!(
+        prepare_message(bytes, &RunControl::default()),
+        Ok(Preparation::NoChange(_))
+    ));
 }
 fn limited(bytes: &[u8]) {
     assert!(matches!(
@@ -40,7 +43,7 @@ fn raw_message_at_and_above_limit() {
     ));
 }
 #[test]
-fn entity_depth_at_and_above_limit() {
+fn opaque_descendants_do_not_consume_inspected_entity_budget() {
     let wrap = |count| {
         let mut child = b"Content-Type: text/plain\r\n\r\nbody".to_vec();
         for n in 0..count {
@@ -54,7 +57,7 @@ fn entity_depth_at_and_above_limit() {
         child
     };
     accepted(&wrap(63));
-    limited(&wrap(64));
+    accepted(&wrap(200));
 }
 #[test]
 fn entity_count_at_and_above_limit() {
@@ -158,31 +161,13 @@ fn media_type_tokens_are_bounded_before_metadata() {
             .into_bytes(),
         ])
     };
-    let good = prepare_message(&wire(127), &RunControl::default()).unwrap();
+    let Preparation::Edited(good) = prepare_message(&wire(127), &RunControl::default()).unwrap()
+    else {
+        panic!("expected edit")
+    };
     assert_eq!(good.removed()[0].content_type.len(), 255);
     limited(&wire(128));
 }
-#[test]
-fn related_start_identifier_limit_excludes_outer_cfws() {
-    let wire = |count| {
-        let id = "x".repeat(count);
-        format!("Content-Type: multipart/related; boundary=B; start=\"(outside) <{id}> (outside)\"\r\n\r\n--B\r\nContent-ID: <{id}>\r\n\r\nbody\r\n--B--\r\n").into_bytes()
-    };
-    accepted(&wire(996));
-    limited(&wire(997));
-}
-
-#[test]
-fn forwarded_message_depth_at_and_above_limit() {
-    let wire = |wrappers| {
-        let mut wire = b"Content-Type: message/rfc822\r\n\r\n".repeat(wrappers);
-        wire.extend_from_slice(b"Subject: original\r\n\r\nbody");
-        wire
-    };
-    accepted(&wire(63));
-    limited(&wire(64));
-}
-
 #[test]
 fn multipart_boundary_length_is_nonempty_and_at_most_200_bytes() {
     let wire = |length| {
@@ -197,7 +182,7 @@ fn multipart_boundary_length_is_nonempty_and_at_most_200_bytes() {
             prepare_message(wire(length).as_bytes(), &RunControl::default()),
             Err(PreparationError::Refused {
                 kind: Refusal::Malformed,
-                detail: "Multipart boundary length is invalid",
+                detail: "Multipart boundary is invalid",
                 ..
             })
         ));

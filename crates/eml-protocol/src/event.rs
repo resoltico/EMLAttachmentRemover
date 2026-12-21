@@ -1,4 +1,4 @@
-//! Protocol-2 projection of borrowed typed business observations; no filesystem policy.
+//! Protocol-3 projection of borrowed typed business observations; no filesystem policy.
 use crate::{PathValue, records::ResultValue};
 use eml_core::{
     AddressState, CleanupReceipt, CleanupState, Counts, Event, ExistingObservation, FailureEffect,
@@ -9,7 +9,7 @@ use eml_core::{
 use serde::Serialize;
 use std::borrow::Cow;
 
-// Protocol 2's public program identity is independent of this library's crate name.
+// Protocol 3's public program identity is independent of this library's crate name.
 pub(super) const PROGRAM: &str = crate::PROGRAM_ID;
 pub(super) const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Serialize)]
@@ -28,7 +28,7 @@ struct Start<'a> {
 struct SkippedFields {
     hidden: usize,
     link: usize,
-    generated_copy: usize,
+    reserved_name: usize,
     other_extension: usize,
 }
 #[derive(Serialize)]
@@ -43,6 +43,7 @@ struct Summary<'a> {
 }
 #[derive(Serialize)]
 struct CountFields {
+    no_change: usize,
     created: usize,
     up_to_date: usize,
     planned: usize,
@@ -52,6 +53,7 @@ struct CountFields {
 impl From<Counts> for CountFields {
     fn from(value: Counts) -> Self {
         Self {
+            no_change: value.no_change(),
             created: value.created(),
             up_to_date: value.up_to_date(),
             planned: value.planned(),
@@ -314,6 +316,25 @@ impl<'a> From<&'a RemovedPart> for RemovedFields<'a> {
     }
 }
 #[derive(Serialize)]
+struct RetentionFields {
+    possible_resources: usize,
+    unknown_dispositions: usize,
+    filename_only: usize,
+    opaque_compounds: usize,
+    opaque_root: bool,
+}
+impl From<eml_core::Retention> for RetentionFields {
+    fn from(value: eml_core::Retention) -> Self {
+        Self {
+            possible_resources: value.possible_resources,
+            unknown_dispositions: value.unknown_dispositions,
+            filename_only: value.filename_only,
+            opaque_compounds: value.opaque_compounds,
+            opaque_root: value.opaque_root,
+        }
+    }
+}
+#[derive(Serialize)]
 struct Item<'a> {
     #[serde(rename = "type")]
     kind: &'static str,
@@ -323,6 +344,8 @@ struct Item<'a> {
     destination: Option<PathValue<'a>>,
     source_bytes: Option<u64>,
     copy_bytes: Option<u64>,
+    retention: Option<RetentionFields>,
+    net_reduction_bytes: Option<u64>,
     removed: Vec<RemovedFields<'a>>,
     stripped_fields: &'a [String],
     plan: Option<&'static str>,
@@ -339,6 +362,14 @@ fn item<'a>(value: &'a ItemEvent<'a>) -> Item<'a> {
         _,
         _,
     ) = match &value.result {
+        ItemResult::NoChange(_) => (
+            "no_change",
+            None,
+            None,
+            unattempted_publication(),
+            None,
+            None,
+        ),
         ItemResult::Created(copy, data) => (
             "created",
             Some(*data),
@@ -383,8 +414,10 @@ fn item<'a>(value: &'a ItemEvent<'a>) -> Item<'a> {
         destination: value
             .destination
             .map(|path| PathValue::new(path.native, path.display)),
-        source_bytes: data.map(|data| data.source_bytes),
+        source_bytes: value.result.source_bytes(),
         copy_bytes: data.map(|data| data.copy_bytes),
+        retention: value.result.retention().map(Into::into),
+        net_reduction_bytes: data.and_then(|data| data.copy_size_reduction()),
         removed: data.map_or_else(Vec::new, |data| {
             data.removed.iter().map(RemovedFields::from).collect()
         }),
@@ -407,7 +440,7 @@ fn start(value: &RunStart) -> Start<'static> {
         skipped: SkippedFields {
             hidden: value.skipped.hidden,
             link: value.skipped.link,
-            generated_copy: value.skipped.generated_copy,
+            reserved_name: value.skipped.reserved_name,
             other_extension: value.skipped.other_extension,
         },
     }
@@ -445,11 +478,9 @@ mod tests {
     use std::path::{Path, PathBuf};
     fn metadata() -> (String, String, String) {
         (
-            std::iter::repeat_n("9999", 64)
-                .collect::<Vec<_>>()
-                .join("."),
+            "9999".into(),
             format!("{}/{}", "t".repeat(127), "s".repeat(127)),
-            "🦀".repeat(255),
+            "\u{1}".repeat(512),
         )
     }
     fn worst_item<'a>(
@@ -491,19 +522,30 @@ mod tests {
         };
         Item {
             kind: "item",
-            index: 4095,
+            index: 32_767,
             source: PathValue::new(source, source),
             status: "failed",
             destination: Some(PathValue::new(destination, destination)),
             source_bytes: Some(268_435_456),
             copy_bytes: Some(268_435_456),
+            retention: Some(
+                eml_core::Retention {
+                    possible_resources: 9999,
+                    unknown_dispositions: 9999,
+                    filename_only: 9999,
+                    opaque_compounds: 9999,
+                    opaque_root: false,
+                }
+                .into(),
+            ),
+            net_reduction_bytes: Some(268_435_456),
             removed: (0..removed)
                 .map(|_| RemovedFields {
                     section,
                     content_type: media,
                     filename: Some(Cow::Borrowed(filename)),
                     bytes: 268_435_456,
-                    reason: "related_resource",
+                    reason: "attachment",
                 })
                 .collect(),
             stripped_fields: stripped,
@@ -557,7 +599,7 @@ mod tests {
         .into()
     }
     #[test]
-    fn independent_maximal_item_envelope_stays_below_thirty_two_mib() {
+    fn escaped_item_metadata_stays_within_the_line_bound() {
         // Independent contract bounds. Dimension maxima form a conservative
         // superset; this is not an ordinary fixture measurement or MIME oracle.
         let source = PathBuf::from("\u{1}".repeat(32_768));
@@ -576,7 +618,7 @@ mod tests {
         );
         let bytes = serde_json::to_vec(&item).unwrap();
         assert!(
-            bytes.len() + 1 + 2048 < 32 * 1024 * 1024,
+            bytes.len() + 1 < super::super::MAX_LINE_BYTES,
             "{} encoded bytes",
             bytes.len() + 1
         );
@@ -585,41 +627,30 @@ mod tests {
         assert!(value["existing_observation"]["bytes_equal"].is_null());
     }
     #[test]
-    fn independent_maximal_run_envelope_includes_framing_and_stays_below_retention_bound() {
-        let (section, media, filename) = metadata();
-        let detail = "\u{1}".repeat(1000);
+    fn run_envelope_charges_paths_item_count_and_escaped_removal_metadata_separately() {
+        use eml_core::{
+            MAX_COLLECTED_ITEMS, MAX_COLLECTED_PATH_BYTES, MAX_REMOVAL_ENTRIES,
+            MAX_REMOVAL_METADATA_BYTES,
+        };
+        assert_eq!(MAX_COLLECTED_ITEMS, 32_768);
+        assert_eq!(MAX_COLLECTED_PATH_BYTES, 8_388_608);
+        assert_eq!(MAX_REMOVAL_ENTRIES, 20_000);
+        assert_eq!(MAX_REMOVAL_METADATA_BYTES, 6_291_456);
+        let path = Path::new("");
+        let detail = "\"".repeat(1000);
         let stripped = stripped();
-        // 4096 items share exactly 8MiB source+destination native path charge.
-        let factor = if cfg!(windows) { 2 } else { 1 };
-        let units = 1024 / factor;
-        let path = PathBuf::from("\u{1}".repeat(units));
-        assert_eq!(4096 * 2 * units * factor, 8_388_608);
-        let mut total = 0usize;
-        for index in 0..4096 {
-            let removed = if index < 2 { 10_000 } else { 0 };
-            let item = worst_item(
-                (&path, &path),
-                &section,
-                &media,
-                &filename,
-                removed,
-                &detail,
-                &stripped,
-            );
-            // Contract fixed-envelope margin covers enum/null spelling variants
-            // not selected by these conservative metadata/path dimensions.
-            total += serde_json::to_vec(&item).unwrap().len() + 1 + 2048;
-        }
-        // A failed selection can appear in both an item and the summary.
-        // Charge a maximum escaped path in addition to the fixed envelopes.
-        let failure_path = PathBuf::from("\u{1}".repeat(32_768));
-        let encoded_path =
-            serde_json::to_vec(&PathValue::new(&failure_path, &failure_path)).unwrap();
-        assert!(encoded_path.len() + 16_384 < 64 * 1024 * 1024);
-        total += encoded_path.len();
-        // Independent start/summary allowance plus their LF framing.
-        total += 2 * 16_384;
-        assert!(total < 256 * 1024 * 1024, "{total} encoded bytes");
+        let base = worst_item((path, path), "9999", "", "", 0, &detail, &stripped);
+        let one = worst_item((path, path), "9999", "", "", 1, &detail, &stripped);
+        let base_bytes = serde_json::to_vec(&base).unwrap().len() + 1;
+        let removal_bytes = serde_json::to_vec(&one).unwrap().len() + 1 - base_bytes;
+        // Eight bytes per native byte cover JSON display escaping and base64.
+        // Six bytes per retained metadata byte cover JSON string escaping.
+        let total = 2 * 512 * 1024
+            + MAX_COLLECTED_ITEMS * (base_bytes + 128)
+            + MAX_COLLECTED_PATH_BYTES * 8
+            + MAX_REMOVAL_ENTRIES * (removal_bytes + 1)
+            + MAX_REMOVAL_METADATA_BYTES * 6;
+        assert!(total < super::super::MAX_RUN_BYTES, "{total} encoded bytes");
     }
     #[test]
     fn identity_domains_and_bounded_numeric_details_do_not_parse_os_prose() {

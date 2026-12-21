@@ -1,9 +1,9 @@
 # EML Attachment Remover
 
-Create verified body-only copies of EML messages while keeping originals unchanged.
-Copies retain supported plain-text and HTML bodies, including their encoded bytes;
-attachments and other non-body MIME parts are removed. Retained HTML can still
-contain remote references or unsafe content. See the [MIME policy](docs/mime.md).
+Remove identifiable attachments from EML messages while preserving message content
+and originals. Verified copies retain surviving MIME entities byte for byte,
+including embedded resources and forwarded messages. HTML and resource bytes
+are kept as supplied. See the [MIME policy](docs/mime.md).
 
 This documentation describes the source in this checkout. For downloads, use the
 documentation at the matching release tag.
@@ -112,12 +112,12 @@ emlattachmentremover --format json -- message.eml
 A dry run shows the proposed copy, its size and the attachments marked for removal.
 
 ```text
-Ready                    message.eml → message.no-attachments.eml · 1 attachment · 1.0 kB → 513 B
+Ready                    message.eml → message.attachments-removed.eml · 1 attachment · 1.0 kB → 513 B
                          report.pdf · 507 B
-1 email · 1 ready · 1 attachment · 507 B would be removed. Exit 0
+1 email · 1 ready · 1 attachment. Exit 0
 ```
 
-Copies use `<stem>.no-attachments.eml`. Explicit files go directly into the chosen
+Copies use `<stem>.attachments-removed.eml`. Explicit files go directly into the chosen
 existing output folder; selected folders mirror their root names and relative
 layout. A named output folder may be a symbolic link to a folder. The tool binds
 the resolved directory at admission and refuses links beneath it. Both check and
@@ -126,20 +126,24 @@ create refuse an unbindable output folder before reporting any items. Without
 native component limits are shortened. Conflicts are refused without retry names.
 Identical existing copies are verified and synchronized; differing files stay intact.
 Directory walks visit names ignoring letter case, with digit runs in numeric order,
-and report counts for skipped hidden entries, links, generated copies and non-EML
+and report counts for skipped hidden entries, links, reserved filenames and non-EML
 files. See [discovery order](docs/architecture.md#execution). Explicit selections
-are checked. Overlapping input/output trees and source/destination aliases are refused.
+are checked, including ordinary files named with either reserved suffix. Scans skip
+ordinary files ending in `.attachments-removed.eml` or `.no-attachments.eml` and
+walk ordinary directories of either suffix. Overlapping input/output trees and source/destination aliases are refused.
 
 Folder scans skip dot-prefixed entries and, on Windows, files and folders with
 the Hidden attribute. Select a hidden file or folder directly to include it.
 On Windows, select the containing folder or use an absolute `\\?\` DOS or UNC
 path for literal device names such as `CON.eml`. Ordinary device names are
 refused. Copies and mirrored folders escape reserved names with `_`, for example
-`_CON.no-attachments.eml` and `_AUX`. Check refuses conflicting names, including
-case variants on case-insensitive Windows destinations.
+`_CON.attachments-removed.eml` and `_AUX`. Check refuses conflicting names, including
+case variants on case-insensitive Windows destinations. Each distinct selected
+source reserves its name, even if it has no removable attachments. A changed
+item with the same reservation is refused.
 
 `--dry-run` checks sources and destinations without writes. A later copy run repeats
-admission and verification. `--request FILE|-` accepts an EOF-terminated protocol-2
+admission and verification. `--request FILE|-` accepts an EOF-terminated protocol-3
 JSON request instead of positional paths, output and dry-run options. See the
 [protocol](docs/protocol.md) for the request, JSONL events and native path encoding.
 
@@ -169,12 +173,12 @@ diagnostic facts. File-manager actions
 are advisory and do not reverify a file's current identity.
 
 Copies go **Next to originals** or to a chosen folder. They use the
-`.no-attachments.eml` suffix and never overwrite existing entries. Emails with
-nothing to remove are still copied, labelled **Copied as is**. Plain-text and HTML
-message bodies are kept; HTML is not sanitized or rewritten. Attachments, inline
-images, calendar parts and other non-body content are removed. Copies may therefore
-have missing inline images. See how the tool handles protected content in the
-[MIME policy](docs/mime.md#retained-body-and-removal-policy).
+`.attachments-removed.eml` suffix and never overwrite existing entries. An
+email with **No removable attachments** completes successfully without a copy.
+If a batch has no actionable items after Check, you can still save its report.
+Regenerate copies from your originals when upgrading from v12. Earlier copies
+may already lack embedded resources or other content. See the
+[MIME policy](docs/mime.md) for what v13 can remove.
 
 **Stop** cooperatively interrupts copying. **Continue** repeats the same batch,
 verifying and skipping identical copies already saved. Adding more while copying
@@ -208,15 +212,22 @@ existing default mail application.
 
 A source may contain at most 256 MiB. The limit of 32,768 applies to explicit
 paths and collected work items. Other bounds are 4 MiB of native input path bytes,
-100,000 visited entries, 64 directory levels and 8 MiB of charged reported paths. Split large
-selections or shorten paths when refused. These bounds govern inputs and reports;
+100,000 visited entries, 64 directory levels and 8 MiB of charged source and
+planned destination paths. The combined path limit applies before any email is
+checked for attachments, including batches that would have no changes. Shorten
+the save-folder path or select fewer files if preflight exceeds this limit.
+Reports admit up to 20,000 removal entries and 6 MiB of variable removal metadata
+per run. Split the selection if it exceeds the combined removal metadata limit.
+An email that exceeds this limit on its own cannot be processed by splitting the
+selection. Shorten selection paths if they exceed the path limits. These bounds govern inputs and reports;
 peak memory also includes prepared copies and retained reports.
 
 Sources are read-only. Copies are written to a fresh staging file, verified,
 synchronized, then published without replacing an existing destination. Filesystem
 synchronization and requested-address observations are reported separately from
-publication. Create probes each destination filesystem before preparing its emails, including
-filesystems mounted inside a save folder. Check predicts publication support and
+publication. Create probes each destination filesystem when it first has an eligible edit, including
+filesystems mounted inside a save folder. No-change items never inspect or
+synchronize their hypothetical copy or cause a write probe. Check predicts publication support and
 access from the facts available without writing. For FAT32, exFAT or another
 drive that refuses no-overwrite publication, save copies to a supported drive
 and transfer them afterward.

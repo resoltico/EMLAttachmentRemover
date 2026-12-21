@@ -21,7 +21,7 @@ fn contract_item(name: &str) -> records::ItemRecord {
     }
 }
 #[test]
-fn report_is_the_protocol_two_contract_from_real_core() {
+fn report_is_the_protocol_three_contract_from_real_core() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     write(root.path(), "one.eml", ATTACHMENT);
@@ -52,13 +52,13 @@ fn report_is_the_protocol_two_contract_from_real_core() {
         let records: Vec<_> = bytes
             .split(|b| *b == b'\n')
             .filter(|l| !l.is_empty())
-            .map(|l| records::decode_record(l).expect("protocol-2 record"))
+            .map(|l| records::decode_record(l).expect("protocol-3 record"))
             .collect();
         assert_eq!(records.len(), 5);
         let EventRecord::Start(start) = &records[0] else {
             panic!("start record must be first")
         };
-        assert_eq!(start.protocol, 2);
+        assert_eq!(start.protocol, 3);
         assert_eq!(start.program, "emlattachmentremover");
         assert_eq!(start.version, eml_core::product::VERSION);
         assert_eq!(start.total, 3);
@@ -69,18 +69,28 @@ fn report_is_the_protocol_two_contract_from_real_core() {
             };
             let source = item.source.native_absolute_path().unwrap();
             let name = source.file_name().unwrap();
+            if name == "plain.eml" {
+                assert_eq!(item.status, ItemStatus::NoChange);
+                assert_eq!(item.source_bytes.value(), Some(&(PLAIN.len() as u64)));
+                assert!(item.destination.value().is_none());
+                assert!(item.copy_bytes.value().is_none());
+                assert!(item.net_reduction_bytes.value().is_none());
+                assert!(item.retention.value().unwrap().opaque_root);
+                assert!(item.existing_observation.value().is_none());
+                assert!(item.removed.is_empty());
+                assert_eq!(item.publication.state, records::Publication::NotPublished);
+                assert_eq!(
+                    item.publication.file_sync.state,
+                    records::Synchronization::NotAttempted
+                );
+                continue;
+            }
             let expected = contract_item(if name == "bad.eml" {
                 "prepublication-failure"
             } else if existing {
-                if name == "one.eml" {
-                    "up-to-date-attachment"
-                } else {
-                    "up-to-date"
-                }
-            } else if name == "one.eml" {
-                "created-attachment"
+                "up-to-date-attachment"
             } else {
-                "created"
+                "created-attachment"
             });
             assert_eq!(item.status, expected.status);
             assert_eq!(item.source_bytes.value(), expected.source_bytes.value());
@@ -163,8 +173,9 @@ fn report_is_the_protocol_two_contract_from_real_core() {
         let EventRecord::Summary(summary) = records.last().unwrap() else {
             panic!("summary record required")
         };
-        assert_eq!(summary.counts.created, if existing { 0 } else { 2 });
-        assert_eq!(summary.counts.up_to_date, if existing { 2 } else { 0 });
+        assert_eq!(summary.counts.created, if existing { 0 } else { 1 });
+        assert_eq!(summary.counts.up_to_date, if existing { 1 } else { 0 });
+        assert_eq!(summary.counts.no_change, 1);
         assert_eq!(summary.counts.failed, 1);
         assert_eq!(summary.counts.not_processed, 0);
         assert_eq!(summary.result, records::ResultValue::Failure);
@@ -269,4 +280,39 @@ fn report_export_is_atomic_and_preserves_approved_replacement() {
             .starts_with(".emlattachmentremover-report-")
     }));
     assert_eq!(c.window().get_rows().row_count(), 1);
+}
+
+#[test]
+fn all_no_change_preview_finishes_without_offering_create_and_can_save_report() {
+    init_no_event_loop();
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "clean.eml", PLAIN);
+    let c = controller(dir.path(), eml_core::run);
+    c.stage(vec![dir.path().join("clean.eml")]).unwrap();
+    pump(&c, || !c.is_busy());
+    assert_eq!(c.window().get_rows().row_count(), 1);
+    let row = c.window().get_rows().row_data(0).unwrap();
+    assert_eq!(row.status, "No removable attachments");
+    assert!(!c.window().get_view().can_start);
+    assert!(c.window().get_view().can_export);
+    let bytes = exported(&c, dir.path(), "clean.jsonl");
+    let records: Vec<_> = bytes
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| records::decode_record(line).unwrap())
+        .collect();
+    let [
+        EventRecord::Start(start),
+        EventRecord::Item(item),
+        EventRecord::Summary(summary),
+    ] = &records[..]
+    else {
+        panic!("expected settled preview")
+    };
+    assert!(start.dry_run);
+    assert_eq!(item.status, ItemStatus::NoChange);
+    assert!(item.destination.value().is_none());
+    assert_eq!(summary.counts.no_change, 1);
+    assert_eq!(summary.result, records::ResultValue::Success);
+    assert!(!dir.path().join("clean.attachments-removed.eml").exists());
 }

@@ -1,0 +1,66 @@
+X-MS-Has-Attach: yes
+From: sender@example.test
+To: receiver@example.test
+Date: Fri, 18 Dec 2026 10:00:00 +0000
+Subject: Synthetic compound body
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="TOP"
+
+--TOP
+Content-Type: multipart/alternative; boundary="ALT"
+
+--ALT
+Content-Type: text/plain; charset=utf-8
+
+The meeting is at noon.
+--ALT
+Content-Type: multipart/related; boundary="REL"; type="text/html"; start="<body@example.test>"
+
+--REL
+Content-Type: image/png
+Content-Location: assets/pixel.png
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="resource.png"
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgSDsDAAGcATPhsmC5AAAAAElFTkSuQmCC
+--REL
+Content-Type: text/html; charset=utf-8
+Content-ID: <body@example.test>
+Content-Disposition: attachment
+
+<p>The meeting is at noon.</p><img alt="CID" src="cid:image@example.test"><img alt="Location" src="assets/pixel.png">
+--REL
+Content-Type: image/png
+Content-ID: <image@example.test>
+Content-Transfer-Encoding: base64
+Content-Disposition: inline
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgSDsDAAGcATPhsmC5AAAAAElFTkSuQmCC
+--REL--
+
+--ALT
+Content-Type: text/calendar; charset=utf-8; method=REQUEST
+
+BEGIN:VCALENDAR
+PRODID:-//EML QA//EN
+VERSION:2.0
+METHOD:REQUEST
+BEGIN:VEVENT
+UID:example-event@example.test
+DTSTAMP:20261218T100000Z
+DTSTART:20270118T120000Z
+DTEND:20270118T123000Z
+SUMMARY:Synthetic meeting
+ORGANIZER:mailto:sender@example.test
+ATTENDEE;RSVP=TRUE:mailto:receiver@example.test
+END:VEVENT
+END:VCALENDAR
+--ALT--
+
+--TOP
+Content-Type: text/plain; name="notes.txt"
+Content-Disposition: attachment; filename="notes.txt"
+
+SYNTHETIC DETACHABLE FILE
+--TOP--
+

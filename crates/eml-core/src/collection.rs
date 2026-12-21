@@ -194,8 +194,8 @@ pub struct SkippedEntries {
     pub hidden: usize,
     /// Symbolic links and reparse points encountered during the walk.
     pub link: usize,
-    /// Names matching the generated-copy suffix.
-    pub generated_copy: usize,
+    /// Observed ordinary walked files with reserved copy suffixes.
+    pub reserved_name: usize,
     /// Other non-directory entries without an EML extension.
     pub other_extension: usize,
 }
@@ -643,7 +643,7 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                     }
                 }
             }
-            let kind = (|| -> Result<Option<RootKind>, OperationFailure> {
+            let kind = (|| -> Result<RootKind, OperationFailure> {
                 let native = match operand {
                     Ok(path) => path,
                     Err(error) => {
@@ -652,8 +652,8 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                             .get_ref()
                             .and_then(|e| e.downcast_ref::<crate::fs::PathRefusal>())
                         {
-                            return Ok(Some(RootKind::RefusedItem(
-                                OperationFailure::windows_path(*reason),
+                            return Ok(RootKind::RefusedItem(OperationFailure::windows_path(
+                                *reason,
                             )));
                         }
                         return Err(OperationFailure::io(
@@ -670,30 +670,27 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                         return Err(selection_failure(ErrorPhase::Admission, error.into()));
                     }
                     Err(crate::fs::InspectionFailure::Leaf { error, .. }) => {
-                        return Ok(Some(RootKind::RefusedItem(selection_failure(
+                        return Ok(RootKind::RefusedItem(selection_failure(
                             ErrorPhase::Admission,
                             error.into(),
-                        ))));
+                        )));
                     }
                 };
                 match observed.kind {
-                    EntryKind::File if expression.file_name().is_some_and(generated_copy_name) => {
-                        Ok(None)
-                    }
                     EntryKind::File => {
                         let parent = match self.context().parent_identity(&native) {
                             Ok(parent) => parent,
                             Err(error) => {
-                                return Ok(Some(RootKind::RefusedItem(selection_failure(
+                                return Ok(RootKind::RefusedItem(selection_failure(
                                     ErrorPhase::Admission,
                                     error,
-                                ))));
+                                )));
                             }
                         };
-                        Ok(Some(RootKind::File(
+                        Ok(RootKind::File(
                             observed.file.expect("ordinary observation has signature"),
                             parent,
-                        )))
+                        ))
                     }
                     EntryKind::Directory => {
                         let directory = self
@@ -707,13 +704,13 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                                 "Selected root identity changed",
                             ));
                         }
-                        Ok(Some(RootKind::Directory(observed.identity)))
+                        Ok(RootKind::Directory(observed.identity))
                     }
-                    _ => Ok(Some(RootKind::RefusedItem(OperationFailure::new(
+                    _ => Ok(RootKind::RefusedItem(OperationFailure::new(
                         ErrorCode::SourceNotRegular,
                         ErrorPhase::Admission,
                         "Explicit selection is not an ordinary file or directory",
-                    )))),
+                    ))),
                 }
             })();
             if !self.checkpoint() {
@@ -723,12 +720,8 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                 seen.entry(hash).or_default().push(request_index);
             }
             let kind = match kind {
-                Ok(Some(kind)) => kind,
+                Ok(kind) => kind,
                 Err(error) => RootKind::Failed(error),
-                Ok(None) => {
-                    self.result.skipped.generated_copy += 1;
-                    continue;
-                }
             };
             self.result.roots.push(Root {
                 request_index,
@@ -1006,8 +999,8 @@ pub(super) fn native_order_key(name: &OsStr) -> Vec<u32> {
 fn eml_name(name: &OsStr) -> bool {
     ascii_suffix(name, b".eml")
 }
-fn generated_copy_name(name: &OsStr) -> bool {
-    ascii_suffix(name, COPY_SUFFIX.as_bytes())
+fn reserved_copy_name(name: &OsStr) -> bool {
+    ascii_suffix(name, COPY_SUFFIX.as_bytes()) || ascii_suffix(name, b".no-attachments.eml")
 }
 fn ascii_suffix(name: &OsStr, suffix: &[u8]) -> bool {
     let bytes = name.as_encoded_bytes();

@@ -1,0 +1,26 @@
+From: sender@example.test
+To: receiver@example.test
+Date: Fri, 18 Dec 2026 10:00:00 +0000
+Subject: Mixed inline resource
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="TOP"
+
+--TOP
+Content-Type: text/html; charset=utf-8
+
+<img alt="CID" src="cid:conflict@example.test"><img alt="Location" src="assets/pixel.png"><img alt="Already embedded" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgSDsDAAGcATPhsmC5AAAAAElFTkSuQmCC">
+--TOP
+Content-Type: image/png
+Content-ID: <conflict@example.test>
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="conflict.png"
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgSDsDAAGcATPhsmC5AAAAAElFTkSuQmCC
+--TOP
+Content-Type: image/png
+Content-Location: assets/pixel.png
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="resource.png"
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgSDsDAAGcATPhsmC5AAAAAElFTkSuQmCC
+--TOP--

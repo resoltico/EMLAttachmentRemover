@@ -141,16 +141,9 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
             return;
         }
         let dot = name.as_encoded_bytes().starts_with(b".");
-        let generated = generated_copy_name(&name);
-        #[cfg(unix)]
-        let skipped_name = dot || generated;
-        #[cfg(windows)]
-        let skipped_name = dot;
-        if self.result.output.is_none() && skipped_name {
-            if dot {
+        if dot && self.result.output.is_none() {
+            if eligible {
                 self.result.skipped.hidden += 1;
-            } else {
-                self.result.skipped.generated_copy += 1;
             }
             return;
         }
@@ -173,14 +166,10 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
             }
         };
         let hidden = dot || hidden;
-        if eligible {
-            if hidden {
-                self.result.skipped.hidden += 1;
-            } else if generated {
-                self.result.skipped.generated_copy += 1;
-            }
+        if eligible && hidden {
+            self.result.skipped.hidden += 1;
         }
-        let child_eligible = eligible && !hidden && !generated;
+        let child_eligible = eligible && !hidden;
         if !child_eligible && self.result.output.is_none() {
             return;
         }
@@ -202,6 +191,9 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
             ),
             EntryKind::Symlink | EntryKind::Reparse if child_eligible => {
                 self.result.skipped.link += 1;
+            }
+            EntryKind::File if child_eligible && reserved_copy_name(&name) => {
+                self.result.skipped.reserved_name += 1;
             }
             EntryKind::File if child_eligible && eml_name(&name) => self.push(
                 root,

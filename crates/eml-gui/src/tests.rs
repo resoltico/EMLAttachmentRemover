@@ -120,7 +120,11 @@ fn reveal_actions_require_an_unlocked_qualified_batch() {
     )
     .unwrap();
     let source = root.path().join("mail.eml");
-    std::fs::write(&source, b"Subject: Mail\r\n\r\nBody\r\n").unwrap();
+    std::fs::write(
+        &source,
+        include_bytes!("../../../tests/contract/mime/inputs/01-gmail-attachment.eml"),
+    )
+    .unwrap();
     let request = eml_core::RunRequest::from_absolute(
         vec![source],
         eml_core::OutputLocation::BesideSource,
@@ -484,40 +488,18 @@ fn a_pending_native_open_allows_another_target_but_not_its_own_duplicate() {
 }
 
 #[test]
-fn attachment_labels_name_unnamed_parts_by_kind() {
-    use eml_core::RemovalReason;
-    use eml_core::RemovedPart;
-    for (content_type, reason, expected) in [
-        ("image/png", RemovalReason::RelatedResource, "Inline image"),
-        ("Image/JPEG", RemovalReason::RelatedResource, "Inline image"),
-        (
-            "text/css",
-            RemovalReason::RelatedResource,
-            "Inline resource",
-        ),
-        (
-            "font/woff",
-            RemovalReason::RelatedResource,
-            "Inline resource",
-        ),
-        (
-            "Text/Calendar",
-            RemovalReason::NonBodyPart,
-            "Calendar invite",
-        ),
-    ] {
-        let part = RemovedPart {
-            section: "2".into(),
-            content_type: content_type.into(),
-            filename: None,
-            bytes: 100,
-            reason,
-        };
-        let view = wording::attachment(&part);
-        assert_eq!(view.name, expected);
-        assert_eq!(view.kind, expected);
-        assert_eq!(view.size, "100 B");
-    }
+fn an_unnamed_attachment_keeps_its_media_hint() {
+    let part = eml_core::RemovedPart {
+        section: "2".into(),
+        content_type: "image/png".into(),
+        filename: None,
+        bytes: 100,
+        reason: eml_core::RemovalReason::Attachment,
+    };
+    let view = wording::attachment(&part);
+    assert_eq!(view.name, "Attachment");
+    assert_eq!(view.kind, "image/png");
+    assert_eq!(view.size, "100 B");
 }
 
 #[path = "../tests/desktop/polish_state.rs"]
@@ -574,7 +556,11 @@ fn quit_now_still_waits_for_the_owned_report_writer() {
     i_slint_backend_testing::init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let input = root.path().join("mail.eml");
-    std::fs::write(&input, b"Subject: Plain\r\n\r\nBody\r\n").unwrap();
+    std::fs::write(
+        &input,
+        include_bytes!("../../../tests/contract/mime/inputs/01-gmail-attachment.eml"),
+    )
+    .unwrap();
     let (tx, rx) = mpsc::channel();
     let rx = Mutex::new(rx);
     let c = DesktopController::new(

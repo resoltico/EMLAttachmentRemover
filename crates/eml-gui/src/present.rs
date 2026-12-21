@@ -98,14 +98,15 @@ impl Row {
         }
         lines.join("\n")
     }
-    fn notice(&self) -> &'static str {
-        if self.status == RowStatus::Settled(self.item.outcome()) {
-            eml_core::vocabulary::classify(&self.item.facts)
-                .related_notice
-                .unwrap_or("")
-        } else {
-            ""
+    fn notice(&self) -> String {
+        if self.status == RowStatus::Settled(self.item.outcome())
+            && let Some(retention) = self.item.retention
+        {
+            return eml_core::vocabulary::retention_notices(retention)
+                .collect::<Vec<_>>()
+                .join("\n");
         }
+        String::new()
     }
     pub(super) fn size_text(&self) -> String {
         match (
@@ -166,6 +167,9 @@ impl Row {
         if let Some(n) = self.item.copy_bytes.as_ref() {
             text += &format!("{}: {n}\n", fields::COPY_BYTES);
         }
+        if let Some(reduction) = self.item.copy_size_reduction() {
+            text += &format!("{}: {}\n", fields::NET_REDUCTION, format_bytes(reduction));
+        }
         for part in &self.item.removed {
             text += &format!(
                 "{}: {} ({}, {}, {})\n",
@@ -176,8 +180,9 @@ impl Row {
                 part.reason
             );
         }
-        if !self.notice().is_empty() {
-            text += self.notice();
+        let notice = self.notice();
+        if !notice.is_empty() {
+            text += &notice;
             text.push('\n');
         }
         text

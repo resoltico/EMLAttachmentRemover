@@ -186,7 +186,7 @@ fn probe_failure(
     .with_cleanup(cleanup)
 }
 
-pub(super) fn publication_admission_failure(error: OperationFailure) -> Box<ItemFailure<'static>> {
+pub(super) fn publication_admission_failure<'a>(error: OperationFailure) -> Box<ItemFailure<'a>> {
     let receipt = error.cleanup().cloned();
     let mut item = failure(error);
     if let Some(receipt) = receipt
@@ -980,7 +980,8 @@ mod tests {
         for (identical, directory) in [(true, false), (false, false), (false, true)] {
             let root = tempfile::tempdir().unwrap();
             let path = root.path().join("source.eml");
-            let input = b"Subject: Test\r\n\r\nBody\r\n";
+            let input =
+                include_bytes!("../../../../tests/contract/mime/inputs/01-gmail-attachment.eml");
             std::fs::write(&path, input).unwrap();
             let request = RunRequest::from_absolute(
                 vec![path],
@@ -994,18 +995,21 @@ mod tests {
                 &control,
             );
             let mut context = RunContext::new(plan.sources());
-            let source = bind_source(&plan, 0, &control).unwrap();
+            let SourcePreparation::Edited(source) = bind_source(&plan, 0, &control).unwrap() else {
+                panic!("expected edit")
+            };
             let data = metadata(&source);
             assert!(matches!(
                 inspect_existing(&plan, 0, &source, &context, &control, data),
                 Ok(Inspection::Missing(_))
             ));
             let contents = if identical {
-                input.as_slice()
+                include_bytes!("../../../../tests/contract/mime/golden/01-gmail-attachment.eml")
+                    .as_slice()
             } else {
                 b"other"
             };
-            let output = root.path().join("source.no-attachments.eml");
+            let output = root.path().join("source.attachments-removed.eml");
             if directory {
                 std::fs::create_dir(&output).unwrap();
             } else {

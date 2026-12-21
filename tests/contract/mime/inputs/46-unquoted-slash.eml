@@ -3,4 +3,8 @@ Content-Type: multipart/mixed; boundary=B
 --B
 
 body
+--B
+Content-Disposition: attachment; filename=a/b.txt
+
+file
 --B--

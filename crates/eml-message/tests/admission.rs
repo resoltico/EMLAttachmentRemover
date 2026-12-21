@@ -1,5 +1,5 @@
 //! Message-root admission is distinct from MIME-part defaults and payload validation.
-use eml_message::{PreparationError, Refusal, RunControl, prepare_message};
+use eml_message::{Preparation, PreparationError, Refusal, RunControl, prepare_message};
 
 #[test]
 fn non_messages_cannot_acquire_an_implicit_plain_text_root() {
@@ -46,35 +46,10 @@ fn minimal_exports_are_exact_and_repeatable_without_full_rfc_validation() {
         "Subject: Sveiki\r\n\r\nLabdien, pasaule! 🌍".as_bytes(),
     ] {
         for _ in 0..2 {
-            let prepared = prepare_message(wire, &RunControl::default()).unwrap();
-            assert_eq!(prepared.as_bytes(), wire);
-            assert!(prepared.removed().is_empty());
-            assert!(prepared.stripped_fields().is_empty());
+            assert!(matches!(
+                prepare_message(wire, &RunControl::default()),
+                Ok(Preparation::NoChange(_))
+            ));
         }
     }
-}
-
-#[test]
-fn embedded_roots_require_fields_but_removable_messages_stay_opaque() {
-    let prefix = "Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\n\r\nbody\r\n--B\r\nContent-Type: message/rfc822\r\n";
-    let retained = format!("{prefix}\r\nnot an email\r\n--B--\r\n");
-    assert!(
-        matches!(prepare_message(retained.as_bytes(), &RunControl::default()),
-        Err(PreparationError::Refused { kind: Refusal::NotEmail, section: Some(section), .. }) if section == "2")
-    );
-    let attached =
-        format!("{prefix}Content-Disposition: attachment\r\n\r\nnot an email\r\n--B--\r\n");
-    let prepared = prepare_message(attached.as_bytes(), &RunControl::default()).unwrap();
-    assert_eq!(
-        prepared.as_bytes(),
-        b"Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\n\r\nbody\r\n--B--\r\n"
-    );
-    assert_eq!(prepared.removed().len(), 1);
-    let valid = format!("{prefix}\r\nSubject: forwarded\r\n\r\nbody\r\n--B--\r\n");
-    assert_eq!(
-        prepare_message(valid.as_bytes(), &RunControl::default())
-            .unwrap()
-            .as_bytes(),
-        valid.as_bytes()
-    );
 }

@@ -146,7 +146,7 @@ impl Serialize for NativePathValue<'_> {
     }
 }
 
-/// Borrowed protocol-2 native and display-expression facts supplied by core.
+/// Borrowed protocol-3 native and display-expression facts supplied by core.
 /// Serialization preserves each spelling; it does not resolve, open or validate it.
 pub struct PathValue<'a> {
     native: &'a Path,

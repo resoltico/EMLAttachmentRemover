@@ -34,11 +34,11 @@ fn literal_mirrors_and_copy_names_cannot_merge_with_ordinary_names() {
     assert_eq!(plan.records().len(), 5);
     for row in plan.records() {
         let path = row.destination().unwrap().native_path();
-        if path.ends_with("good.no-attachments.eml") {
+        if path.ends_with("good.attachments-removed.eml") {
             assert!(row.failure().is_none());
         } else {
             assert!(
-                path.ends_with("_CON.no-attachments.eml")
+                path.ends_with("_CON.attachments-removed.eml")
                     || path.parent().unwrap().ends_with("_AUX")
             );
             assert_eq!(
@@ -75,9 +75,9 @@ fn explicit_files_are_flat_and_walked_files_keep_root_and_relative_layout() {
     assert_eq!(plan.state(), DestinationPlanState::Complete);
     assert_eq!(plan.records().len(), 3);
     let expected = [
-        "out/file.BIN.no-attachments.eml",
-        "out/Inbox/a.no-attachments.eml",
-        "out/Inbox/nested/b.no-attachments.eml",
+        "out/file.BIN.attachments-removed.eml",
+        "out/Inbox/a.attachments-removed.eml",
+        "out/Inbox/nested/b.attachments-removed.eml",
     ]
     .map(PathBuf::from);
     assert_eq!(
@@ -110,7 +110,7 @@ fn collisions_mark_all_contenders_even_when_existing_type_already_failed() {
     let root = scratch();
     fs::create_dir(root.path().join("left")).unwrap();
     fs::create_dir(root.path().join("right")).unwrap();
-    fs::create_dir_all(root.path().join("out/a.no-attachments.eml")).unwrap();
+    fs::create_dir_all(root.path().join("out/a.attachments-removed.eml")).unwrap();
     fs::write(root.path().join("left/a.eml"), b"left").unwrap();
     fs::write(root.path().join("right/a.eml"), b"right").unwrap();
     let req = request(root.path(), &["left/a.eml", "right/a.eml"], Some("out"));
@@ -129,7 +129,7 @@ fn collisions_mark_all_contenders_even_when_existing_type_already_failed() {
             matches!(record.destination().unwrap().observation(), DestinationObservation::Present(value) if value.kind == eml_core::fs::EntryKind::Directory)
         );
     }
-    assert!(root.path().join("out/a.no-attachments.eml").is_dir());
+    assert!(root.path().join("out/a.attachments-removed.eml").is_dir());
     drop(plan);
     root.close().unwrap();
 }
@@ -160,7 +160,7 @@ fn missing_mirror_tail_reservations_use_the_bound_prefix_for_all_contenders() {
         );
         assert_eq!(
             plan.display_path(index).unwrap().as_path(),
-            Path::new("out/Inbox/a.no-attachments.eml")
+            Path::new("out/Inbox/a.attachments-removed.eml")
         );
     }
     assert!(!root.path().join("out/Inbox").exists());
@@ -169,32 +169,41 @@ fn missing_mirror_tail_reservations_use_the_bound_prefix_for_all_contenders() {
 }
 
 #[test]
-fn skipped_copies_do_not_reserve_work_but_selected_hardlink_identities_do() {
+fn selected_reserved_names_and_hardlink_identities_protect_sources() {
     let root = scratch();
     fs::write(root.path().join("a.eml"), b"a").unwrap();
     fs::write(
-        root.path().join("a.no-attachments.eml"),
+        root.path().join("a.attachments-removed.eml"),
         b"selected generated name",
     )
     .unwrap();
-    let req = request(root.path(), &["a.eml", "a.no-attachments.eml"], None);
+    let req = request(root.path(), &["a.eml", "a.attachments-removed.eml"], None);
     let plan = plan_destinations(
         collect_sources(&req, &RunControl::default()).unwrap(),
         &RunControl::default(),
     );
-    assert_eq!(plan.sources().skipped().generated_copy, 1);
-    assert_eq!(plan.records().len(), 1);
-    assert!(plan.records()[0].failure().is_none());
+    assert_eq!(plan.sources().skipped().reserved_name, 0);
+    assert_eq!(plan.records().len(), 2);
+    assert!(plan.records().iter().any(|row| {
+        row.failure()
+            .is_some_and(|error| error.code() == ErrorCode::SourceDestinationAlias)
+    }));
     assert!(matches!(
-        plan.records()[0].destination().unwrap().observation(),
+        plan.records()
+            .iter()
+            .find(|row| row.destination().unwrap().basename() == "a.attachments-removed.eml")
+            .unwrap()
+            .destination()
+            .unwrap()
+            .observation(),
         DestinationObservation::Present(_)
     ));
     drop(plan);
-    fs::remove_file(root.path().join("a.no-attachments.eml")).unwrap();
+    fs::remove_file(root.path().join("a.attachments-removed.eml")).unwrap();
     fs::write(root.path().join("other.eml"), b"other selected source").unwrap();
     fs::hard_link(
         root.path().join("other.eml"),
-        root.path().join("a.no-attachments.eml"),
+        root.path().join("a.attachments-removed.eml"),
     )
     .unwrap();
     let req = request(root.path(), &["a.eml", "other.eml"], None);
@@ -207,7 +216,7 @@ fn skipped_copies_do_not_reserve_work_but_selected_hardlink_identities_do() {
         ErrorCode::SourceDestinationAlias
     );
     assert_eq!(
-        fs::read(root.path().join("a.no-attachments.eml")).unwrap(),
+        fs::read(root.path().join("a.attachments-removed.eml")).unwrap(),
         b"other selected source"
     );
     drop(plan);
@@ -325,7 +334,8 @@ fn selected_dot_uses_captured_working_label_without_creating_the_mirror() {
     assert!(plan.records()[0].failure().is_none());
     assert_eq!(
         plan.display_path(0).unwrap().as_path(),
-        root.path().join("out/working-label/a.no-attachments.eml")
+        root.path()
+            .join("out/working-label/a.attachments-removed.eml")
     );
     assert!(!root.path().join("out/working-label").exists());
     drop(plan);
@@ -348,7 +358,7 @@ fn nameless_nonroot_selection_keeps_selected_folder_label_after_normalization() 
     assert!(plan.records()[0].failure().is_none());
     assert_eq!(
         plan.display_path(0).unwrap().as_path(),
-        Path::new("out/selected-folder/a.no-attachments.eml")
+        Path::new("out/selected-folder/a.attachments-removed.eml")
     );
     assert_eq!(fs::read_dir(root.path().join("out")).unwrap().count(), 0);
     drop(plan);
@@ -435,7 +445,7 @@ fn actual_combined_path_budget_retains_all_source_positions_and_only_admitted_de
     assert!(plan.sources().collection_complete());
     assert_eq!(plan.sources().items().len(), count);
     assert_eq!(plan.records().len(), count);
-    let destination_charge = 1035 * factor;
+    let destination_charge = 1040 * factor;
     let admitted = (8_388_608 - source_charge) / destination_charge;
     assert!(admitted < count);
     assert_eq!(
@@ -518,8 +528,8 @@ fn existing_hardlinked_outputs_refuse_all_contenders_without_changing_bytes() {
     for name in ["a.eml", "b.eml"] {
         fs::write(root.path().join(name), b"source").unwrap();
     }
-    let a = root.path().join("out/a.no-attachments.eml");
-    let b = root.path().join("out/b.no-attachments.eml");
+    let a = root.path().join("out/a.attachments-removed.eml");
+    let b = root.path().join("out/b.attachments-removed.eml");
     fs::write(&a, b"existing winner").unwrap();
     fs::hard_link(&a, &b).unwrap();
     let req = request(root.path(), &["a.eml", "b.eml"], Some("out"));
@@ -564,15 +574,23 @@ fn missing_case_variants_use_the_output_directory_not_the_input_directories() {
 fn planned_file_and_mirror_prefix_conflicts_refuse_all_contenders_before_writes() {
     let root = scratch();
     fs::create_dir(root.path().join("out")).unwrap();
-    fs::create_dir(root.path().join("a.no-attachments.eml")).unwrap();
+    fs::create_dir(root.path().join("a.attachments-removed.eml")).unwrap();
     fs::write(root.path().join("a.eml"), b"source").unwrap();
-    fs::write(root.path().join("a.no-attachments.eml/b.eml"), b"source").unwrap();
-    let mirror = root.path().join("out/a.no-attachments.eml");
+    fs::write(
+        root.path().join("a.attachments-removed.eml/b.eml"),
+        b"source",
+    )
+    .unwrap();
+    let mirror = root.path().join("out/a.attachments-removed.eml");
     for existing in [false, true] {
         if existing {
             fs::create_dir(&mirror).unwrap();
         }
-        let req = request(root.path(), &["a.eml", "a.no-attachments.eml"], Some("out"));
+        let req = request(
+            root.path(),
+            &["a.eml", "a.attachments-removed.eml"],
+            Some("out"),
+        );
         let control = RunControl::default();
         let plan = plan_destinations(collect_sources(&req, &control).unwrap(), &control);
         assert_eq!(plan.records().len(), 2);
@@ -584,7 +602,7 @@ fn planned_file_and_mirror_prefix_conflicts_refuse_all_contenders_before_writes(
             );
         }
         assert_eq!(mirror.exists(), existing);
-        assert!(!mirror.join("b.no-attachments.eml").exists());
+        assert!(!mirror.join("b.attachments-removed.eml").exists());
     }
 }
 
@@ -592,12 +610,20 @@ fn planned_file_and_mirror_prefix_conflicts_refuse_all_contenders_before_writes(
 fn an_existing_file_used_as_a_mirror_refuses_all_known_contenders() {
     let root = scratch();
     fs::create_dir(root.path().join("out")).unwrap();
-    fs::create_dir(root.path().join("a.no-attachments.eml")).unwrap();
+    fs::create_dir(root.path().join("a.attachments-removed.eml")).unwrap();
     fs::write(root.path().join("a.eml"), b"source").unwrap();
-    fs::write(root.path().join("a.no-attachments.eml/b.eml"), b"source").unwrap();
-    let blocker = root.path().join("out/a.no-attachments.eml");
+    fs::write(
+        root.path().join("a.attachments-removed.eml/b.eml"),
+        b"source",
+    )
+    .unwrap();
+    let blocker = root.path().join("out/a.attachments-removed.eml");
     fs::write(&blocker, b"winner").unwrap();
-    let req = request(root.path(), &["a.eml", "a.no-attachments.eml"], Some("out"));
+    let req = request(
+        root.path(),
+        &["a.eml", "a.attachments-removed.eml"],
+        Some("out"),
+    );
     let control = RunControl::default();
     let plan = plan_destinations(collect_sources(&req, &control).unwrap(), &control);
     assert_eq!(plan.records().len(), 2);
@@ -610,18 +636,18 @@ fn an_existing_file_used_as_a_mirror_refuses_all_known_contenders() {
 }
 
 #[test]
-fn disappearing_skipped_copy_and_parent_leave_an_unreserved_destination() {
+fn disappearing_unselected_copy_and_parent_leave_a_missing_destination() {
     let root = scratch();
-    let planned = "out/Inbox/nested/a.no-attachments.eml";
+    let planned = "out/Inbox/nested/a.attachments-removed.eml";
     fs::create_dir_all(root.path().join("Inbox/nested")).unwrap();
     fs::create_dir_all(root.path().join("out/Inbox/nested")).unwrap();
     fs::write(root.path().join("Inbox/nested/a.eml"), b"original").unwrap();
     fs::write(root.path().join(planned), b"selected copy name").unwrap();
-    let request = request(root.path(), &["Inbox", planned], Some("out"));
+    let request = request(root.path(), &["Inbox"], Some("out"));
     let control = RunControl::default();
     let sources = collect_sources(&request, &control).unwrap();
     assert_eq!(sources.items().len(), 1);
-    assert_eq!(sources.skipped().generated_copy, 1);
+    assert_eq!(sources.skipped().reserved_name, 0);
     fs::remove_file(root.path().join(planned)).unwrap();
     fs::remove_dir(root.path().join("out/Inbox/nested")).unwrap();
     let plan = plan_destinations(sources, &control);
@@ -645,44 +671,6 @@ fn disappearing_skipped_copy_and_parent_leave_an_unreserved_destination() {
     );
 }
 
-#[cfg(unix)]
-#[test]
-fn an_absolute_skipped_copy_name_leaves_no_relative_destination_reservation() {
-    let root = scratch();
-    let selected_copy = root.path().join("out/Inbox/a.no-attachments.eml");
-    fs::create_dir(root.path().join("Inbox")).unwrap();
-    fs::create_dir_all(selected_copy.parent().unwrap()).unwrap();
-    fs::write(root.path().join("Inbox/a.eml"), b"original").unwrap();
-    fs::write(&selected_copy, b"selected copy name").unwrap();
-    let mut request = request(root.path(), &["Inbox"], Some("out"));
-    request.paths.push(selected_copy.clone());
-    let control = RunControl::default();
-    let sources = collect_sources(&request, &control).unwrap();
-    assert_eq!(sources.items().len(), 1);
-    assert_eq!(sources.skipped().generated_copy, 1);
-    fs::remove_file(&selected_copy).unwrap();
-
-    let plan = plan_destinations(sources, &control);
-    let original = (0..plan.records().len())
-        .find(|&index| {
-            plan.sources()
-                .display_path(index)
-                .is_some_and(|path| path == Path::new("Inbox/a.eml"))
-        })
-        .unwrap();
-    let record = &plan.records()[original];
-    let destination = record.destination().unwrap();
-    assert!(destination.native_path().is_relative());
-    assert_eq!(destination.observation(), DestinationObservation::Missing);
-    assert!(record.failure().is_none());
-    assert!(selected_copy.parent().unwrap().is_dir());
-    assert!(!selected_copy.exists());
-    assert_eq!(
-        fs::read(root.path().join("Inbox/a.eml")).unwrap(),
-        b"original"
-    );
-}
-
 #[test]
 fn destination_display_preserves_relative_request_spelling() {
     let root = scratch();
@@ -694,14 +682,14 @@ fn destination_display_preserves_relative_request_spelling() {
     let record = &plan.records()[0];
     assert!(record.failure().is_none());
     let display = plan.display_path(0).unwrap();
-    assert_eq!(display.as_os_str(), "out/a.no-attachments.eml");
+    assert_eq!(display.as_os_str(), "out/a.attachments-removed.eml");
     let native = record.destination().unwrap().native_path();
     #[cfg(unix)]
     assert_eq!(native.as_os_str(), display.as_os_str());
     #[cfg(windows)]
     {
         let canonical = fs::canonicalize(root.path().join("out")).unwrap();
-        assert_eq!(native, canonical.join("a.no-attachments.eml"));
+        assert_eq!(native, canonical.join("a.attachments-removed.eml"));
         assert!(matches!(
             native.components().next(),
             Some(std::path::Component::Prefix(prefix))
@@ -739,6 +727,11 @@ mod selected_output_links {
     use super::*;
     use eml_core::{Event, EventSink, InvalidRequest, RunStart, SettledItem};
     use std::io;
+    const INPUT: &[u8] =
+        include_bytes!("../../../tests/contract/mime/inputs/01-gmail-attachment.eml");
+    const GOLDEN: &[u8] =
+        include_bytes!("../../../tests/contract/mime/golden/01-gmail-attachment.eml");
+
     #[derive(Default)]
     struct BindingEvents {
         start: Option<RunStart>,
@@ -763,7 +756,7 @@ mod selected_output_links {
         let output = folder.join("copies");
         let alias = folder.join("alias");
         let file_alias = folder.join("file-alias");
-        fs::write(&input, b"Subject: Mail\r\n\r\nBody\r\n").unwrap();
+        fs::write(&input, INPUT).unwrap();
         fs::create_dir(&output).unwrap();
         std::os::unix::fs::symlink(&output, &alias).unwrap();
         std::os::unix::fs::symlink(&input, &file_alias).unwrap();
@@ -791,9 +784,10 @@ mod selected_output_links {
             request.output = OutputLocation::Directory(folder.join("alias"));
         }
         assert_eq!(
-            fs::read(output.join("mail.no-attachments.eml")).unwrap(),
-            fs::read(input).unwrap()
+            fs::read(output.join("mail.attachments-removed.eml")).unwrap(),
+            GOLDEN
         );
+        assert_eq!(fs::read(input).unwrap(), INPUT);
     }
     #[cfg(unix)]
     #[test]

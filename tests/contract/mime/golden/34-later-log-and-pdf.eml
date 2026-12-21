@@ -5,4 +5,8 @@ Content-Type: multipart/mixed; boundary=M
 Content-Type: text/plain
 
 retained plain
+--M
+Content-Type: text/plain; name="log.txt"
+
+removed log
 --M--

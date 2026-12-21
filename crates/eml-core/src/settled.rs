@@ -22,6 +22,8 @@ pub struct SettledItem {
     pub source_bytes: Option<u64>,
     /// Candidate size when metadata was established.
     pub copy_bytes: Option<u64>,
+    /// Observed bounded retention facts.
+    pub retention: Option<crate::Retention>,
     /// Actual operation failure, including its native cause.
     pub failure: Option<OperationFailure>,
     /// MIME section named by the failure, if any.
@@ -40,8 +42,9 @@ impl From<&ItemEvent<'_>> for SettledItem {
             destination: item.destination.map(|p| p.native.to_owned()),
             facts: OutcomeFacts::from(&item.result),
             removed: metadata.map_or_else(Vec::new, |m| m.removed.to_vec()),
-            source_bytes: metadata.map(|m| m.source_bytes),
+            source_bytes: item.result.source_bytes(),
             copy_bytes: metadata.map(|m| m.copy_bytes),
+            retention: item.result.retention(),
             failure,
             section,
         }
@@ -55,7 +58,7 @@ impl SettledItem {
     }
     /// Canonical interpretation of this item and its removal metadata.
     pub fn outcome(&self) -> Outcome {
-        Outcome::from(&self.facts, self.removed.len())
+        Outcome::from(&self.facts)
     }
     /// Candidate reduction, not space freed or proof that a copy exists.
     pub fn copy_size_reduction(&self) -> Option<u64> {
@@ -109,12 +112,11 @@ impl crate::KnownSource {
                 },
                 existing: None,
                 error: None,
-                related_resources: false,
-                content_changed: false,
             },
             removed: Vec::new(),
             source_bytes: None,
             copy_bytes: None,
+            retention: None,
             failure: None,
             section: None,
         }
