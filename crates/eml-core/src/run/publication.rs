@@ -565,7 +565,7 @@ fn reconcile_winner<'a>(
             return ItemResult::Failed(new_copy_failure(
                 OperationFailure::new(
                     ErrorCode::AddressChanged,
-                    ErrorPhase::Existing,
+                    ErrorPhase::Address,
                     "Competing output disappeared before comparison",
                 ),
                 data,
@@ -998,8 +998,19 @@ mod tests {
     }
 
     #[test]
-    fn a_winner_planted_after_preflight_uses_the_existing_copy_comparison() {
-        for (identical, directory) in [(true, false), (false, false), (false, true)] {
+    fn a_competing_output_is_reconciled_against_its_current_address() {
+        enum Winner {
+            Matching,
+            Different,
+            Directory,
+            Disappeared,
+        }
+        for winner in [
+            Winner::Matching,
+            Winner::Different,
+            Winner::Directory,
+            Winner::Disappeared,
+        ] {
             let root = tempfile::tempdir().unwrap();
             let path = root.path().join("source.eml");
             let input =
@@ -1027,17 +1038,21 @@ mod tests {
                 inspect_existing(&plan, 0, &source, &context, &control, data),
                 Ok(Inspection::Missing(_))
             ));
-            let contents = if identical {
-                include_bytes!("../../../../tests/contract/mime/golden/01-gmail-attachment.eml")
-                    .as_slice()
-            } else {
-                b"other"
+            let bytes = match winner {
+                Winner::Matching => {
+                    include_bytes!("../../../../tests/contract/mime/golden/01-gmail-attachment.eml")
+                        .as_slice()
+                }
+                _ => b"other",
             };
             let output = root.path().join("source.attachments-removed.eml");
-            if directory {
+            if matches!(winner, Winner::Directory) {
                 std::fs::create_dir(&output).unwrap();
             } else {
-                std::fs::write(&output, contents).unwrap();
+                std::fs::write(&output, bytes).unwrap();
+                if matches!(winner, Winner::Disappeared) {
+                    std::fs::remove_file(&output).unwrap();
+                }
             }
             let result = reconcile_winner(
                 &plan,
@@ -1048,17 +1063,31 @@ mod tests {
                 data,
                 no_cleanup(),
             );
-            if identical {
-                assert!(matches!(result, ItemResult::UpToDate(..)));
-            } else {
-                assert!(matches!(result, ItemResult::Failed(item)
-                    if item.error().code() == ErrorCode::DestinationExists
-                    && item.error().explanation().contains("An existing entry")));
-            }
-            if directory {
-                assert!(output.is_dir());
-            } else {
-                assert_eq!(std::fs::read(output).unwrap(), contents);
+            match winner {
+                Winner::Matching => {
+                    assert!(matches!(result, ItemResult::UpToDate(..)));
+                    assert_eq!(std::fs::read(output).unwrap(), bytes);
+                }
+                Winner::Different | Winner::Directory => {
+                    assert!(matches!(result, ItemResult::Failed(item)
+                        if item.error().code() == ErrorCode::DestinationExists
+                        && item.error().explanation().contains("An existing entry")));
+                    if matches!(winner, Winner::Directory) {
+                        assert!(output.is_dir());
+                    } else {
+                        assert_eq!(std::fs::read(output).unwrap(), bytes);
+                    }
+                }
+                Winner::Disappeared => {
+                    let ItemResult::Failed(item) = result else {
+                        panic!("A vanished competing output must be refused");
+                    };
+                    assert_eq!(
+                        (item.error().code(), item.error().phase()),
+                        (ErrorCode::AddressChanged, ErrorPhase::Address)
+                    );
+                    assert!(!output.exists());
+                }
             }
         }
     }
