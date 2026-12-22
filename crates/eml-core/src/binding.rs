@@ -7,7 +7,7 @@ use crate::{
     destination::ReadOnlyParent,
 };
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
     io,
     path::Component,
@@ -18,12 +18,38 @@ type Root = crate::fs::BoundDirectory;
 
 #[derive(Default)]
 pub(super) struct PublicationDirectories {
+    mirror_owners: HashMap<Identity, Identity>,
     known: HashSet<(Identity, Identity)>,
     reviewed: Option<HashSet<(Identity, Identity)>>,
     unresolved: HashSet<(Identity, OsString)>,
     blocked: HashSet<Identity>,
 }
 impl PublicationDirectories {
+    pub(super) fn check_mirror_owner(
+        &self,
+        mirror: Identity,
+        source: Identity,
+    ) -> Result<(), OperationFailure> {
+        if self
+            .mirror_owners
+            .get(&mirror)
+            .is_some_and(|owner| *owner != source)
+        {
+            return Err(OperationFailure::new(
+                ErrorCode::DestinationCollision,
+                ErrorPhase::Admission,
+                "Another selected source directory already uses this mirror",
+            ));
+        }
+        Ok(())
+    }
+
+    fn claim_mirror(&mut self, mirror: Identity, source: Identity) -> Result<(), OperationFailure> {
+        self.check_mirror_owner(mirror, source)?;
+        self.mirror_owners.insert(mirror, source);
+        Ok(())
+    }
+
     pub(super) fn require_resolved_cleanup(
         &self,
         directory: Identity,
@@ -106,6 +132,7 @@ impl PublicationDirectories {
         self.known.remove(&(parent, child));
     }
     fn removed(&mut self, directory: Identity) {
+        self.mirror_owners.remove(&directory);
         if let Some(reviewed) = &mut self.reviewed {
             reviewed.retain(|(parent, child)| *parent != directory && *child != directory);
         }
@@ -293,7 +320,8 @@ impl DestinationBinding {
             let info = plan.records()[index]
                 .destination()
                 .expect("known destination");
-            for (offset, part) in route.components().enumerate() {
+            for (offset, (part, owner)) in route.components().zip(info.mirror_owners()).enumerate()
+            {
                 checkpoint(control)?;
                 let Component::Normal(name) = part else {
                     unreachable!("frozen ordinary mirror names");
@@ -314,6 +342,7 @@ impl DestinationBinding {
                 // Windows also flushes a possibly-new unowned edge. POSIX keeps
                 // its narrower run-created-only namespace contract.
                 let child_identity = binding.directory().identity();
+                pending.claim_mirror(child_identity, *owner)?;
                 let needs_sync = created
                     || pending.requires(&parent, child_identity, control)?
                     || (sync_unowned_mirrors && offset + 1 >= info.planned_prefix().len());
@@ -1030,6 +1059,22 @@ mod tests {
                 .requires(&parent, child.identity(), &control)
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn a_mirror_has_one_source_owner_until_removed() {
+        let identity = |inode| Identity::Posix { device: 1, inode };
+        let (mirror, first, second) = (identity(2), identity(3), identity(4));
+        let mut pending = PublicationDirectories::default();
+        pending.claim_mirror(mirror, first).unwrap();
+        pending.claim_mirror(mirror, first).unwrap();
+        assert_eq!(
+            pending.claim_mirror(mirror, second).unwrap_err().code(),
+            ErrorCode::DestinationCollision
+        );
+        pending.check_mirror_owner(mirror, first).unwrap();
+        pending.removed(mirror);
+        pending.claim_mirror(mirror, second).unwrap();
     }
 
     #[test]

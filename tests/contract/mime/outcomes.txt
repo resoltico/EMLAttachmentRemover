@@ -42,10 +42,17 @@ edited 41-forward-base64.eml 3
 no_change 42-image-only.eml
 refused 43-all-attachments.eml NO_SAFE_COPY
 refused 44-unexpected-outer-tail.eml TRAILING_CONTENT
-refused 45-empty-filename.eml MALFORMED
-refused 46-unquoted-slash.eml MALFORMED
-refused 47-unquoted-space.eml MALFORMED
+edited 45-empty-filename.eml 2
+edited 46-unquoted-slash.eml 2
+edited 47-unquoted-space.eml 2
 edited 48-multiple-attachments.eml 2 4
 edited 49-boundary-70.eml 2
 refused 50-boundary-71.eml MALFORMED
 refused 51-boundary-invalid.eml MALFORMED
+edited 52-latin1-filename.eml 2
+edited 53-unquoted-utf8-filename.eml 2
+edited 54-trailing-semicolon.eml 2
+edited 55-quoted-extended-filename.eml 2
+edited 56-invalid-percent-filename.eml 2
+edited 57-control-character-filename.eml 2
+edited 58-unquoted-encoded-word-filename.eml 2

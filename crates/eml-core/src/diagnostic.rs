@@ -113,7 +113,6 @@ error_codes! {
     OutputSeparationUnverified => "OUTPUT_SEPARATION_UNVERIFIED", [Admission], "Output separation could not be established within the admission bounds.";
     OutputOverlap => "OUTPUT_OVERLAP", [Admission], "The output root is a selected directory or a directory reached beneath one.";
     DestinationCollision => "DESTINATION_COLLISION", [Admission, Existing, Publish], "Distinct inputs contend for one output.";
-    DestinationNameUnverified => "DESTINATION_NAME_UNVERIFIED", [Admission], "Competing output spellings could not be compared on the destination.";
     DestinationExists => "DESTINATION_EXISTS", [Admission, Existing, Publish], "An existing entry cannot qualify as the requested copy.";
     SourceDestinationAlias => "SOURCE_DESTINATION_ALIAS", [Admission, Existing, Publish], "An output aliases a collected source.";
     DestinationUnsupported => "DESTINATION_UNSUPPORTED", [Admission, Stage, Publish], "The required destination primitive is unsupported.";

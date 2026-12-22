@@ -322,33 +322,6 @@ pub(crate) struct DecodedParameter {
 enum ParameterUse {
     Display,
     Boundary,
-    Attachment,
-}
-
-/// Validate a direct attachment disposition before its token can authorize deletion.
-pub(crate) fn validate_attachment(field: &Structured) -> Result<(), PreparationError> {
-    let mut groups = BTreeMap::<&[u8], Vec<&Parameter>>::new();
-    for parameter in &field.parameters {
-        let value = parameter.value.as_deref().ok_or_else(malformed)?;
-        let valid = if parameter.quoted {
-            std::str::from_utf8(value).is_ok()
-                && value.iter().all(|&b| b == b'\t' || (b >= 32 && b != 127))
-        } else {
-            !value.is_empty() && value.iter().copied().all(token)
-        };
-        if !valid {
-            return Err(malformed());
-        }
-        let attribute = parameter.name.split(|&b| b == b'*').next().unwrap();
-        if attribute.is_empty() {
-            return Err(malformed());
-        }
-        groups.entry(attribute).or_default().push(parameter);
-    }
-    for (attribute, parameters) in groups {
-        assemble_parameter(parameters, attribute, ParameterUse::Attachment)?;
-    }
-    Ok(())
 }
 
 /// Returns chosen octets and optional display charset; structural octets are never transcoded.
@@ -368,8 +341,8 @@ pub(crate) fn parameter_value(
     )
 }
 
-fn assemble_parameter<'a>(
-    parameters: impl IntoIterator<Item = &'a Parameter>,
+fn assemble_parameter(
+    parameters: &[Parameter],
     attribute: &[u8],
     usage: ParameterUse,
 ) -> Result<Option<DecodedParameter>, PreparationError> {
@@ -385,9 +358,6 @@ fn assemble_parameter<'a>(
             Err(error) => return Err(error),
         };
         let Some((form, index, starred)) = form else {
-            if usage == ParameterUse::Attachment {
-                return Err(malformed());
-            }
             continue;
         };
         if usage != ParameterUse::Display
@@ -436,24 +406,11 @@ fn decode_segments(
         if index == 0 && starred {
             let mut fields = bytes.splitn(3, |&b| b == b'\'');
             let charset_label = fields.next().unwrap();
-            let language = fields.next().ok_or_else(malformed)?;
+            fields.next().ok_or_else(malformed)?;
             bytes = fields.next().ok_or_else(malformed)?;
-            if usage == ParameterUse::Attachment
-                && (!charset_label.iter().copied().all(attribute_char)
-                    || !language
-                        .iter()
-                        .all(|b| b.is_ascii_alphanumeric() || *b == b'-'))
-            {
-                return Err(malformed());
-            }
             charset = Some(charset_label.to_vec());
         }
         if starred {
-            if usage == ParameterUse::Attachment
-                && !bytes.iter().all(|&b| b == b'%' || attribute_char(b))
-            {
-                return Err(malformed());
-            }
             output.extend(percent(bytes)?);
         } else {
             output.extend_from_slice(bytes);
@@ -466,9 +423,6 @@ fn decode_segments(
         bytes: output,
         charset,
     })
-}
-fn attribute_char(byte: u8) -> bool {
-    token(byte) && !matches!(byte, b'*' | b'\'' | b'%')
 }
 fn parameter_form(suffix: &[u8]) -> Result<Option<(Form, usize, bool)>, PreparationError> {
     let value = if suffix.is_empty() {

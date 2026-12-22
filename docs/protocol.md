@@ -208,7 +208,6 @@ validating diagnostic pairs can use the core code and phase declarations.
 | OUTPUT_SEPARATION_UNVERIFIED | admission |
 | OUTPUT_OVERLAP | admission |
 | DESTINATION_COLLISION | admission/existing/publish |
-| DESTINATION_NAME_UNVERIFIED | admission |
 | DESTINATION_EXISTS | admission/existing/publish |
 | SOURCE_DESTINATION_ALIAS | admission/existing/publish |
 | DESTINATION_UNSUPPORTED | admission/stage/publish |

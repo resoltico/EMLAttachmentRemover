@@ -93,6 +93,12 @@ pub(super) fn inspect_existing<'a>(
     let info = plan.records()[index]
         .destination()
         .expect("known destination");
+    for (&mirror, &owner) in frame.prefix.iter().skip(1).zip(info.mirror_owners()) {
+        context
+            .publication_directories
+            .check_mirror_owner(mirror, owner)
+            .map_err(|error| fail(error, None))?;
+    }
     let entry = if frame.complete {
         frame
             .directory
@@ -124,7 +130,7 @@ pub(super) fn inspect_existing<'a>(
         info,
         entry,
         &context.source_ids,
-        &context.output_candidates,
+        &context.reserved_outputs,
     )
     .map_err(|error| fail(error, initial))?;
     #[cfg(not(test))]
@@ -350,7 +356,7 @@ pub(super) fn resynchronize_item<'a>(
     if let Err(error) = guard_existing_identity(
         compared.signature().identity,
         &context.source_ids,
-        &context.output_candidates,
+        &context.reserved_outputs,
         ErrorPhase::Existing,
     ) {
         return existing_failure(error, data, observed);
@@ -380,7 +386,12 @@ pub(super) fn resynchronize_item<'a>(
     }
     observed.address = AddressState::Verified;
     match crate::ExistingCopy::qualify(observed) {
-        Ok(copy) => ItemResult::UpToDate(copy, data),
+        Ok(copy) => {
+            context
+                .reserved_outputs
+                .insert(compared.signature().identity);
+            ItemResult::UpToDate(copy, data)
+        }
         Err(observed) => existing_failure(
             OperationFailure::new(
                 ErrorCode::ExistingSyncFailed,

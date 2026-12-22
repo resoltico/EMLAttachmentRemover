@@ -17,23 +17,33 @@ const INPUT: &[u8] = include_bytes!("../../../tests/contract/mime/inputs/01-gmai
 const GOLDEN: &[u8] = include_bytes!("../../../tests/contract/mime/golden/01-gmail-attachment.eml");
 
 #[test]
-fn create_enforces_attachment_parameter_syntax_and_preserves_survivors() {
+fn create_removes_attachments_with_unusual_filenames_and_preserves_survivors() {
     let temp = root();
     let source = temp.path().join("a.eml");
     let target = temp.path().join("a.attachments-removed.eml");
-    for input in [
-        include_bytes!("../../../tests/contract/mime/inputs/45-empty-filename.eml").as_slice(),
-        include_bytes!("../../../tests/contract/mime/inputs/46-unquoted-slash.eml"),
-        include_bytes!("../../../tests/contract/mime/inputs/47-unquoted-space.eml"),
+    for (input, golden) in [
+        (
+            include_bytes!("../../../tests/contract/mime/inputs/45-empty-filename.eml").as_slice(),
+            include_bytes!("../../../tests/contract/mime/golden/45-empty-filename.eml").as_slice(),
+        ),
+        (
+            include_bytes!("../../../tests/contract/mime/inputs/46-unquoted-slash.eml"),
+            include_bytes!("../../../tests/contract/mime/golden/46-unquoted-slash.eml"),
+        ),
+        (
+            include_bytes!("../../../tests/contract/mime/inputs/47-unquoted-space.eml"),
+            include_bytes!("../../../tests/contract/mime/golden/47-unquoted-space.eml"),
+        ),
     ] {
         fs::write(&source, input).unwrap();
         let output = invoke(temp.path(), &["--format", "json", "--", "a.eml"], None);
-        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.status.code(), Some(0));
         let records = events(&output.stdout);
-        assert_eq!(records[1]["error"]["code"], "MALFORMED");
-        assert_eq!(records[1]["error"]["section"], "2");
+        assert_eq!(records[1]["status"], "created");
+        assert_eq!(records[1]["removed"][0]["section"], "2");
         assert_eq!(fs::read(&source).unwrap(), input);
-        assert!(!target.exists());
+        assert_eq!(fs::read(&target).unwrap(), golden);
+        fs::remove_file(&target).unwrap();
     }
     let input = include_bytes!("../../../tests/contract/mime/inputs/48-multiple-attachments.eml");
     let golden = include_bytes!("../../../tests/contract/mime/golden/48-multiple-attachments.eml");

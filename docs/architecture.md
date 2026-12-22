@@ -100,16 +100,14 @@ identity and missing edges under their closest proved parent. Each mirror edge
 represents one observed source-directory identity. On a bound APFS volume
 the planner uses its case-sensitivity flag and Unicode normalization.
 Canonical equivalents can alias even on a case-sensitive APFS volume. On an
-insensitive volume, a compatibility and full-fold key identifies possible
-aliases. Canonical and ASCII case equivalence establish conflicts. Other
-matches of the conservative key can leave the affected group unverified.
-Distinct groups can proceed. Linux uses known filesystem semantics and inode
-case-folding flags where available. Windows uses observed per-directory case
-flags for ASCII comparisons. Case variants below an unbound Windows directory
-remain unverified even when the nearest bound directory is case-sensitive.
-Providers without a usable comparison may require refusing several competing
-missing names under one parent. Existing name observations and atomic
-no-replace remain authoritative at use.
+insensitive volume, a compatibility and full-fold key groups possible aliases
+and conflicts refuse the whole group. Linux folds ASCII where the directory
+reports case folding. Windows compares ordinal uppercased UTF-16 units unless
+the directory reports case sensitivity. An unbound directory uses the rule of
+its nearest bound parent. Where no rule is available, the planner compares
+exact spellings. Existing name observations and atomic no-replace publication
+remain authoritative at use. Create checks that each mirror directory belongs
+to one source-directory identity for the run.
 
 Sources are opened read-only. Positional reads through EOF use bounded blocks,
 with identity, size and modification time checks before and after. A stable

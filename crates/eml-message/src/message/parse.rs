@@ -148,12 +148,6 @@ impl Parser<'_, '_> {
                 .map(|field| grammar::structured(&field.value, false, &mut self.parameters))
                 .transpose()?;
             self.control.checkpoint()?;
-            if !root
-                && let Some(field) = &disposition
-                && field.primary == "attachment"
-            {
-                grammar::validate_attachment(field)?;
-            }
             let filename = grammar::display_name(disposition.as_ref(), &content_type)?;
             self.control.checkpoint()?;
             self.parts += 1;

@@ -751,14 +751,14 @@ fn check_publication_edge(
     guard_existing_identity(
         identity,
         &context.source_ids,
-        &context.output_candidates,
+        &context.reserved_outputs,
         ErrorPhase::Publish,
     )?;
     destination_still_absent(
         binding,
         info,
         &context.source_ids,
-        &context.output_candidates,
+        &context.reserved_outputs,
     )?;
     rebind_source_root(plan.sources(), index, ErrorPhase::Read)?;
     checkpoint(control, ErrorPhase::Publish)
@@ -820,7 +820,7 @@ impl PublicationEvidence {
         context: &mut RunContext,
     ) {
         if self.state != crate::fs::PublicationState::NotPublished {
-            context.output_candidates.insert(self.identity);
+            context.reserved_outputs.insert(self.identity);
             if let Err(failure) = binding.final_sync()
                 && self.error.is_none()
             {

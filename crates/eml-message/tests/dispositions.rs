@@ -73,6 +73,18 @@ fn ambiguous_attachment_controls_never_authorize_an_edit() {
     for headers in [
         "Content-Disposition: attachment other\r\n",
         "Content-Disposition: attachment\r\nContent-Disposition: inline\r\n",
+    ] {
+        let input = format!("{ROOT}--B\r\n\r\nbody\r\n--B\r\n{headers}\r\nfile\r\n{END}");
+        assert!(
+            matches!(prepare_message(input.as_bytes(), &RunControl::default()), Err(PreparationError::Refused { kind: Refusal::Malformed, section: Some(section), .. }) if section == "2")
+        );
+    }
+}
+
+#[test]
+fn malformed_filename_parameters_still_allow_a_byte_exact_edit() {
+    let keep = "--B\r\n\r\nbody\r\n";
+    for headers in [
         "Content-Disposition: attachment; filename=\"a\"junk\r\n",
         "Content-Disposition: attachment; filename=\r\n",
         "Content-Disposition: attachment; filename=a/b.txt\r\n",
@@ -85,10 +97,13 @@ fn ambiguous_attachment_controls_never_authorize_an_edit() {
         "Content-Disposition: attachment; filename*00=a\r\n",
         "Content-Disposition: attachment; filename*=UTF-8''a%XX\r\n",
     ] {
-        let input = format!("{ROOT}--B\r\n\r\nbody\r\n--B\r\n{headers}\r\nfile\r\n{END}");
-        assert!(
-            matches!(prepare_message(input.as_bytes(), &RunControl::default()), Err(PreparationError::Refused { kind: Refusal::Malformed, section: Some(section), .. }) if section == "2")
-        );
+        let input = format!("{ROOT}{keep}--B\r\n{headers}\r\nfile\r\n{END}");
+        let Preparation::Edited(edit) = prepare_message(input.as_bytes(), &RunControl::default())
+            .unwrap_or_else(|error| panic!("{headers:?}: {error:?}"))
+        else {
+            panic!("expected edit for {headers:?}");
+        };
+        assert_eq!(edit.as_bytes(), format!("{ROOT}{keep}{END}").as_bytes());
     }
 }
 

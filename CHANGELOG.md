@@ -10,7 +10,7 @@
 - Separate unexpected outer trailing content from messages before editing. The tool refuses an eligible edit when the outer closing delimiter is followed by non-whitespace.
 
 - Repair invalid outer MIME boundaries before editing. Editable mixed messages require a 1–70 character boundary that follows RFC 2046.
-- Rename competing outputs or choose another save folder if their native names cannot be distinguished. The check covers mirror folders as well as filenames.
+- Use distinct copy and mirror names on case-insensitive APFS. Check and Create can group compatibility spellings, even where the names could coexist.
 
 ### Changes
 
@@ -23,7 +23,7 @@
 
 - Selected local APFS directory routes share one walk when native evidence proves case or normalization aliases.
 - Desktop preview retains attachment evidence and spelling-only copy predictions for a missing save folder. Native destination checks wait until the folder is available.
-- APFS can save edits with unrelated ASCII and Unicode names in one folder. Plausible aliases still require separate names or qualified native evidence.
+- Save batches with unrelated ASCII and Unicode copy names in the same folder. Where name rules are unknown, Create refuses clashes that Check cannot predict.
 - Selections of the same directory through proved relative and absolute routes share discovery. A stop during classification reports the active attempt and preserves completed observations.
 - A save folder lost before settlement now fails the run even when the last emails need no copy. Earlier verified copies remain in the report.
 - Desktop keeps the last complete Check or stopped report during save-folder recovery. If a newer report arrives during a save or discard decision, it gets its own confirmation.
