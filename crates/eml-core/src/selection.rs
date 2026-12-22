@@ -74,17 +74,19 @@ impl WorkingContext {
     }
     pub(super) fn traversal_key(&self, root: &Path, suffix: &Path) -> Option<PathBuf> {
         let operand = self.operand(root, suffix).ok()?;
+        Some(self.traversal_key_for_operand(&operand))
+    }
+
+    pub(super) fn traversal_key_for_operand(&self, operand: &Path) -> PathBuf {
         // Keep a working-relative key without repeating the captured anchor
         // in every selected root. Do not simplify parent components.
         let route = operand
             .strip_prefix(self.cwd.requested_path())
-            .unwrap_or(&operand);
-        Some(
-            route
-                .components()
-                .filter(|part| *part != std::path::Component::CurDir)
-                .collect(),
-        )
+            .unwrap_or(operand);
+        route
+            .components()
+            .filter(|part| *part != std::path::Component::CurDir)
+            .collect()
     }
 
     #[cfg(target_os = "macos")]

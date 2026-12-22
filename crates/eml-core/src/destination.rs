@@ -885,11 +885,14 @@ fn plan_one(
             Ok(None) => DestinationObservation::Missing,
             Ok(Some(value)) => DestinationObservation::Present(value),
             Err(error) => {
-                failure = Some(native_failure(
-                    ErrorPhase::Admission,
-                    "Existing output metadata could not be inspected",
-                    error,
-                ));
+                failure = Some(
+                    native_failure(
+                        ErrorPhase::Admission,
+                        "Existing output metadata could not be inspected",
+                        error,
+                    )
+                    .for_existing_copy(),
+                );
                 DestinationObservation::Unobserved
             }
         }
@@ -1644,6 +1647,8 @@ mod execution_tests {
             (error.code(), error.phase()),
             (ErrorCode::BindFailed, ErrorPhase::Existing)
         );
+        assert_eq!(error.label(), "Save folder unavailable");
+        assert!(error.explanation().contains("save folder"));
         drop(directory);
         drop(context);
         root.close().unwrap();

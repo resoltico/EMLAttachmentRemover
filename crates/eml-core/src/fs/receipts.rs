@@ -72,6 +72,9 @@ pub enum StageOperation {
     Create,
     /// Write, reread or validate candidate storage, including checks after flush.
     Write,
+    /// Preserve the source's Windows download mark before publication.
+    #[cfg(windows)]
+    DownloadMark,
     /// Request candidate file synchronization.
     Sync,
 }

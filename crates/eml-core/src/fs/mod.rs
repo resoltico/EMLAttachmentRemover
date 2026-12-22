@@ -78,7 +78,7 @@ impl Identity {
 }
 
 /// Equality evidence for names which had no directory entry to identify.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum NameComparison {
     Exact,
     #[cfg(target_os = "linux")]
@@ -452,7 +452,11 @@ impl BoundDirectory {
                 file.set_permissions(std::fs::Permissions::from_mode(mode & 0o666))?;
             }
             #[cfg(windows)]
-            let _ = source;
+            if let Some(source) = source {
+                operation = StageOperation::DownloadMark;
+                checkpoint()?;
+                backend::preserve_download_mark(&self.inner, &source.file, &file)?;
+            }
             operation = StageOperation::Sync;
             checkpoint()?;
             let result = file.sync_all();
@@ -555,6 +559,25 @@ impl Iterator for DirectoryEntries {
         backend::next_entry(&mut self.0)
     }
 }
+#[cfg(windows)]
+#[derive(Debug)]
+pub(crate) struct DownloadMarkTooLarge;
+
+#[cfg(windows)]
+impl DownloadMarkTooLarge {
+    pub(crate) const DETAIL: &'static str = "The source download mark exceeds 64 KiB";
+}
+
+#[cfg(windows)]
+impl std::fmt::Display for DownloadMarkTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(Self::DETAIL)
+    }
+}
+
+#[cfg(windows)]
+impl std::error::Error for DownloadMarkTooLarge {}
+
 /// A read-only file with a captured signature and parent/name binding.
 pub struct BoundFile {
     file: File,

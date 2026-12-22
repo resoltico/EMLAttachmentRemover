@@ -28,6 +28,17 @@ For an ordinary Windows device name such as `CON.eml`, select the parent
 folder or provide an absolute literal `\\?\` DOS or UNC path. Output components
 that would use a reserved Windows device name receive an underscore prefix.
 
+On Windows, command-line `*` and `?` in the last path component select
+matching email files in that folder. This uses the folder’s case comparison
+and scan exclusions, with no recursion. Matches go flat into a separate save
+folder. A pattern with no matches fails on its own. JSON request paths stay literal.
+Reported skip counts come from walking directory operands. In mixed selections
+the wildcard operands still exclude hidden files, links, prior copies, non-email
+files and names that do not match silently.
+Parent paths that differ only by case can still be scanned separately, even
+when they lead to the same folder. Use one spelling per folder to avoid
+counting its entries again against the directory walk limit.
+
 ## Choose a destination
 
 - **Next to originals** is the default when the CLI receives no `--output-dir`.
@@ -98,6 +109,13 @@ Some folders, including Windows network shares, do not offer a folder flush.
 Create can still save a verified copy. The JSON report records that limitation.
 A power failure may lose its new name or newly added mirror folders. The original
 is only read.
+
+On Windows, new copies keep the original’s Windows download mark
+(`Zone.Identifier`). A volume without named streams receives the copy without
+the mark. On supported volumes, a mark over 64 KiB or a read or write failure
+stops that email’s copy before publication. Check can plan a new copy that
+Create later refuses because it checks the mark while staging the copy.
+Existing copies are only read.
 
 Desktop Create and Continue first compare the full current actionable batch
 with the completed Check. Changes to source bytes, native versions, routes or

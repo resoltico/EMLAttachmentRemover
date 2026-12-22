@@ -570,7 +570,7 @@ fn only_observed_regular_files_receive_reserved_name_exclusion() {
         separation: Separation::default(),
     };
     collector.result.context = Some(WorkingContext::capture(root.path()).unwrap());
-    assert!(collector.bind_roots());
+    assert!(collector.bind_roots(false));
     let directory = collector
         .context()
         .directory(Path::new("source"))

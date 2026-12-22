@@ -118,6 +118,7 @@ error_codes! {
     DestinationUnsupported => "DESTINATION_UNSUPPORTED", [Admission, Stage, Publish], "The required destination primitive is unsupported.";
     BindFailed => "BIND_FAILED", [Admission, Read, Existing, Stage, Address], "A required native object or address binding failed.";
     StageFailed => "STAGE_FAILED", [Admission, Stage], "Owned private candidate resources could not be established.";
+    DownloadMarkTooLarge => "DOWNLOAD_MARK_TOO_LARGE", [Stage], "The original Windows download mark exceeds the preservation limit.";
     WriteFailed => "WRITE_FAILED", [Write, Publish], "Candidate storage or publication failed.";
     FileSyncFailed => "FILE_SYNC_FAILED", [Sync], "Required candidate file synchronization failed.";
     NamespaceSyncFailed => "NAMESPACE_SYNC_FAILED", [Sync], "A required namespace synchronization failed.";

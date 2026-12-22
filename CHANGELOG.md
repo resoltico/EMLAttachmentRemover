@@ -8,9 +8,10 @@
 - Update copy consumers to look for `.attachments-removed.eml`. Earlier copies stay intact. Check and Create now succeed without a copy when no supported attachment can be removed.
 - Use protocol 4 for requests and reports. Handle no-change, canceled and uncertain items, independent effect receipts and explicit detail omissions. [Protocol](docs/protocol.md)
 - Separate unexpected outer trailing content from messages before editing. The tool refuses an eligible edit when the outer closing delimiter is followed by non-whitespace.
-
+- Repair outer parts missing the blank line between headers and body. These emails are refused as damaged.
 - Repair invalid outer MIME boundaries before editing. Editable mixed messages require a 1–70 character boundary that follows RFC 2046.
 - Use distinct copy and mirror names on case-insensitive APFS. Check and Create can group compatibility spellings, even where the names could coexist.
+- Obtain fresh originals for Windows emails with download marks over 64 KiB. New copies retain the mark on volumes with named streams, where oversized marks prevent saving.
 
 ### Changes
 
@@ -18,13 +19,15 @@
 - Only messages with an eligible edit reserve output routes. No-change messages still receive original-file protection.
 - Desktop Create and Continue require renewed approval when source bytes or planned work change. Check counts new copies and existing copies to verify separately.
 - Start Over and adding emails prompt before discarding a complete unsaved desktop report.
+- On Windows, `*` and `?` in the last part of a command-line path select matching email files in that folder.
+- JSON output uses ASCII with Unicode escapes so console encodings preserve names. [Protocol](docs/protocol.md)
 
 ### Fixed
 
 - Selected local APFS directory routes share one walk when native evidence proves case or normalization aliases.
 - Desktop preview retains attachment evidence and spelling-only copy predictions for a missing save folder. Native destination checks wait until the folder is available.
 - A selected path that does not exist fails alone. Other selected emails are still processed.
-- An identical earlier copy counts as done when it is read-only, open in another program or in a folder without write access.
+- A readable, identical earlier copy counts as done even if it is read-only or its folder no longer allows writing.
 - Copies saved to Windows network folders count as saved when the folder does not offer a flush. Reports retain the unavailable flush and its system code.
 - Read failures explain whether the path is missing or invalid, the file is open elsewhere, access is denied, the location is unsupported or the network is unreachable.
 - Selections of the same directory through proved relative and absolute routes share discovery. A stop during classification reports the active attempt and preserves completed observations.
@@ -33,14 +36,14 @@
 - Recent save folders and multiple output locations activate the selected path. Their popup rows fit at minimum width and keep the path suffix visible.
 - Desktop list selection and keyboard navigation update only the affected rows.
 - The no-safe-copy explanation says why the message body could not be kept and that no copy was made.
-
 - Folder scans walk directories with reserved copy suffixes and accept explicitly selected ordinary suffixed files. Only automatic scans skip ordinary files with those names.
+- Windows explains a path whose last backslash swallowed the closing quote and accepts `/?`. The CLI shows usage when called without arguments.
+- JSON requests accept a UTF-8 byte order mark. Recognized UTF-16 and UTF-32 requests are refused with encoding guidance.
 
 ### Contributors
 
 - macOS CI runs the full Clippy and test suite on `macos-15-intel` to avoid hosted ARM64 runner capacity cancellations.
 - Refresh Cargo locks and qualify releases against explicit edited, no-change and typed refusal outcomes.
-
 - Verify shared installer harnesses against the existing source pin. Native Windows tests require a live prior executable during an update.
 - Smoke-test the published installers by release tag on Linux and Windows.
 

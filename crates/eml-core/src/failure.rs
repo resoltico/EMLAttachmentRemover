@@ -42,8 +42,11 @@ pub(super) enum FailureContext {
     WorkingFolder(PathBuf),
     Discovery(PathBuf),
     SharedMirror,
+    ExistingCopy,
     #[cfg(windows)]
     WindowsPath(crate::fs::PathRefusal),
+    #[cfg(windows)]
+    UnmatchedPattern,
 }
 
 /// Typed operation failure, independent of output, publication or cleanup facts.
@@ -58,6 +61,20 @@ pub struct OperationFailure {
     cleanup: Option<Arc<crate::CleanupReceipt>>,
 }
 impl OperationFailure {
+    pub(super) fn for_existing_copy(mut self) -> Self {
+        self.context = FailureContext::ExistingCopy;
+        self
+    }
+    #[cfg(windows)]
+    pub(super) fn unmatched_pattern() -> Self {
+        let mut failure = Self::new(
+            ErrorCode::ReadFailed,
+            ErrorPhase::Admission,
+            "No .eml files match the selected wildcard",
+        );
+        failure.context = FailureContext::UnmatchedPattern;
+        failure
+    }
     pub(super) fn for_shared_mirror(mut self) -> Self {
         self.context = FailureContext::SharedMirror;
         self

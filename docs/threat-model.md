@@ -9,6 +9,12 @@ email-copy outputs and complete-copy publication within that environment.
 - The tool opens originals read-only and makes no explicit metadata changes.
   Tests compare bytes and mtime after creation, refusals, cooperative stop
   and forced termination.
+- On Windows a new copy retains the original’s `Zone.Identifier` download
+  mark when the destination volume supports named streams. The tool stages the
+  mark during Create, before publication. Check does not validate the mark.
+  Create refuses the email if the mark cannot be read or
+  written within the 64 KiB limit. A volume without named streams receives a
+  copy without the mark. macOS quarantine metadata is outside this guarantee.
 - Existing email-copy destinations are never replaced or modified. Identical bytes can be
   reported up to date after read-only byte and address verification. Different bytes,
   aliases and conflicting reservations are refused. Exclusive staging creation

@@ -82,7 +82,7 @@ fn outcomes_preserve_qualified_rules_and_typed_failures() {
     f.result = ResultKind::Failed;
     f.existing.as_mut().unwrap().stable = false;
     f.error = Some(eml_core::ErrorCode::AddressUnverified);
-    assert_eq!(Outcome::from(&f), Outcome::NeedsChecking);
+    assert_eq!(Outcome::from(&f), Outcome::CopyUnverified);
     f.existing = None;
     for code in eml_core::ErrorCode::ALL {
         f.error = Some(*code);
@@ -182,7 +182,23 @@ fn field_incomplete_qualification_does_not_invent_a_new_write() {
         },
     });
     let outcome = Outcome::from(&existing);
-    assert_eq!(outcome, Outcome::NeedsChecking);
+    assert_eq!(outcome, Outcome::CopyUnverified);
+    assert_eq!(outcome.label(), "Copy unverified");
+    assert_eq!(
+        outcome.spoken_status(None),
+        "Matching copy path could not be verified"
+    );
+    let totals = BatchTotals::from([(Some(outcome), Removals::default())], 0);
+    assert_eq!(totals.problems(), 1);
+    assert!(!totals.any_output());
+    assert_eq!(
+        totals
+            .headline(HeadlineMode::Done {
+                incomplete_create: false
+            })
+            .parts,
+        ["1 matching copy unverified"]
+    );
     let meaning = classify(&existing);
     assert!(
         meaning
@@ -200,7 +216,7 @@ fn field_incomplete_qualification_does_not_invent_a_new_write() {
     );
     assert_eq!(
         outcome.explanation(),
-        "A copy exists, but the final checks didn’t complete. Check the save folder, then try again. Existing copies are never replaced."
+        Consequence::ExistingUnqualified.text()
     );
 }
 

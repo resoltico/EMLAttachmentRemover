@@ -773,6 +773,8 @@ pub enum Outcome {
     WillVerify,
     /// Saved or matching bytes need qualification.
     NeedsChecking,
+    /// Matching bytes were observed at an unverified existing-copy path.
+    CopyUnverified,
     /// The result cannot be established.
     Unknown,
     /// An attempt was stopped after work started.
@@ -794,7 +796,8 @@ impl From<&OutcomeFacts> for Outcome {
             MeaningKind::Created => Self::CopySaved,
 
             MeaningKind::ExistingVerified => Self::AlreadyExists,
-            MeaningKind::PublishedIncomplete | MeaningKind::ExistingMatched => Self::NeedsChecking,
+            MeaningKind::PublishedIncomplete => Self::NeedsChecking,
+            MeaningKind::ExistingMatched => Self::CopyUnverified,
             MeaningKind::PublicationUncertain | MeaningKind::Unestablished => Self::Unknown,
             MeaningKind::NotPublished => facts.error.map_or(Self::Unknown, Self::Failed),
         }
@@ -810,6 +813,7 @@ impl Outcome {
             Self::AlreadyExists => "Copy already exists",
             Self::WillVerify => "Copy exists, will verify",
             Self::NeedsChecking => "Saved, needs checking",
+            Self::CopyUnverified => "Copy unverified",
             Self::Unknown => "Result unknown",
             Self::Canceled => "Stopped while processing",
             Self::NotProcessed => "Not processed",
@@ -819,6 +823,7 @@ impl Outcome {
     /// Contextual failure label, preserving stronger independent outcome facts.
     pub fn label_for(self, failure: Option<&crate::OperationFailure>) -> &'static str {
         match (self, failure) {
+            (Self::CopyUnverified, _) => self.label(),
             (_, Some(failure)) if failure.is_lost_save_folder() => failure.label(),
             (Self::Failed(code), Some(failure)) if code == failure.code() => failure.label(),
             _ => self.label(),
@@ -836,12 +841,15 @@ impl Outcome {
     }
     /// Spoken status clause for the accessible row.
     pub fn spoken_status(self, failure: Option<&crate::OperationFailure>) -> &'static str {
-        if failure.is_some_and(crate::OperationFailure::is_lost_save_folder) {
+        if self != Self::CopyUnverified
+            && failure.is_some_and(crate::OperationFailure::is_lost_save_folder)
+        {
             return self.label_for(failure);
         }
         match self {
             Self::WillVerify => "Copy exists and will be verified",
             Self::NeedsChecking => "Saved and needs checking",
+            Self::CopyUnverified => "Matching copy path could not be verified",
             _ => self.label_for(failure),
         }
     }
@@ -857,6 +865,8 @@ impl Outcome {
             Self::WillVerify => "copies to verify",
             Self::NeedsChecking if n == 1 => "saved, needs checking",
             Self::NeedsChecking => "saved, need checking",
+            Self::CopyUnverified if n == 1 => "matching copy unverified",
+            Self::CopyUnverified => "matching copies unverified",
             Self::Unknown if n == 1 => "result unknown",
             Self::Unknown => "results unknown",
             Self::Canceled => "stopped while processing",
@@ -871,7 +881,7 @@ impl Outcome {
             Self::Ready | Self::WillVerify => Severity::Pending,
             Self::NoChange | Self::Canceled | Self::NotProcessed => Severity::Neutral,
             Self::CopySaved | Self::AlreadyExists => Severity::Success,
-            Self::NeedsChecking | Self::Unknown => Severity::Attention,
+            Self::NeedsChecking | Self::CopyUnverified | Self::Unknown => Severity::Attention,
             Self::Failed(_) => Severity::Failure,
         }
     }
@@ -897,6 +907,7 @@ impl Outcome {
             Self::NeedsChecking => {
                 "A copy exists, but the final checks didn’t complete. Check the save folder, then try again. Existing copies are never replaced."
             }
+            Self::CopyUnverified => Consequence::ExistingUnqualified.text(),
             Self::Failed(code) => failure(code).1,
         }
     }
@@ -959,6 +970,10 @@ fn failure(code: crate::ErrorCode) -> (&'static str, &'static str) {
         StageFailed | WriteFailed => (
             "Couldn’t save copy",
             "The copy couldn’t be written. Check the save folder and try again.",
+        ),
+        DownloadMarkTooLarge => (
+            "Download mark too large",
+            "The original’s download mark exceeds 64 KiB. Obtain a fresh copy from the original source. No copy was made.",
         ),
         Internal => (
             "Couldn’t copy",
@@ -1065,6 +1080,8 @@ pub(super) fn operation_explanation(
         }
         Context::SharedMirror => "Two selected folders would put copies in the same save folder. Select one of those folders or save copies beside their originals.".into(),
         #[cfg(windows)]
+        Context::UnmatchedPattern => "No .eml files match this pattern.".into(),
+        #[cfg(windows)]
         Context::WindowsPath(crate::fs::PathRefusal::DeviceName) =>
             "Windows reserves this name for a device. Rename the file or select its containing folder.".into(),
         #[cfg(windows)]
@@ -1113,11 +1130,16 @@ pub(super) fn operation_explanation(
             if matches!(
                 failure.code(),
                 ErrorCode::BindFailed | ErrorCode::ReadFailed
-            ) && matches!(
-                failure.phase(),
-                ErrorPhase::Existing | ErrorPhase::Stage | ErrorPhase::Address
             ) {
-                return "The save folder or an existing copy couldn’t be opened. Check that the folder is still connected and accessible.".into();
+                if matches!(context, Context::ExistingCopy) {
+                    return "The existing copy couldn’t be read. Check that the copy is still accessible.".into();
+                }
+                if matches!(
+                failure.phase(),
+                    ErrorPhase::Existing | ErrorPhase::Stage | ErrorPhase::Address
+                ) {
+                    return "The save folder couldn’t be opened. Check that the folder is still connected and accessible.".into();
+                }
             }
             if let Some(error) = failure
                 .native_error()
@@ -1142,6 +1164,9 @@ pub(super) fn operation_label(
         Context::LostSourceFolder(_) => return "Source folder unavailable",
         Context::Discovery(_) => return "Discovery incomplete",
         Context::SharedMirror => return "Save folder conflict",
+        Context::ExistingCopy => return "Can’t read existing copy",
+        #[cfg(windows)]
+        Context::UnmatchedPattern => return "No matching emails",
         #[cfg(windows)]
         Context::WindowsPath(crate::fs::PathRefusal::DeviceName) => return "Reserved device name",
         #[cfg(windows)]
@@ -1156,7 +1181,7 @@ pub(super) fn operation_label(
     }
     if matches!(
         phase,
-        crate::ErrorPhase::Existing | crate::ErrorPhase::Stage | crate::ErrorPhase::Address
+        ErrorPhase::Existing | ErrorPhase::Stage | ErrorPhase::Address
     ) && matches!(
         code,
         crate::ErrorCode::BindFailed | crate::ErrorCode::ReadFailed
@@ -1312,7 +1337,10 @@ impl BatchTotals {
     }
     /// Number of results requiring attention or reporting failure.
     pub fn problems(&self) -> usize {
-        self.failed() + self.count(Outcome::NeedsChecking) + self.count(Outcome::Unknown)
+        self.failed()
+            + self.count(Outcome::NeedsChecking)
+            + self.count(Outcome::CopyUnverified)
+            + self.count(Outcome::Unknown)
     }
     fn failed(&self) -> usize {
         self.unclassified_failures
@@ -1399,10 +1427,12 @@ impl BatchTotals {
             }
         }
         let needs_checking = self.count(Outcome::NeedsChecking);
+        let unverified = self.count(Outcome::CopyUnverified);
         let unknown = self.count(Outcome::Unknown);
         let failed = self.failed();
         for (outcome, count) in [
             (Outcome::NeedsChecking, needs_checking),
+            (Outcome::CopyUnverified, unverified),
             (Outcome::Unknown, unknown),
             (Outcome::Failed(crate::ErrorCode::Internal), failed),
         ] {
@@ -1430,7 +1460,7 @@ impl BatchTotals {
         Headline {
             verdict,
             parts,
-            has_problem: failed + unknown + needs_checking > 0,
+            has_problem: failed + unknown + needs_checking + unverified > 0,
         }
     }
 }
@@ -1541,6 +1571,7 @@ pub fn can_offer_copy(
         | Outcome::AlreadyExists
         | Outcome::WillVerify
         | Outcome::NeedsChecking
+        | Outcome::CopyUnverified
         | Outcome::Unknown
         | Outcome::Canceled
         | Outcome::NotProcessed => true,
@@ -1697,6 +1728,10 @@ pub enum RequestDocumentReason {
     TrailingCharacters,
     /// The document ended before completion.
     EndOfDocument,
+    /// The document has a UTF-16 byte order mark or object signature.
+    Utf16,
+    /// The document has a UTF-32 byte order mark or object signature.
+    Utf32,
     /// Invalid JSON syntax or UTF-8.
     Syntax,
     /// The JSON value has an incompatible type/shape.
@@ -1730,6 +1765,8 @@ pub fn request_document_error(
         }
         RequestDocumentReason::TrailingCharacters => "trailing characters".into(),
         RequestDocumentReason::EndOfDocument => "unexpected end of document (EOF)".into(),
+        RequestDocumentReason::Utf16 => return "The request is UTF-16. Save it as UTF-8.".into(),
+        RequestDocumentReason::Utf32 => return "The request is UTF-32. Save it as UTF-8.".into(),
         RequestDocumentReason::Syntax => "invalid JSON syntax".into(),
         RequestDocumentReason::Type => "invalid document type".into(),
         RequestDocumentReason::InputPathType(index) => format!(

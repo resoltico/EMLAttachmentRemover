@@ -280,6 +280,8 @@ pub(super) fn stage_failure(
     let phase = match error.operation {
         crate::fs::StageOperation::Create => ErrorPhase::Stage,
         crate::fs::StageOperation::Write => ErrorPhase::Write,
+        #[cfg(windows)]
+        crate::fs::StageOperation::DownloadMark => ErrorPhase::Stage,
         crate::fs::StageOperation::Sync => ErrorPhase::Sync,
     };
     let code = if checkpoint_stopped {
@@ -288,11 +290,31 @@ pub(super) fn stage_failure(
         match error.operation {
             crate::fs::StageOperation::Create => ErrorCode::StageFailed,
             crate::fs::StageOperation::Write => ErrorCode::WriteFailed,
+            #[cfg(windows)]
+            crate::fs::StageOperation::DownloadMark
+                if error
+                    .error
+                    .get_ref()
+                    .is_some_and(|cause| cause.is::<crate::fs::DownloadMarkTooLarge>()) =>
+            {
+                ErrorCode::DownloadMarkTooLarge
+            }
+            #[cfg(windows)]
+            crate::fs::StageOperation::DownloadMark => ErrorCode::StageFailed,
             crate::fs::StageOperation::Sync => ErrorCode::FileSyncFailed,
         }
     };
+    let detail = match error.operation {
+        #[cfg(windows)]
+        crate::fs::StageOperation::DownloadMark if code == ErrorCode::DownloadMarkTooLarge => {
+            crate::fs::DownloadMarkTooLarge::DETAIL
+        }
+        #[cfg(windows)]
+        crate::fs::StageOperation::DownloadMark => "The download mark could not be preserved",
+        _ => "The copy could not be written",
+    };
     (
-        OperationFailure::io(code, phase, "The copy could not be written", error.error),
+        OperationFailure::io(code, phase, detail, error.error),
         error.file_sync,
         error.cleanup,
     )
