@@ -190,14 +190,49 @@ pub fn prepare_source(
     inventory: FileSignature,
     control: &RunControl,
 ) -> Result<SourcePreparation, SourcePreparationError> {
+    prepare_source_observed(
+        source,
+        inventory,
+        control,
+        || {},
+        #[cfg(test)]
+        |_| {},
+    )
+}
+
+pub(super) fn prepare_source_observed(
+    source: BoundFile,
+    inventory: FileSignature,
+    control: &RunControl,
+    started: impl FnOnce(),
+    #[cfg(test)] progress: impl Fn(ErrorPhase),
+) -> Result<SourcePreparation, SourcePreparationError> {
     read_checkpoint(control)?;
     let initial = source.initial_signature();
     if initial != inventory {
         return Err(BoundFileError::Changed.into());
     }
     validate_binding(|| source.check_binding(), control)?;
+    if initial.size > MAX_MESSAGE_BYTES as u64 {
+        return Err(crate::error(
+            Refusal::MessageTooLarge,
+            "Raw source exceeds the admitted byte limit",
+        )
+        .into());
+    }
+    let mut started = Some(started);
     let obtained = obtain_bytes(
-        |buffer, offset| source.read_at(buffer, offset),
+        |buffer, offset| {
+            if let Some(started) = started.take() {
+                started();
+            }
+            let read = source.read_at(buffer, offset);
+            #[cfg(test)]
+            if offset == 0 && read.as_ref().is_ok_and(|amount| *amount > 0) {
+                progress(ErrorPhase::Read);
+            }
+            read
+        },
         initial.size,
         control,
         MAX_MESSAGE_BYTES,
@@ -214,10 +249,14 @@ pub fn prepare_source(
         }
         ObtainedBytes::Complete(bytes) => bytes,
     };
-    let message = crate::prepare_message(&bytes, control)?;
-    drop(bytes);
+    #[cfg(test)]
+    progress(ErrorPhase::Prepare);
+    let message = eml_message::prepare_snapshot(bytes, control);
+    if matches!(message, Err(PreparationError::Interrupted)) {
+        return Err(PreparationError::Interrupted.into());
+    }
     validate_binding(|| source.check_binding(), control)?;
-    Ok(match message {
+    Ok(match message? {
         crate::Preparation::NoChange(retention) => SourcePreparation::NoChange(crate::NoChange {
             source_bytes: initial.size,
             retention,

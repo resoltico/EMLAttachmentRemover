@@ -2,13 +2,18 @@
 use crate::{
     preferences::SettingsStatus,
     state::{Batch, Kind, State},
-    wording::{self as words},
+    wording,
 };
 use eml_core::{
     OperationFailure, SettledItem,
     vocabulary::{BatchTotals, Outcome, Severity, fields, format_bytes},
 };
-use std::{collections::HashMap, path::PathBuf};
+use slint::{Model, VecModel};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RowStatus {
     Settled(Outcome),
@@ -22,20 +27,20 @@ impl RowStatus {
     fn label(self) -> &'static str {
         match self {
             Self::Settled(o) => o.label(),
-            Self::Waiting => words::WAITING,
-            Self::Copying => words::COPYING,
-            Self::Missing => words::MISSING,
-            Self::StartFailed => words::START_FAILED,
+            Self::Waiting => wording::WAITING,
+            Self::Copying => wording::COPYING,
+            Self::Missing => wording::MISSING,
+            Self::StartFailed => wording::START_FAILED,
             Self::UnprocessedAfterFailure => Outcome::NotProcessed.label(),
         }
     }
     fn explanation(self) -> &'static str {
         match self {
             Self::Settled(o) => o.explanation(),
-            Self::Waiting => words::WAITING_DETAIL,
-            Self::Copying => words::COPYING_DETAIL,
-            Self::Missing => words::MISSING_DETAIL,
-            Self::StartFailed => words::LAUNCH_FAILED,
+            Self::Waiting => wording::WAITING_DETAIL,
+            Self::Copying => wording::COPYING_DETAIL,
+            Self::Missing => wording::MISSING_DETAIL,
+            Self::StartFailed => wording::LAUNCH_FAILED,
             Self::UnprocessedAfterFailure => eml_core::vocabulary::NOT_PROCESSED_AFTER_FAILURE,
         }
     }
@@ -63,18 +68,36 @@ pub(super) struct Row {
     pub kind: Kind,
     pub status: RowStatus,
     pub copy: Option<PathBuf>,
+    pub historical: bool,
 }
 impl Row {
+    fn observed(item: SettledItem, kind: Kind, copy: Option<PathBuf>) -> Self {
+        Self {
+            key: item.source.clone(),
+            status: RowStatus::Settled(item.outcome()),
+            item,
+            kind,
+            copy,
+            historical: false,
+        }
+    }
+
     pub(super) fn label(&self) -> &'static str {
+        if self.historical {
+            return eml_core::vocabulary::EARLIER_COPY;
+        }
         match self.status {
             RowStatus::Settled(outcome) => outcome.label_for(self.item.failure.as_ref()),
             _ => self.status.label(),
         }
     }
     fn spoken_status(&self) -> &'static str {
+        if self.historical {
+            return eml_core::vocabulary::EARLIER_COPY;
+        }
         match self.status {
             RowStatus::Settled(outcome) => outcome.spoken_status(self.item.failure.as_ref()),
-            RowStatus::Copying => words::COPYING_SPOKEN,
+            RowStatus::Copying => wording::COPYING_SPOKEN,
             _ => self.status.label(),
         }
     }
@@ -90,7 +113,11 @@ impl Row {
         } else {
             self.status.explanation().to_owned()
         };
-        let mut lines = vec![base];
+        let mut lines = Vec::new();
+        if self.historical {
+            lines.push(eml_core::vocabulary::EARLIER_COPY_DETAIL.to_owned());
+        }
+        lines.push(base);
         // A waiting/missing/unconfirmed replacement must not reuse old outcome claims.
         if self.status == RowStatus::Settled(self.item.outcome()) {
             let meaning = eml_core::vocabulary::classify(&self.item.facts);
@@ -113,7 +140,7 @@ impl Row {
             self.item.source_bytes.as_ref(),
             self.item.copy_bytes.as_ref(),
         ) {
-            (Some(a), Some(b)) if !self.item.removed.is_empty() => {
+            (Some(a), Some(b)) if self.item.removal_count > 0 => {
                 format!("{} → {}", format_bytes(*a), format_bytes(*b))
             }
             (Some(a), _) => format_bytes(*a),
@@ -135,13 +162,13 @@ impl Row {
             self.label()
         );
         text += match self.kind {
-            Kind::Check => words::CHECK_METADATA,
-            Kind::Create => words::CREATE_METADATA,
+            Kind::Check => wording::CHECK_METADATA,
+            Kind::Create => wording::CREATE_METADATA,
         };
         text += &self.explanation();
         text.push('\n');
         if let Some(error) = &self.item.failure {
-            text += &words::failure_details(error);
+            text += &wording::failure_details(error);
         }
         let facts = &self.item.facts;
         if facts.cleanup.state != eml_core::CleanupState::NotNeeded {
@@ -174,7 +201,7 @@ impl Row {
             text += &format!(
                 "{}: {} ({}, {}, {})\n",
                 eml_core::display::DisplayText::new(&part.section),
-                words::attachment_name(part),
+                wording::attachment_name(part),
                 eml_core::display::DisplayText::new(&part.content_type),
                 format_bytes(part.bytes),
                 part.reason
@@ -189,51 +216,48 @@ impl Row {
     }
 }
 pub(super) fn rows(batch: &Batch) -> Vec<Row> {
-    let absent_create_status = batch
-        .create
-        .as_ref()
-        .filter(|slot| {
-            !slot
+    let absent_create_status = batch.create.as_ref().map(|slot| {
+        if batch.state() == State::Removing {
+            return RowStatus::Waiting;
+        }
+        let run_failed = slot.report.as_ref().is_some_and(|handle| {
+            handle.with_report(|report| {
+                report
+                    .summary()
+                    .is_some_and(|summary| summary.run_error().is_some())
+            })
+        });
+        if run_failed {
+            return RowStatus::UnprocessedAfterFailure;
+        }
+        if batch.state() == State::Stopped {
+            return RowStatus::Settled(Outcome::NotProcessed);
+        }
+        if slot.launch_error
+            || slot
                 .completion
                 .as_ref()
                 .is_some_and(|c| c.state == crate::worker::WorkerState::Rejected)
-        })
-        .map(|slot| {
-            if batch.state() == State::Removing {
-                return RowStatus::Waiting;
-            }
-            let run_failed = slot.report.as_ref().is_some_and(|handle| {
-                handle.with_report(|report| {
-                    report
-                        .summary()
-                        .is_some_and(|summary| summary.run_error().is_some())
-                })
-            });
-            if run_failed {
-                return RowStatus::UnprocessedAfterFailure;
-            }
-            if batch.state() == State::Stopped {
-                return RowStatus::Settled(Outcome::NotProcessed);
-            }
-            if slot.launch_error {
-                return RowStatus::StartFailed;
-            }
-            let complete = slot
-                .completion
-                .as_ref()
-                .filter(|c| c.failure.is_none())
-                .map(|c| {
-                    c.report
-                        .with_report(crate::worker::RunReport::results_cover_inventory)
-                })
-                .unwrap_or(false);
-            if complete {
-                RowStatus::Missing
-            } else {
-                RowStatus::Settled(Outcome::Unknown)
-            }
-        });
+        {
+            return RowStatus::StartFailed;
+        }
+        let complete = slot
+            .completion
+            .as_ref()
+            .filter(|c| c.failure.is_none())
+            .map(|c| {
+                c.report
+                    .with_report(crate::worker::RunReport::results_cover_inventory)
+            })
+            .unwrap_or(false);
+        if complete {
+            RowStatus::Missing
+        } else {
+            RowStatus::Settled(Outcome::Unknown)
+        }
+    });
     let mut rows: HashMap<PathBuf, Row> = HashMap::new();
+    let mut order = HashMap::new();
     for (kind, handle, previous) in [
         (
             Kind::Check,
@@ -254,6 +278,7 @@ pub(super) fn rows(batch: &Batch) -> Vec<Row> {
             if !previous && let Some(start) = report.start() {
                 for source in start.known.iter() {
                     let key = source.native.clone();
+                    order.insert(key.clone(), (kind, source.index));
                     let status = if kind == Kind::Create {
                         if batch.state() == State::Removing && report.copying == Some(source.index)
                         {
@@ -269,85 +294,79 @@ pub(super) fn rows(batch: &Batch) -> Vec<Row> {
                     } else {
                         RowStatus::Waiting
                     };
-                    if let Some(row) = rows.get_mut(&key) {
-                        if kind == Kind::Create
-                            && row.kind == Kind::Check
-                            && (matches!(
-                                status,
-                                RowStatus::UnprocessedAfterFailure
-                                    | RowStatus::Settled(Outcome::NotProcessed)
-                            ) || !row.item.outcome().severity().is_problem())
-                        {
-                            row.status = status;
-                        }
-                    } else {
-                        rows.insert(
-                            key.clone(),
-                            Row {
-                                key,
-                                item: source.unobserved(),
-                                kind,
-                                status,
-                                copy: None,
-                            },
-                        );
+                    if rows.get(&key).is_some_and(|row| {
+                        row.historical && kind == Kind::Create && status != RowStatus::Copying
+                    }) {
+                        continue;
                     }
+                    rows.insert(
+                        key.clone(),
+                        Row {
+                            key,
+                            item: source.unobserved(),
+                            kind,
+                            status,
+                            copy: None,
+                            historical: false,
+                        },
+                    );
                 }
             }
             for (index, item) in report.items().iter().enumerate() {
                 let Some(key) = report.source_path(index) else {
                     continue;
                 };
-                let outcome = item.outcome();
-                let status = if let Some(fallback) =
-                    absent_create_status.filter(|_| kind == Kind::Check || previous)
-                {
-                    if batch.state() == State::Removing
-                        && (outcome.severity() == Severity::Failure || previous)
-                    {
-                        RowStatus::Settled(outcome)
-                    } else {
-                        fallback
-                    }
-                } else {
-                    RowStatus::Settled(outcome)
-                };
-                if previous && !matches!(batch.state(), State::Removing) {
+                let copy = (kind == Kind::Create)
+                    .then(|| report.reveal_path(index))
+                    .flatten();
+                if previous && (!matches!(batch.state(), State::Removing) || copy.is_none()) {
                     continue;
                 }
-                let mut item = item.clone();
-                if let Some(previous_row) = rows.get(&key)
-                    && kind == Kind::Create
-                    && item.source_bytes.is_none()
-                {
-                    item.source_bytes = previous_row.item.source_bytes;
-                    item.copy_bytes = previous_row.item.copy_bytes;
-                    item.removed.clone_from(&previous_row.item.removed);
-                }
-                rows.insert(
-                    key.clone(),
+                let fallback = absent_create_status.filter(|_| kind == Kind::Check);
+                let mut row = if let Some(status) = fallback {
+                    let source = eml_core::KnownSource {
+                        index: item.index,
+                        native: key.clone(),
+                        display: key.clone(),
+                    };
                     Row {
-                        key,
-                        item,
+                        key: key.clone(),
+                        item: source.unobserved(),
                         kind,
                         status,
-                        copy: (kind == Kind::Create)
-                            .then(|| report.reveal_path(index))
-                            .flatten(),
-                    },
-                );
+                        copy: None,
+                        historical: false,
+                    }
+                } else {
+                    Row::observed(item.clone(), kind, copy)
+                };
+                row.historical = previous;
+                if !previous {
+                    order.insert(key.clone(), (kind, item.index));
+                }
+                rows.insert(key, row);
             }
         });
     }
     let mut result: Vec<Row> = rows.into_values().collect();
+    let current_kind = if batch.create.is_some() {
+        Kind::Create
+    } else {
+        Kind::Check
+    };
     result.sort_by(|a, b| {
-        a.item
-            .index
-            .cmp(&b.item.index)
-            .then_with(|| a.key.cmp(&b.key))
+        let rank = |row: &Row| {
+            order
+                .get(&row.key)
+                .filter(|(kind, _)| *kind == current_kind)
+                .map(|(_, index)| *index)
+                .unwrap_or(usize::MAX)
+        };
+        rank(a).cmp(&rank(b)).then_with(|| a.key.cmp(&b.key))
     });
     result
 }
+
 fn run_failure(batch: &Batch) -> Option<OperationFailure> {
     let slot = batch.create.as_ref().or(batch.check.as_ref())?;
     if slot
@@ -383,7 +402,7 @@ pub(super) fn banner(batch: &Batch) -> String {
         return String::new();
     };
     if slot.launch_error {
-        return words::LAUNCH_FAILED.into();
+        return wording::LAUNCH_FAILED.into();
     }
     if let Some(error) = run_failure(batch) {
         return error.explanation();
@@ -398,7 +417,308 @@ pub(super) fn banner(batch: &Batch) -> String {
     }
     String::new()
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ActiveProjection {
+    inventory: Option<(u32, bool)>,
+    completed: usize,
+    copying: Option<usize>,
+    has_summary: bool,
+}
+impl ActiveProjection {
+    fn from_report(report: &crate::worker::RunReport) -> Self {
+        Self {
+            inventory: report
+                .start()
+                .map(|start| (start.total as u32, start.collection_complete)),
+            completed: report.items().len(),
+            copying: report.copying,
+            has_summary: report.summary().is_some(),
+        }
+    }
+}
+
 impl crate::DesktopController {
+    // Update only the previous/current copying row and newly settled rows.
+    // Inventory, summary, filter membership, and batch transitions can affect the whole view.
+    pub(super) fn refresh_active(&self) -> bool {
+        let runtime = self.runtime.borrow();
+        let Some(active) = &runtime.active else {
+            return true;
+        };
+        let Some(before) = self.active_projection.get() else {
+            return false;
+        };
+        active.worker.report().with_report(|report| {
+            let latest = ActiveProjection::from_report(report);
+            if latest.inventory != before.inventory
+                || latest.has_summary != before.has_summary
+                || latest.completed < before.completed
+            {
+                return false;
+            }
+            if latest == before {
+                let mut view = self.ui.get_view();
+                let quit_now = self.can_quit_now();
+                let progress = latest
+                    .inventory
+                    .filter(|_| active.kind == Kind::Create)
+                    .map(|(total, _)| {
+                        wording::progress(
+                            latest.completed,
+                            total,
+                            active.estimate.remaining(crate::now_ms(), Some(total)),
+                        )
+                    });
+                if view.quit_now != quit_now
+                    || progress
+                        .as_ref()
+                        .is_some_and(|text| view.progress_text.as_str() != text)
+                {
+                    view.quit_now = quit_now;
+                    if let Some(progress) = progress {
+                        view.progress_text = progress.into();
+                    }
+                    self.ui.set_view(view);
+                }
+                return true;
+            }
+            let Some(start) = report.start() else {
+                return false;
+            };
+            let mut rows = self.rows.borrow_mut();
+            let locations = self.row_locations.borrow();
+            let mut updates = Vec::new();
+            for item in &report.items()[before.completed..] {
+                let copy = (active.kind == Kind::Create)
+                    .then(|| item.reveal_path().map(PathBuf::from))
+                    .flatten();
+                updates.push(Row::observed(item.clone(), active.kind, copy));
+            }
+            if before.copying != latest.copying {
+                for (index, status) in [
+                    (before.copying, RowStatus::Waiting),
+                    (latest.copying, RowStatus::Copying),
+                ] {
+                    if let Some(index) = index
+                        && !report.items()[before.completed..]
+                            .iter()
+                            .any(|item| item.index == index)
+                    {
+                        let Some(source) = start.known.get(index) else {
+                            return false;
+                        };
+                        updates.push(Row {
+                            key: source.native.clone(),
+                            item: source.unobserved(),
+                            kind: active.kind,
+                            status,
+                            copy: None,
+                            historical: false,
+                        });
+                    }
+                }
+            }
+            if updates.iter().any(|row| {
+                locations.get(&row.key).is_none_or(|&(position, _)| {
+                    runtime.batch.problems_only && rows[position].problem() != row.problem()
+                })
+            }) {
+                return false;
+            }
+            let mut problems = self.problem_rows.get();
+            let mut detail = None;
+            for row in updates {
+                let (index, visible) = locations[&row.key];
+                problems =
+                    problems + usize::from(row.problem()) - usize::from(rows[index].problem());
+                if let Some(index) = visible {
+                    self.model.set_row_data(
+                        index,
+                        self.render_row(&row, runtime.batch.selected.as_ref()),
+                    );
+                }
+                if Some(&row.key) == runtime.batch.selected.as_ref() {
+                    detail = Some(Self::render_detail(&row));
+                }
+                rows[index] = row;
+            }
+            self.problem_rows.set(problems);
+            self.active_projection.set(Some(latest));
+            if let Some(detail) = detail {
+                self.ui.set_detail(detail);
+            }
+            let mut view = self.ui.get_view();
+            view.can_filter = problems > 0 && !self.locked();
+            view.problems = wording::problem_filter(problems, view.filtered).into();
+            if let Some((total, complete)) = latest.inventory {
+                view.progress = if total > 0 {
+                    latest.completed as f32 / total as f32
+                } else {
+                    0.0
+                };
+                view.progress_text = wording::progress(
+                    latest.completed,
+                    total,
+                    active.estimate.remaining(crate::now_ms(), Some(total)),
+                )
+                .into();
+                if active.kind == Kind::Check {
+                    let header = wording::header(
+                        &runtime.batch,
+                        &BatchTotals::default(),
+                        Some((total, complete)),
+                        latest.completed,
+                        start.run_error.as_ref(),
+                        0,
+                    );
+                    view.summary = header.summary.into();
+                    if let Some(skipped) = eml_core::vocabulary::skipped_summary(start.skipped) {
+                        view.summary = format!("{} · {skipped}", view.summary).into();
+                    }
+                }
+            }
+            self.ui.set_view(view);
+            true
+        })
+    }
+
+    fn render_row(&self, row: &Row, selected: Option<&PathBuf>) -> crate::EmailRow {
+        use crate::EmailRow;
+        #[cfg(test)]
+        self.row_projections.set(self.row_projections.get() + 1);
+        let display = &row.key;
+        let name = eml_core::display::DisplayPath::new(Path::new(
+            display.file_name().unwrap_or(display.as_os_str()),
+        ))
+        .to_string();
+        let (prefix, suffix) = name.rsplit_once('.').map_or_else(
+            || (name.clone(), String::new()),
+            |(a, b)| (a.to_owned(), format!(".{b}")),
+        );
+        let names: Vec<_> = row
+            .item
+            .removed
+            .iter()
+            .take(2)
+            .map(wording::attachment_name)
+            .collect();
+        let folder = display.parent().map_or(String::new(), |p| {
+            p.strip_prefix(&self.home).map_or_else(
+                |_| eml_core::display::DisplayPath::new(p).to_string(),
+                |relative| {
+                    if relative.as_os_str().is_empty() {
+                        "~".into()
+                    } else {
+                        format!("~/{}", eml_core::display::DisplayPath::new(relative))
+                    }
+                },
+            )
+        });
+        let size_text = row.size_text();
+        let removals = row.item.removals();
+        let description = format!("{folder}; {size_text}");
+        let accessible_label =
+            eml_core::vocabulary::accessible_email_label(&name, row.spoken_status(), removals);
+        let removals_chip = eml_core::vocabulary::Removals::chip(removals);
+        EmailRow {
+            source_size: row
+                .item
+                .source_bytes
+                .as_ref()
+                .map(|n| format_bytes(*n))
+                .unwrap_or_default()
+                .into(),
+            copy_size: row
+                .item
+                .copy_bytes
+                .as_ref()
+                .map(|n| format_bytes(*n))
+                .unwrap_or_default()
+                .into(),
+            size_reduction_known: row.item.removal_count > 0
+                && row.item.source_bytes.as_ref().is_some()
+                && row.item.copy_bytes.as_ref().is_some(),
+            description: description.into(),
+            accessible_label: accessible_label.into(),
+            has_chips: !names.is_empty(),
+            key: crate::row_key(&row.key).into(),
+            name: name.into(),
+            prefix: prefix.into(),
+            suffix: suffix.into(),
+            folder_prefix: folder
+                .rsplit_once('/')
+                .map_or("", |(p, _)| &folder[..p.len() + 1])
+                .into(),
+            folder_suffix: folder.rsplit('/').next().unwrap_or(&folder).into(),
+            folder: folder.into(),
+            chip1: names.first().cloned().unwrap_or(removals_chip).into(),
+            chip2: names.get(1).cloned().unwrap_or_default().into(),
+            more: if row.item.removal_count > 2 {
+                format!("+{}", row.item.removal_count - 2)
+            } else {
+                String::new()
+            }
+            .into(),
+            size_text: size_text.into(),
+            status: row.label().into(),
+            tone: row.status.tone(),
+            selected: Some(&row.key) == selected,
+        }
+    }
+    fn render_detail(row: &Row) -> crate::EmailDetail {
+        use crate::EmailDetail;
+        EmailDetail {
+            visible: true,
+            name: eml_core::display::DisplayPath::new(Path::new(
+                row.key.file_name().unwrap_or_default(),
+            ))
+            .to_string()
+            .into(),
+            sentence: row.explanation().into(),
+            notice: {
+                let mut notice = row.notice();
+                let omitted = row
+                    .item
+                    .removal_count
+                    .saturating_sub(row.item.removed.len());
+                if omitted > 0 {
+                    if !notice.is_empty() {
+                        notice.push('\n');
+                    }
+                    notice.push_str(&eml_core::vocabulary::omitted_removal_detail(omitted));
+                }
+                notice.into()
+            },
+            path_prefix: {
+                let path = row.copy.as_ref().unwrap_or(&row.key);
+                path.parent().map_or(String::new(), |p| {
+                    format!("{}/", eml_core::display::DisplayPath::new(p))
+                })
+            }
+            .into(),
+            path_suffix: row
+                .copy
+                .as_ref()
+                .unwrap_or(&row.key)
+                .file_name()
+                .map(|n| eml_core::display::DisplayPath::new(Path::new(n)).to_string())
+                .unwrap_or_default()
+                .into(),
+            path: eml_core::display::DisplayPath::new(row.copy.as_ref().unwrap_or(&row.key))
+                .to_string()
+                .into(),
+            parts: Rc::new(VecModel::from(
+                row.item
+                    .removed
+                    .iter()
+                    .map(wording::attachment)
+                    .collect::<Vec<_>>(),
+            ))
+            .into(),
+            can_show_copy: row.copy.is_some(),
+        }
+    }
+
     pub(super) fn refresh(&self) {
         use crate::*;
         let mut r = self.runtime.borrow_mut();
@@ -413,6 +733,12 @@ impl crate::DesktopController {
         }) {
             r.batch.select(None);
         }
+        let active = r.active.as_ref().map(|active| {
+            active
+                .worker
+                .report()
+                .with_report(ActiveProjection::from_report)
+        });
         let progress = r
             .batch
             .slot(if r.batch.create.is_some() {
@@ -434,24 +760,33 @@ impl crate::DesktopController {
             .unwrap_or((0, None));
         let (done, inventory) = progress;
         let total = inventory.map(|(total, _complete)| total);
-        let totals = BatchTotals::from(
-            rows.iter().map(|row| {
-                (
-                    match row.status {
-                        RowStatus::Settled(o) => Some(o),
-                        RowStatus::UnprocessedAfterFailure => Some(Outcome::NotProcessed),
-                        _ => None,
-                    },
-                    row.item.removals().unwrap_or_default(),
+        let totals = r
+            .batch
+            .create
+            .as_ref()
+            .or(r.batch.check.as_ref())
+            .and_then(|slot| slot.report.as_ref())
+            .and_then(|handle| handle.with_report(crate::worker::RunReport::settled_totals))
+            .unwrap_or_else(|| {
+                BatchTotals::from(
+                    rows.iter().map(|row| {
+                        (
+                            match row.status {
+                                RowStatus::Settled(o) => Some(o),
+                                RowStatus::UnprocessedAfterFailure => Some(Outcome::NotProcessed),
+                                _ => None,
+                            },
+                            row.item.removals().unwrap_or_default(),
+                        )
+                    }),
+                    0,
                 )
-            }),
-            0,
-        )
-        .with_unclassified_failures(
-            rows.iter()
-                .filter(|row| row.status == RowStatus::StartFailed)
-                .count(),
-        );
+                .with_unclassified_failures(
+                    rows.iter()
+                        .filter(|row| row.status == RowStatus::StartFailed)
+                        .count(),
+                )
+            });
         let skipped = r
             .batch
             .create
@@ -476,150 +811,49 @@ impl crate::DesktopController {
             }
             header.summary.push_str(&skipped);
         }
+        let mut locations = self.row_locations.borrow_mut();
+        locations.clear();
+        let mut next = 0;
+        for (index, row) in rows.iter().enumerate() {
+            let position = (!r.batch.problems_only || row.problem()).then(|| {
+                let position = next;
+                next += 1;
+                position
+            });
+            locations.insert(row.key.clone(), (index, position));
+        }
+        self.problem_rows
+            .set(rows.iter().filter(|row| row.problem()).count());
+        self.active_projection.set(active);
         let visible: Vec<_> = rows
             .iter()
             .filter(|row| !r.batch.problems_only || row.problem())
-            .map(|row| {
-                let display = &row.key;
-                let name = eml_core::display::DisplayPath::new(Path::new(
-                    display.file_name().unwrap_or(display.as_os_str()),
-                ))
-                .to_string();
-                let (prefix, suffix) = name.rsplit_once('.').map_or_else(
-                    || (name.clone(), String::new()),
-                    |(a, b)| (a.to_owned(), format!(".{b}")),
-                );
-                let names: Vec<_> = row
-                    .item
-                    .removed
-                    .iter()
-                    .take(2)
-                    .map(wording::attachment_name)
-                    .collect();
-                let folder = display.parent().map_or(String::new(), |p| {
-                    p.strip_prefix(&self.home).map_or_else(
-                        |_| eml_core::display::DisplayPath::new(p).to_string(),
-                        |relative| {
-                            if relative.as_os_str().is_empty() {
-                                "~".into()
-                            } else {
-                                format!("~/{}", eml_core::display::DisplayPath::new(relative))
-                            }
-                        },
-                    )
-                });
-                let size_text = row.size_text();
-                let removals = row.item.removals();
-                let description = format!("{folder}; {size_text}");
-                let accessible_label = eml_core::vocabulary::accessible_email_label(
-                    &name,
-                    row.spoken_status(),
-                    removals,
-                );
-                let removals_chip = eml_core::vocabulary::Removals::chip(removals);
-                EmailRow {
-                    source_size: row
-                        .item
-                        .source_bytes
-                        .as_ref()
-                        .map(|n| format_bytes(*n))
-                        .unwrap_or_default()
-                        .into(),
-                    copy_size: row
-                        .item
-                        .copy_bytes
-                        .as_ref()
-                        .map(|n| format_bytes(*n))
-                        .unwrap_or_default()
-                        .into(),
-                    size_reduction_known: !row.item.removed.is_empty()
-                        && row.item.source_bytes.as_ref().is_some()
-                        && row.item.copy_bytes.as_ref().is_some(),
-                    description: description.into(),
-                    accessible_label: accessible_label.into(),
-                    has_chips: !names.is_empty(),
-                    key: row_key(&row.key).into(),
-                    name: name.into(),
-                    prefix: prefix.into(),
-                    suffix: suffix.into(),
-                    folder_prefix: folder
-                        .rsplit_once('/')
-                        .map_or("", |(p, _)| &folder[..p.len() + 1])
-                        .into(),
-                    folder_suffix: folder.rsplit('/').next().unwrap_or(&folder).into(),
-                    folder: folder.into(),
-                    chip1: names.first().cloned().unwrap_or(removals_chip).into(),
-                    chip2: names.get(1).cloned().unwrap_or_default().into(),
-                    more: if row.item.removed.len() > 2 {
-                        format!("+{}", row.item.removed.len() - 2)
-                    } else {
-                        String::new()
-                    }
-                    .into(),
-                    size_text: size_text.into(),
-                    status: row.label().into(),
-                    tone: row.status.tone(),
-                    selected: Some(&row.key) == r.batch.selected.as_ref(),
-                }
-            })
+            .map(|row| self.render_row(row, r.batch.selected.as_ref()))
             .collect();
-        // Reuse controls for unchanged keys and insert streamed rows in worker index order.
-        for (index, row) in visible.iter().enumerate() {
-            if self
-                .model
+        let shared = self.model.row_count().min(visible.len());
+        let keys_unchanged = visible[..shared].iter().enumerate().all(|(index, row)| {
+            self.model
                 .row_data(index)
                 .is_some_and(|old| old.key == row.key)
-            {
-                if self.model.row_data(index).as_ref() != Some(row) {
+        });
+        if keys_unchanged {
+            for (index, row) in visible.iter().enumerate() {
+                if index >= shared {
+                    self.model.push(row.clone());
+                } else if self.model.row_data(index).as_ref() != Some(row) {
                     self.model.set_row_data(index, row.clone());
                 }
-            } else {
-                self.model.insert(index, row.clone());
             }
-        }
-        while self.model.row_count() > visible.len() {
-            self.model.remove(visible.len());
+            while self.model.row_count() > visible.len() {
+                self.model.remove(self.model.row_count() - 1);
+            }
+        } else {
+            self.model.set_vec(visible.clone());
         }
         let detail = rows
             .iter()
             .find(|row| Some(&row.key) == r.batch.selected.as_ref())
-            .map(|row| EmailDetail {
-                visible: true,
-                name: eml_core::display::DisplayPath::new(Path::new(
-                    row.key.file_name().unwrap_or_default(),
-                ))
-                .to_string()
-                .into(),
-                sentence: row.explanation().into(),
-                notice: row.notice().into(),
-                path_prefix: {
-                    let path = row.copy.as_ref().unwrap_or(&row.key);
-                    path.parent().map_or(String::new(), |p| {
-                        format!("{}/", eml_core::display::DisplayPath::new(p))
-                    })
-                }
-                .into(),
-                path_suffix: row
-                    .copy
-                    .as_ref()
-                    .unwrap_or(&row.key)
-                    .file_name()
-                    .map(|n| eml_core::display::DisplayPath::new(Path::new(n)).to_string())
-                    .unwrap_or_default()
-                    .into(),
-                path: eml_core::display::DisplayPath::new(row.copy.as_ref().unwrap_or(&row.key))
-                    .to_string()
-                    .into(),
-                parts: Rc::new(VecModel::from(
-                    row.item
-                        .removed
-                        .iter()
-                        .map(wording::attachment)
-                        .collect::<Vec<_>>(),
-                ))
-                .into(),
-                can_show_copy: row.copy.is_some(),
-            })
+            .map(Self::render_detail)
             .unwrap_or_default();
         let state = r.batch.state();
         let stopping = r.active.as_ref().is_some_and(|a| a.stop_at.is_some());
@@ -639,10 +873,28 @@ impl crate::DesktopController {
             summary: header.summary.into(),
             problems: header.problems.into(),
             banner: banner(&r.batch).into(),
-            diagnostics: run_failure(&r.batch)
-                .map(|e| words::failure_details(&e))
-                .unwrap_or_default()
-                .into(),
+            diagnostics: {
+                let mut diagnostics = run_failure(&r.batch)
+                    .map(|e| wording::failure_details(&e))
+                    .unwrap_or_default();
+                if let Some(report) = r
+                    .batch
+                    .create
+                    .as_ref()
+                    .or(r.batch.check.as_ref())
+                    .and_then(|slot| slot.report.as_ref())
+                {
+                    report.with_report(|report| {
+                        if let Some(loss) = report
+                            .summary()
+                            .and_then(eml_core::RunOutcome::additional_folder_loss)
+                        {
+                            diagnostics.push_str(&wording::failure_details(loss));
+                        }
+                    });
+                }
+                diagnostics.into()
+            },
             notice: self
                 .notice
                 .borrow()

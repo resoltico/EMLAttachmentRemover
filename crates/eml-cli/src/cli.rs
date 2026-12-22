@@ -31,10 +31,13 @@ struct Arguments {
     /// Check inputs and planned destinations without writing copies.
     #[arg(long, conflicts_with = "request")]
     dry_run: bool,
-    /// Choose readable results or protocol-3 JSON lines.
+    /// Choose readable results or protocol-4 JSON lines.
     #[arg(long, value_enum, default_value = "human")]
     format: Format,
-    /// Read a protocol-3 JSON request from FILE, or from stdin with '-'.
+    /// Stream all removal details as separate JSON records.
+    #[arg(long, requires = "format")]
+    full_detail: bool,
+    /// Read a protocol-4 JSON request from FILE, or from stdin with '-'.
     #[arg(long,value_name="FILE|-",conflicts_with_all=["paths","output_directory","dry_run"])]
     request: Option<OsString>,
     /// EML files or folders to process. Use '--' before filenames starting with '-'.
@@ -266,6 +269,9 @@ pub(super) fn entry() -> u8 {
     if control.is_stopped() {
         return 130;
     }
+    if arguments.full_detail && !matches!(arguments.format, Format::Json) {
+        return diagnostic("--full-detail requires --format json", 2, &control);
+    }
     let working = match std::env::current_dir() {
         Ok(value) => value,
         Err(error) => {
@@ -299,7 +305,15 @@ pub(super) fn entry() -> u8 {
         return 130;
     }
     let result = match arguments.format {
-        Format::Json => eml_core::run(&request, &control, &mut JsonSink::new(io::stdout().lock())),
+        Format::Json => {
+            let writer = io::stdout().lock();
+            let mut sink = if arguments.full_detail {
+                JsonSink::full_detail(writer)
+            } else {
+                JsonSink::new(writer)
+            };
+            eml_core::run(&request, &control, &mut sink)
+        }
         Format::Human => {
             eml_core::run(&request, &control, &mut HumanSink::new(io::stdout().lock()))
         }
@@ -310,7 +324,11 @@ pub(super) fn entry() -> u8 {
                 let total = outcome.total();
                 let done = total.saturating_sub(outcome.counts().not_processed());
                 let message = vocabulary::delivery_stopped(done, total);
-                let _ = writeln!(io::stderr().lock(), "{message}");
+                let mut stderr = io::stderr().lock();
+                let _ = writeln!(stderr, "{message}");
+                if let Some(effects) = vocabulary::delivery_effects(&outcome) {
+                    let _ = writeln!(stderr, "{effects}");
+                }
             }
             status(outcome.result())
         }

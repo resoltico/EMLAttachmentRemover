@@ -1,20 +1,15 @@
 //! Human rendering of core outcomes; never a GUI protocol.
 use eml_core::{
     Event, EventSink,
-    vocabulary::{
-        BatchTotals, HeadlineMode, Outcome, OutcomeFacts, Removals, Severity, fields, format_bytes,
-    },
+    vocabulary::{HeadlineMode, Outcome, OutcomeFacts, Removals, Severity, fields, format_bytes},
 };
 use eml_protocol::{BoundedEventBuffer, MAX_LINE_BYTES};
 use std::io::{self, Write};
 const LABEL_WIDTH: usize = 24;
 const PATH_COLUMN: usize = LABEL_WIDTH + 1;
-type HumanItem = (Outcome, Removals);
 pub(crate) struct HumanSink<W> {
     writer: W,
     failed: bool,
-    interrupted_items: usize,
-    items: Vec<HumanItem>,
     checking: bool,
 }
 impl<W: Write> HumanSink<W> {
@@ -22,17 +17,12 @@ impl<W: Write> HumanSink<W> {
         Self {
             writer,
             failed: false,
-            interrupted_items: 0,
-            items: Vec::new(),
             checking: false,
         }
     }
-    fn deliver(&mut self, bytes: &[u8], facts: Option<&OutcomeFacts>) -> io::Result<()> {
+    fn deliver(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.writer.write_all(bytes)?;
         self.writer.flush()?;
-        if facts.is_some_and(eml_core::vocabulary::explicitly_interrupted) {
-            self.interrupted_items += 1;
-        }
         Ok(())
     }
     #[cfg(test)]
@@ -48,31 +38,12 @@ impl<W: Write> EventSink for HumanSink<W> {
                 "Human output stream already failed",
             ));
         }
-        let facts = match &event {
-            Event::Item(item) => Some(OutcomeFacts::from(&item.result)),
-            _ => None,
-        };
         let result = (|| {
             let mut buffer = BoundedEventBuffer::new(MAX_LINE_BYTES);
-            write_human(
-                &mut buffer,
-                &event,
-                self.interrupted_items,
-                &self.items,
-                self.checking,
-            )?;
-            self.deliver(buffer.bytes(), facts.as_ref())?;
-            match event {
-                Event::Start(start) => self.checking = start.dry_run,
-                Event::Item(item) => {
-                    let data = item.result.metadata();
-                    self.items.push((
-                        Outcome::from(facts.as_ref().unwrap()),
-                        data.map(|d| Removals::from_parts(d.removed))
-                            .unwrap_or_default(),
-                    ));
-                }
-                Event::Summary(_) => {}
+            write_human(&mut buffer, &event, self.checking)?;
+            self.deliver(buffer.bytes())?;
+            if let Event::Start(start) = event {
+                self.checking = start.dry_run;
             }
             Ok(())
         })();
@@ -125,13 +96,7 @@ fn inventory_refusal(error: Option<&eml_core::OperationFailure>) -> bool {
     })
 }
 
-fn write_human(
-    writer: &mut impl Write,
-    event: &Event<'_>,
-    interrupted_items: usize,
-    items: &[HumanItem],
-    checking: bool,
-) -> io::Result<()> {
+fn write_human(writer: &mut impl Write, event: &Event<'_>, checking: bool) -> io::Result<()> {
     match event {
         Event::Start(value) => {
             let inventory = if inventory_refusal(value.run_error.as_ref()) {
@@ -162,21 +127,10 @@ fn write_human(
         }
         Event::Item(value) => write_item(writer, value),
         Event::Summary(value) => {
-            let counts = value.counts();
-            counts
-                .failed()
-                .checked_sub(interrupted_items)
-                .and_then(|_| counts.not_processed().checked_add(interrupted_items))
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "Invalid interrupted item counts",
-                    )
-                })?;
-            let totals = BatchTotals::from(
-                items.iter().map(|&(outcome, parts)| (Some(outcome), parts)),
-                counts.not_processed(),
-            );
+            if let Some(error) = value.additional_folder_loss() {
+                write_error(writer, error)?;
+            }
+            let totals = value.totals();
             let headline = totals.run_headline(
                 if value.interrupted() {
                     HeadlineMode::Stopped
@@ -246,7 +200,8 @@ fn write_item(writer: &mut impl Write, value: &eml_core::ItemEvent<'_>) -> io::R
         )
     });
     if (conflict
-        || (outcome.severity() != Severity::Failure && data.is_some_and(|d| !d.removed.is_empty())))
+        || (outcome.severity() != Severity::Failure
+            && data.is_some_and(|d| d.removal_count() != 0)))
         && let Some(path) = value.destination
     {
         write!(
@@ -256,13 +211,16 @@ fn write_item(writer: &mut impl Write, value: &eml_core::ItemEvent<'_>) -> io::R
         )?;
     }
     if let Some(data) = data {
-        if data.removed.is_empty() || outcome.severity() == Severity::Failure {
+        if data.removal_count() == 0 || outcome.severity() == Severity::Failure {
             write!(writer, " · {}", format_bytes(data.source_bytes))?;
         } else {
             write!(
                 writer,
                 " · {} · {} → {}",
-                Removals::from_parts(data.removed).counts(),
+                (Removals {
+                    attachments: data.removal_count()
+                })
+                .counts(),
                 format_bytes(data.source_bytes),
                 format_bytes(data.copy_bytes)
             )?;
@@ -278,6 +236,16 @@ fn write_item(writer: &mut impl Write, value: &eml_core::ItemEvent<'_>) -> io::R
             write!(writer, "{:PATH_COLUMN$}{name}", "")?;
             writeln!(writer, " · {}", format_bytes(part.bytes))?;
         }
+    }
+    if let Some(data) = data
+        && data.omitted_removal_count() > 0
+    {
+        writeln!(
+            writer,
+            "{:PATH_COLUMN$}{}",
+            "",
+            eml_core::vocabulary::omitted_removal_detail(data.omitted_removal_count())
+        )?;
     }
     if let Some(reduction) = data.and_then(|data| data.copy_size_reduction()) {
         writeln!(
@@ -329,6 +297,7 @@ mod output_writer;
 mod tests {
     use super::output_writer::{Writer, start};
     use super::*;
+    use eml_core::vocabulary::BatchTotals;
     use eml_core::{OutputLocation, RunControl, RunMode, RunRequest, RunResult, run};
     use std::{
         fs,
@@ -394,41 +363,6 @@ mod tests {
         }
     }
     #[test]
-    fn interruption_adjustment_commits_after_write_and_flush_only() {
-        let facts = eml_core::vocabulary::OutcomeFacts {
-            result: eml_core::vocabulary::ResultKind::Failed,
-            error: Some(eml_core::ErrorCode::Interrupted),
-            plan: None,
-            publication: eml_core::vocabulary::Publication::NotPublished,
-            address: eml_core::AddressState::NotChecked,
-            candidate_identity_known: false,
-            final_readback: None,
-            file_sync: None,
-            namespace_sync: eml_core::NamespaceObservation {
-                receipt: None,
-                required_edges: 0,
-                completed_edges: 0,
-                failed_edge_index: None,
-            },
-            cleanup: eml_core::CleanupReceipt {
-                state: eml_core::CleanupState::NotNeeded,
-                residual_name: None,
-                native_code: None,
-            },
-            existing: None,
-        };
-        for (remaining, fail_flush) in [(Some(3), false), (None, true), (None, false)] {
-            let mut sink = HumanSink::new(Writer {
-                remaining,
-                fail_flush,
-                ..Default::default()
-            });
-            let delivered = sink.deliver(b"interrupted item\n", Some(&facts)).is_ok();
-            assert_eq!(delivered, remaining.is_none() && !fail_flush);
-            assert_eq!(sink.interrupted_items, usize::from(delivered));
-        }
-    }
-    #[test]
     fn genuine_failure_events_do_not_adjust_human_or_json_counts() {
         let root = root();
         fs::write(
@@ -440,19 +374,6 @@ mod tests {
         let mut human = HumanSink::new(Vec::new());
         let outcome = run(&req, &RunControl::default(), &mut human).unwrap();
         assert_eq!(outcome.counts().failed(), 1);
-        let mut inconsistent = HumanSink::new(Vec::new());
-        inconsistent.interrupted_items = 2;
-        assert_eq!(
-            inconsistent
-                .emit(Event::Summary(&outcome))
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::InvalidData
-        );
-        assert!(inconsistent.writer.is_empty());
-        assert!(inconsistent.emit(Event::Start(&start())).is_err());
-        assert!(inconsistent.writer.is_empty());
-        assert_eq!(human.interrupted_items, 0);
         assert!(
             String::from_utf8(human.into_inner())
                 .unwrap()

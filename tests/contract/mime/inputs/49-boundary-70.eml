@@ -1,0 +1,13 @@
+Subject: Boundary characters
+Content-Type: multipart/mixed; boundary="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA '()+_,-./:=?Z"
+
+--AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA '()+_,-./:=?Z
+Content-Type: text/plain
+
+Keep this.
+--AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA '()+_,-./:=?Z
+Content-Type: application/octet-stream
+Content-Disposition: attachment
+
+Remove this.
+--AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA '()+_,-./:=?Z--

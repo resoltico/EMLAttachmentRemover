@@ -19,15 +19,7 @@ pub(super) fn header(
 ) -> Header {
     let total = inventory.map(|(total, _complete)| total);
     let problems = totals.problems();
-    let pill = if problems == 0 {
-        String::new()
-    } else {
-        if batch.problems_only {
-            "Show all emails".into()
-        } else {
-            "Show problems only".into()
-        }
-    };
+    let pill = problem_filter(problems, batch.problems_only).into();
     let incomplete_create = batch
         .create
         .as_ref()
@@ -96,15 +88,7 @@ pub(super) fn header(
             vec![ORIGINALS_UNCHANGED.into()],
         ),
         State::Stopped => {
-            let stopped_totals = batch
-                .create
-                .as_ref()
-                .and_then(|slot| slot.report.as_ref())
-                .and_then(|report| report.with_report(crate::worker::RunReport::settled_totals));
-            let mut h = stopped_totals
-                .as_ref()
-                .unwrap_or(totals)
-                .run_headline(HeadlineMode::Stopped, failure);
+            let mut h = totals.run_headline(HeadlineMode::Stopped, failure);
             problem = h.take_problem();
             (h.verdict, h.parts)
         }
@@ -125,6 +109,16 @@ pub(super) fn header(
         problem: problem.unwrap_or_default(),
         summary: parts.join(" · "),
         problems: pill,
+    }
+}
+
+pub(super) fn problem_filter(problems: usize, filtered: bool) -> &'static str {
+    if problems == 0 {
+        ""
+    } else if filtered {
+        "Show all emails"
+    } else {
+        "Show problems only"
     }
 }
 

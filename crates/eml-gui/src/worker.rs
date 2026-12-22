@@ -87,10 +87,18 @@ impl RunReport {
         Some(self.items.get(position)?.source.clone())
     }
     pub(super) fn reveal_path(&self, position: usize) -> Option<std::path::PathBuf> {
+        if self
+            .summary
+            .as_ref()
+            .and_then(RunOutcome::save_folder_loss)
+            .is_some()
+        {
+            return None;
+        }
         self.items.get(position)?.reveal_path().map(PathBuf::from)
     }
     pub(super) fn settled_totals(&self) -> Option<eml_core::vocabulary::BatchTotals> {
-        Some(self.summary.as_ref()?.settled_totals(&self.items))
+        Some(self.summary.as_ref()?.totals())
     }
     pub(super) fn results_cover_inventory(&self) -> bool {
         self.settled

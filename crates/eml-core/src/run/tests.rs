@@ -224,6 +224,8 @@ fn prepublication_receipts_keep_changed_unverified_and_unchecked_addresses_disti
         source_bytes: 4,
         copy_bytes: 2,
         removed: &[],
+        all_removed: &[],
+        removed_bytes: 0,
         stripped_fields: &[],
     };
     for (code, phase, expected) in [
@@ -347,7 +349,8 @@ fn existing_copy_address_is_checked_again_after_comparison() {
     )
     .ok()
     .unwrap();
-    let SourcePreparation::Edited(source) = bind_source(&plan, 0, &control).ok().unwrap() else {
+    let SourcePreparation::Edited(source) = bind_source(plan.sources(), 0, &control).ok().unwrap()
+    else {
         panic!("expected edit")
     };
     let info = plan.records()[0].destination().unwrap();
@@ -953,10 +956,12 @@ fn losing_the_final_items_source_after_inspection_prevents_check_or_existing_suc
 
     impl EventSink for NoItem {
         fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
-            assert!(
-                !matches!(event, Event::Item(_)),
-                "No terminal item: {event:?}"
-            );
+            if let Event::Item(item) = event {
+                let ItemResult::Failed(failure) = &item.result else {
+                    panic!("Expected unsettled result");
+                };
+                assert!(failure.uncertain());
+            }
             Ok(())
         }
     }
@@ -999,7 +1004,8 @@ fn losing_the_final_items_source_after_inspection_prevents_check_or_existing_suc
             (ErrorCode::BindFailed, ErrorPhase::Read)
         );
         assert!(error.cleanup().is_none());
-        assert_eq!(result.counts().not_processed(), 1);
+        assert_eq!(result.counts().not_processed(), 0);
+        assert_eq!(result.counts().uncertain(), 1);
         assert_eq!(result.counts().planned(), 0);
         assert_eq!(result.counts().up_to_date(), 0);
         if existing {
@@ -1020,10 +1026,17 @@ fn check_final_plan_after_save_folder_move(expected: PlanAction) {
     impl EventSink for Plans {
         fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
             if let Event::Item(event) = event {
-                let ItemResult::Planned(copy) = &event.result else {
-                    panic!("Expected a read-only plan");
-                };
-                self.0.push(copy.action);
+                match &event.result {
+                    ItemResult::Planned(copy) => self.0.push(copy.action),
+                    ItemResult::Failed(item) => {
+                        assert!(item.uncertain());
+                        if let Some(compared) = item.existing() {
+                            assert_eq!(compared.bytes_equal, Some(true));
+                            assert!(compared.stable);
+                        }
+                    }
+                    _ => panic!("Expected a read-only observation"),
+                }
             }
             Ok(())
         }
@@ -1088,7 +1101,8 @@ fn check_final_plan_after_save_folder_move(expected: PlanAction) {
         }
         assert_eq!(outcome.counts().planned(), usize::from(!lost));
         assert_eq!(outcome.counts().failed(), 0);
-        assert_eq!(outcome.counts().not_processed(), usize::from(lost));
+        assert_eq!(outcome.counts().not_processed(), 0);
+        assert_eq!(outcome.counts().uncertain(), usize::from(lost));
     }
 }
 
@@ -1156,7 +1170,8 @@ fn save_folder_loss_after_qualification_preserves_final_create_receipts() {
             crate::collect_sources(&request, &control).unwrap(),
             &control,
         );
-        let SourcePreparation::Edited(source) = bind_source(&plan, 0, &control).unwrap() else {
+        let SourcePreparation::Edited(source) = bind_source(plan.sources(), 0, &control).unwrap()
+        else {
             panic!("expected edit")
         };
         let mut context = RunContext::new(plan.sources());
@@ -1172,6 +1187,10 @@ fn save_folder_loss_after_qualification_preserves_final_create_receipts() {
         let moved = output.with_file_name("moved");
         fs::rename(&output, &moved).unwrap();
         let mut outcome = RunOutcome {
+            presentation: Default::default(),
+            published: 0,
+            unknown_publication: 0,
+            unresolved_cleanup: 0,
             total: 1,
             counts: Counts {
                 not_processed: 1,
@@ -1180,6 +1199,7 @@ fn save_folder_loss_after_qualification_preserves_final_create_receipts() {
             collection_complete: true,
             interrupted: false,
             run_error: None,
+            additional_folder_loss: None,
             delivery_failure: None,
         };
         let mut sink = Qualified(false);
@@ -1797,6 +1817,10 @@ fn item_terminal_observations_keep_interruption_and_prior_source_folder_loss() {
     }
     let mut sink = NoEvents;
     let new_outcome = || RunOutcome {
+        presentation: Default::default(),
+        published: 0,
+        unknown_publication: 0,
+        unresolved_cleanup: 0,
         total: 1,
         counts: Counts {
             not_processed: 1,
@@ -1805,6 +1829,7 @@ fn item_terminal_observations_keep_interruption_and_prior_source_folder_loss() {
         collection_complete: true,
         interrupted: false,
         run_error: None,
+        additional_folder_loss: None,
         delivery_failure: None,
     };
     let mut outcome = new_outcome();
@@ -1895,6 +1920,7 @@ fn no_change_never_reaches_destination_admission_inspection_or_writes() {
         fs::write(input.join(filename), b"Subject: clean\r\n\r\nbody").unwrap();
     }
     let checks = PublicationChecks {
+        classification_progress: |_, _, _| {},
         after_staging: |_, _| panic!("staging"),
         after_inspection: |_, _| panic!("destination inspection"),
         after_destination_sync: |_, _| panic!("destination synchronization"),
@@ -1934,7 +1960,7 @@ fn no_change_never_reaches_destination_admission_inspection_or_writes() {
 }
 
 #[test]
-fn removal_metadata_byte_budget_refuses_one_byte_over_without_consuming_the_budget() {
+fn removal_detail_byte_budget_omits_one_byte_over_without_changing_edit_facts() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("source.eml");
     fs::write(&input, EDIT_INPUT).unwrap();
@@ -1947,7 +1973,8 @@ fn removal_metadata_byte_budget_refuses_one_byte_over_without_consuming_the_budg
     let control = RunControl::default();
     let sources = crate::collect_sources(&request, &control).unwrap();
     let plan = plan_destinations(sources, &control);
-    let SourcePreparation::Edited(source) = bind_source(&plan, 0, &control).unwrap() else {
+    let SourcePreparation::Edited(source) = bind_source(plan.sources(), 0, &control).unwrap()
+    else {
         panic!("expected edit")
     };
     // Hand-authored metadata: section "2", "application/pdf", "report.pdf".
@@ -1956,12 +1983,133 @@ fn removal_metadata_byte_budget_refuses_one_byte_over_without_consuming_the_budg
         entries: 0,
         bytes: MAX_REMOVAL_METADATA_BYTES - charge + 1,
     };
-    let rejected = admit_metadata(&source, &control, &mut budget).unwrap_err();
-    assert_eq!(rejected.error().code(), ErrorCode::LimitExceeded);
-    assert!(rejected.error().detail().contains("Split the selection"));
+    let omitted = bound_detail(&source, &mut budget);
+    assert_eq!(omitted.removal_count(), 1);
+    assert_eq!(omitted.omitted_removal_count(), 1);
+    assert_eq!(omitted.removed_bytes(), source.message().removed()[0].bytes);
     assert_eq!(budget.entries, 0);
     budget.bytes -= 1;
-    let admitted = admit_metadata(&source, &control, &mut budget).unwrap();
+    let admitted = bound_detail(&source, &mut budget);
     assert_eq!(admitted.removed.len(), 1);
     assert_eq!(budget.bytes, MAX_REMOVAL_METADATA_BYTES);
+}
+
+#[test]
+fn classification_stop_reports_the_started_read_and_no_copy_effect() {
+    struct Capture<'a> {
+        stop_at_start: bool,
+        control: &'a RunControl,
+        canceled: Vec<(usize, ErrorPhase)>,
+        no_change: usize,
+    }
+    impl EventSink for Capture<'_> {
+        fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
+            match event {
+                Event::Start(start) => {
+                    assert!(start.collection_complete);
+                    assert_eq!(start.total, 3);
+                    if self.stop_at_start {
+                        self.control.request_stop();
+                    }
+                }
+                Event::Item(event) => {
+                    if matches!(event.result, ItemResult::NoChange(_)) {
+                        assert_eq!(event.index, 0);
+                        self.no_change += 1;
+                        return Ok(());
+                    }
+                    let ItemResult::Failed(item) = &event.result else {
+                        panic!("expected only a canceled observation");
+                    };
+                    assert!(event.result.canceled());
+                    assert!(matches!(
+                        item.effect(),
+                        FailureEffect::NotPublished {
+                            candidate_identity: None,
+                            file_sync: None,
+                            cleanup: CleanupReceipt {
+                                state: CleanupState::NotNeeded,
+                                ..
+                            },
+                            ..
+                        }
+                    ));
+                    self.canceled.push((event.index, item.error().phase()));
+                }
+                Event::Summary(summary) => {
+                    assert!(summary.interrupted() && summary.collection_complete());
+                    assert_eq!(summary.counts().canceled(), self.canceled.len());
+                    assert_eq!(
+                        summary.counts().not_processed() + self.canceled.len() + self.no_change,
+                        3
+                    );
+                }
+            }
+            Ok(())
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let paths = ["a.eml", "b.eml", "c.eml"].map(|file| root.path().join(file));
+    for path in &paths {
+        fs::write(path, EDIT_INPUT).unwrap();
+    }
+    fs::write(&paths[0], b"Subject: already clean\r\n\r\nBody\r\n").unwrap();
+    type StopAtPhase = fn(usize, ErrorPhase, &RunControl);
+    for mode in [RunMode::DryRun, RunMode::Create] {
+        let request =
+            RunRequest::from_absolute(paths.to_vec(), crate::OutputLocation::BesideSource, mode)
+                .unwrap();
+        let phases: [(Option<ErrorPhase>, StopAtPhase); 4] = [
+            (None, |_, _, _| {}),
+            (Some(ErrorPhase::Read), |index, phase, control| {
+                if index == 1 && phase == ErrorPhase::Read {
+                    control.request_stop();
+                }
+            }),
+            (Some(ErrorPhase::Prepare), |index, phase, control| {
+                if index == 1 && phase == ErrorPhase::Prepare {
+                    control.request_stop();
+                }
+            }),
+            (Some(ErrorPhase::Admission), |index, phase, control| {
+                if index == 1 && phase == ErrorPhase::Admission {
+                    control.request_stop();
+                }
+            }),
+        ];
+        for (expected, classification_progress) in phases {
+            let control = RunControl::default();
+            let mut sink = Capture {
+                stop_at_start: expected.is_none(),
+                control: &control,
+                canceled: vec![],
+                no_change: 0,
+            };
+            let outcome = run_inner(
+                &request,
+                &control,
+                &mut sink,
+                false,
+                &PublicationChecks {
+                    classification_progress,
+                    probe: |_, _| panic!("stopped classification must not probe publication"),
+                    ..PublicationChecks::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                sink.canceled,
+                expected
+                    .map(|phase| (1, phase))
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                outcome.counts().no_change(),
+                usize::from(expected.is_some())
+            );
+            assert_eq!(outcome.published(), 0);
+            assert_eq!(fs::read_dir(root.path()).unwrap().count(), paths.len());
+        }
+    }
 }

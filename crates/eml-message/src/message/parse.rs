@@ -174,7 +174,20 @@ impl Parser<'_, '_> {
     }
 
     fn scan(&mut self, mailbox: bool) -> Result<Option<(PhysicalLine, bool)>, PreparationError> {
-        while let Some(line) = self.cursor.peek(self.control)? {
+        let prefix = self
+            .boundary
+            .as_ref()
+            .filter(|_| !mailbox)
+            .map(|boundary| [b"--".as_slice(), boundary].concat());
+        loop {
+            if let Some(prefix) = &prefix
+                && !self.cursor.seek_delimiter_line(prefix, self.control)?
+            {
+                return Ok(None);
+            }
+            let Some(line) = self.cursor.peek(self.control)? else {
+                return Ok(None);
+            };
             self.control.checkpoint()?;
             if mailbox && self.input[line.content.clone()].starts_with(b"From ") {
                 let start = line.content.start;
@@ -196,7 +209,6 @@ impl Parser<'_, '_> {
                 return Ok(Some((line, closing)));
             }
         }
-        Ok(None)
     }
 
     fn mixed(&mut self, root: &Node, mailbox: bool) -> Result<Mixed, PreparationError> {
@@ -206,12 +218,11 @@ impl Parser<'_, '_> {
         let boundary = grammar::parameter_value(&root.content_type.parameters, b"boundary", true)?
             .ok_or_else(|| malformed("Mixed root has no boundary"))?
             .bytes;
-        if boundary.is_empty()
-            || boundary.len() > 200
-            || boundary
+        if !(1..=70).contains(&boundary.len())
+            || boundary.ends_with(b" ")
+            || !boundary
                 .iter()
-                .any(|byte| matches!(byte, b'\r' | b'\n' | 0))
-            || matches!(boundary.last(), Some(b' ' | b'\t'))
+                .all(|byte| byte.is_ascii_alphanumeric() || b"'()+_,-./:=? ".contains(byte))
         {
             return Err(malformed("Multipart boundary is invalid"));
         }

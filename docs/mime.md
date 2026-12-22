@@ -34,13 +34,20 @@ A no-change result performs no header cleanup or publication.
 
 Admission checks outer headers, BOM and single-message From envelopes,
 including known multi-message mailbox input. For outer mixed, it also checks
-the framing and headers needed to establish direct-entity spans. Limits include
+the framing and headers needed to establish direct-entity spans.
+The interpreted boundary uses the 1–70 ASCII characters allowed by
+[RFC 2046 section 5.1.1](https://www.rfc-editor.org/rfc/rfc2046.html#section-5.1.1),
+including internal spaces and no trailing space. Transport padding on delimiter
+lines remains supported. CRLF, LF and bare CR are accepted when delimiters and
+retained spans are unambiguous. Structural controls with competing values or
+malformed continuation sequences are refused. Display-only parameter decoding
+does not authorize removal and may leave a filename unavailable. Limits include
 256 MiB per raw message, 10,000 inspected entities including the root, and
 separate field, header byte and parameter budgets. Opaque descendants do not
 count toward the inspected-entity limit.
 
-The writer builds a candidate from authorized deletions. A separate verifier
-walks the expected retained source spans, checks exact bytes and parses the
-candidate's editable envelope. The result must classify as no-change on a
+The preparer compacts the owned source snapshot. It compares each copied block
+against bytes from independently authorized retained spans before proceeding.
+It then parses the actual compacted candidate's editable envelope. The result must classify as no-change on a
 second pass. Source observation and publication safeguards are described in the
 [filesystem threat model](threat-model.md).

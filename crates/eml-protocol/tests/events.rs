@@ -35,7 +35,7 @@ fn replaced_destination_mirror_reports_a_wire_address_error_without_a_publicatio
     }
     impl EventSink for ReplaceMirror {
         fn emit(&mut self, event: Event<'_>) -> io::Result<()> {
-            if matches!(event, Event::Start(_)) {
+            if matches!(&event, Event::Item(first) if first.index == 0) {
                 fs::rename(&self.mirror, &self.former)?;
                 fs::create_dir(&self.mirror)?;
             }
@@ -52,8 +52,10 @@ fn replaced_destination_mirror_reports_a_wire_address_error_without_a_publicatio
     let message = source.join("a.eml");
     let input = include_bytes!("../../../tests/contract/mime/inputs/01-gmail-attachment.eml");
     fs::write(&message, input).unwrap();
+    let first = root.path().join("0-first.eml");
+    fs::write(&first, input).unwrap();
     let request = RunRequest::from_absolute(
-        vec![source],
+        vec![first, source],
         OutputLocation::Directory(output),
         RunMode::DryRun,
     )
@@ -66,9 +68,9 @@ fn replaced_destination_mirror_reports_a_wire_address_error_without_a_publicatio
     let outcome = run(&request, &RunControl::default(), &mut sink).unwrap();
     assert_eq!(outcome.result(), RunResult::Failure);
     let events = values(&sink.wire.into_inner());
-    assert_eq!(events.len(), 3);
+    assert_eq!(events.len(), 4);
     assert_eq!(
-        events[1]["error"],
+        events[2]["error"],
         serde_json::json!({
             "code": "ADDRESS_CHANGED",
             "phase": "address",
@@ -76,9 +78,9 @@ fn replaced_destination_mirror_reports_a_wire_address_error_without_a_publicatio
             "section": null,
         })
     );
-    assert_eq!(events[1]["publication"]["state"], "not_published");
-    assert_eq!(events[1]["publication"]["address"], "changed");
-    assert_eq!(events[2]["counts"]["failed"], 1);
+    assert_eq!(events[2]["publication"]["state"], "not_published");
+    assert_eq!(events[2]["publication"]["address"], "changed");
+    assert_eq!(events[3]["counts"]["failed"], 1);
     assert_eq!(fs::read(message).unwrap(), input);
     assert_eq!(fs::read_dir(sink.mirror).unwrap().count(), 0);
     assert_eq!(fs::read_dir(sink.former).unwrap().count(), 0);
@@ -127,9 +129,12 @@ fn actual_no_change_check_matches_hand_authored_native_path_and_outcome() {
     }
     #[cfg(unix)]
     assert_eq!(
-        actual,
-        include_str!("../../../tests/contract/protocol/no-change-unix.jsonl")
-            .replace("@VERSION@", env!("CARGO_PKG_VERSION"))
+        values(actual.as_bytes()),
+        values(
+            include_str!("../../../tests/contract/protocol/no-change-unix.jsonl")
+                .replace("@VERSION@", env!("CARGO_PKG_VERSION"))
+                .as_bytes()
+        )
     );
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
     assert_eq!(fs::read(root.path().join("a.eml")).unwrap(), input);
@@ -384,4 +389,44 @@ fn interrupted_stream_accounts_for_an_already_settled_no_change() {
     assert_eq!(stream[2]["counts"]["failed"], 0);
     assert_eq!(stream[2]["result"], "interrupted");
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn unavailable_preview_records_deferred_destination_plans() {
+    use eml_protocol::records::{EventRecord, Plan, decode_record};
+    let root = root();
+    let input = include_bytes!("../../../tests/contract/mime/inputs/01-gmail-attachment.eml");
+    let paths = ["notes.eml", "agenda.eml"].map(|name| root.path().join(name));
+    for path in &paths {
+        fs::write(path, input).unwrap();
+    }
+    let missing = root.path().join("unavailable");
+    let request = RunRequest::from_absolute(
+        paths.into(),
+        OutputLocation::Directory(missing.clone()),
+        RunMode::DryRun,
+    )
+    .unwrap();
+    let mut sink = JsonSink::capture();
+    let outcome = eml_core::preview(&request, &RunControl::default(), &mut sink).unwrap();
+    assert_eq!(outcome.counts().planned(), 2);
+    assert_eq!(
+        outcome.run_error().unwrap().code(),
+        eml_core::ErrorCode::BindFailed
+    );
+    let bytes = sink.into_inner().into_bytes();
+    let mut items = 0;
+    for line in bytes
+        .strip_suffix(b"\n")
+        .unwrap()
+        .split(|&byte| byte == b'\n')
+    {
+        if let EventRecord::Item(item) = decode_record(line).unwrap() {
+            assert_eq!(item.plan.value(), Some(&Plan::DeferredDestination));
+            assert_eq!(item.removal_count, 1);
+            items += 1;
+        }
+    }
+    assert_eq!(items, 2);
+    assert!(!missing.exists());
 }

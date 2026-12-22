@@ -1,20 +1,21 @@
-# Protocol 3
+# Protocol 4
 
-The public `emlattachmentremover` CLI emits LF-delimited UTF-8 start/item/summary
-events with `--format json`. `--request` supplies the same public CLI contract.
-The desktop independently calls core in process; Save Report encodes those typed
-events with the same `JsonSink`, without invoking or parsing the CLI.
+The `emlattachmentremover` CLI emits LF-delimited UTF-8 JSON with `--format json`.
+A complete stream consists of a start record, item records, any requested
+removal detail records, and a summary. Supply inputs as command-line paths or
+with `--request`. Desktop Save Report uses the same encoder over typed core
+observations.
 
 ## Requests
 
 `--request FILE|-` accepts one complete EOF-terminated JSON document, at most 8 MiB.
 It cannot be combined with positional paths, `--output-dir` or `--dry-run`.
-All four top-level fields are required. The request must use protocol 3.
-Unknown or duplicate fields are rejected. Protocol 2 requests fail before native
-path admission or stream start. Read protocol 2 exports with matching tooling.
+All four top-level fields are required. The request must use protocol 4.
+Unknown or duplicate fields are rejected. A protocol mismatch fails before
+native path admission or stream start.
 
 ```json
-{"protocol":3,"paths":[{"encoding":"unix-bytes","base64":"bWVzc2FnZS5lbWw="}],"output_directory":null,"dry_run":true}
+{"protocol":4,"paths":[{"encoding":"unix-bytes","base64":"bWVzc2FnZS5lbWw="}],"output_directory":null,"dry_run":true}
 ```
 
 This checks `message.eml` relative to the CLI's captured working directory.
@@ -24,24 +25,25 @@ path object like those in `paths`. Path objects contain exactly `encoding` and
 uses `windows-utf16le` over the original little-endian UTF-16 units. Foreign-host
 encodings are refused. Display strings never supply operational paths.
 
-Core validates native path bounds before I/O; the CLI also checks prerequisites
-before starting a stream. The [collection limit](architecture.md) of 32,768 work items also
-applies to explicit paths. At most 4 MiB of native input path bytes are admitted. Each expression is bounded by 32,768 native units and
-256 components. A request requires at least one path, and path expressions must
-be nonempty. See [architecture](architecture.md) for collection limits.
+Core validates native path bounds before I/O. The CLI checks prerequisites
+before starting a stream. A request requires at least one nonempty path. It
+admits up to 32,768 explicit paths and 4 MiB of native input path bytes. Each
+expression is bounded by 32,768 native units and 256 components. See
+[collection](architecture.md#execution) for traversal limits.
 
 ## Events
 
 | Type | Required fields after `type` |
 |---|---|
-| `start` | `protocol`, `program`, `version`, `dry_run`, `total`, `collection_complete`, `skipped` |
-| `item` | `index`, `source`, `status`, `destination`, `source_bytes`, `copy_bytes`, `retention`, `net_reduction_bytes`, `removed`, `stripped_fields`, `plan`, `publication`, `existing_observation`, `error` |
-| `summary` | `counts`, `interrupted`, `collection_complete`, `run_error`, `result` |
+| `start` | `protocol`, `program`, `version`, `dry_run`, `full_detail`, `total`, `collection_complete`, `skipped` |
+| `item` | `index`, `source`, `status`, `destination`, `source_bytes`, `copy_bytes`, `retention`, `net_reduction_bytes`, `removal_count`, `removed_bytes`, `omitted_removals`, `removed`, `stripped_fields`, `plan`, `publication`, `existing_observation`, `error` |
+| `removal_detail` | `index`, `offset`, `part` |
+| `summary` | `counts`, `interrupted`, `collection_complete`, `run_error`, `additional_folder_loss`, `result` |
 
 `program` is `emlattachmentremover`. `version` is the workspace release version;
 human headers and CLI/GUI `--version` also include the full source revision when supplied.
-Counts contain `created`, `up_to_date`, `planned`, `no_change`, `failed`, and
-`not_processed`. `start.skipped` contains `hidden`, `link`, `reserved_name`, and
+Counts contain `created`, `up_to_date`, `planned`, `no_change`, `failed`,
+`canceled`, `uncertain`, and `not_processed`. `start.skipped` contains `hidden`, `link`, `reserved_name`, and
 `other_extension`. Only observed ordinary files with a reserved suffix are
 counted under `reserved_name`, and only on automatic scans. Explicit ordinary
 files are accepted and directories with either suffix are traversed.
@@ -49,15 +51,18 @@ files are accepted and directories with either suffix are traversed.
 A `no_change` item is successful, including in an all-no-change request. Its
 `source_bytes` and `retention` are present. Its `destination`, `copy_bytes`,
 `net_reduction_bytes`, `plan`, `existing_observation`, and `error` are null.
-It has empty `removed` and `stripped_fields` arrays, with unattempted
+It has zero removals, null `removed_bytes` and empty `removed` and
+`stripped_fields` arrays, with unattempted
 publication, synchronization and cleanup. It contributes once to `counts.no_change`.
 
 `retention` is null until classification is available. It then contains the
 counts `possible_resources`, `unknown_dispositions`, `filename_only` and
 `opaque_compounds`, plus the boolean `opaque_root`. Only direct children are
 counted. Opaque interiors are preserved without inspection. `removed[].bytes`
-counts the original entity bytes alone. `net_reduction_bytes` is original size
-minus verified copy size and includes removed framing and stale root fields.
+counts the original entity bytes alone. `net_reduction_bytes` is the source size
+minus the verified candidate size, including removed framing and stale root
+fields. A plan or failure can carry these measurements. Publication is recorded
+separately.
 
 Check reports filesystem capability and creation-access refusals in phase
 `admission`. Create reports probe refusals in `admission`. A per-item refusal
@@ -65,24 +70,15 @@ while acquiring a destination or staging a copy can use `stage`. An item publica
 cleanup, Create stops further writes in the affected bound directory for the
 run. The original item retains its result and cleanup receipt. Later items
 that need to write or synchronize there receive `CLEANUP_FAILED` in
-`admission` with `not_needed` cleanup. Other run-level errors use
-`cleanup: null` when no cleanup was observed. If the admitted save folder
-disappears or is replaced mid-run, the summary carries `BIND_FAILED` in phase
-`existing` with `cleanup: null`. At item completion, a Check plan for the lost
-folder counts as `not_processed`, and an already qualified copy retains its
-settled result and receipts. A failed item with an existing-copy observation
-or a publication receipt retains its diagnostic and observations and counts as
-`failed`, as does an item with cleanup other than `not_needed`. This includes a
-read-only observation from a failed comparison in Check or Create. If
-qualification of a competing copy fails, the item retains its own candidate
-cleanup alongside any observations of the competing copy. If a selected source
-directory disappears or is replaced mid-run, the summary carries `BIND_FAILED`
-in phase `read` with `cleanup: null`. The source directory is checked again
-before publication and at item completion. If a copy has already qualified at
-its requested destination, its settled item and receipts remain in the stream
-alongside the source-folder error in the summary. Losing a subfolder or
-individually selected file remains an item failure. Remaining work contributes
-to `not_processed`.
+`admission` with `not_needed` cleanup. Other run-level errors use `cleanup: null` when no cleanup was observed.
+Selected source folders and the admitted save folder are checked at use and
+before successful settlement. If a folder is observed lost, a started item
+whose result could not settle has status `uncertain`. A read-only comparison
+remains visible even when the corresponding plan loses its authority. Already
+qualified copies, independent existing-copy observations and write or cleanup
+receipts are preserved. Loss of the save folder reports `BIND_FAILED` in
+`existing`. Loss of a selected source folder reports `BIND_FAILED` in
+`read`. If both are observed, the second is `additional_folder_loss`.
 Unobserved nullable fields are present as explicit null. Nested records and enums
 are defined in [records.rs](../crates/eml-protocol/src/records.rs), with independent
 [contract fixtures](../tests/contract/protocol). Consumers can ignore additive
@@ -92,12 +88,10 @@ and inconsistent state, counts, receipts or results.
 Item indices identify positions in the known work list, rather than argument or
 emission ordinals. They increase strictly within `start.total`; gaps are valid
 when admission prevents known inputs from starting. A collection-limit refusal
-or collection stop can have no item events. Destination preflight charges source
-and hypothetical destination paths to a shared budget before MIME preparation.
-An `INPUT_LIMIT_EXCEEDED` admission failure can leave all known items
-`not_processed`, including sources that would otherwise settle as `no_change`.
-Unknown folder contents are never
-invented as work items. `collection_complete` separately records discovery state.
+or collection stop can have no item events. The shared path budget charges
+discovered sources and verified-edit destinations. An admission refusal can
+leave all known items `not_processed`. Unknown folder contents are never
+invented as work items. `collection_complete` separately records discovery.
 
 When discovery cannot establish a selected root or exclude an unknown subtree,
 `summary.run_error.path` can identify the affected expression or entry. This
@@ -110,20 +104,41 @@ an item failure; it does not
 make the inventory incomplete. Windows `hidden` includes the Hidden attribute
 and dot names, counting an entry with both once.
 
-In a complete stream, `failed` counts item records with status `failed`, including
-those with an `INTERRUPTED` error. The `not_processed` count covers known work
-positions without an item record, such as pending work at a stop or a plan
-discarded when a folder disappears. Human summaries and desktop rows
-show explicitly interrupted failures as **Not processed** while preserving
-their publication and cleanup receipts. Without a valid summary, a missing item
-record leaves its result unknown.
+In a complete stream each item status contributes once to the corresponding
+count. Missing known indices contribute to `not_processed`, including edits
+that were classified but were still waiting for execution when the run stopped.
+A stop during the active source read, parsing, or its destination planning
+emits a `canceled` item when that read started. Completed no-change and refusal
+observations are retained. Cancellation during execution may carry publication
+or cleanup observations. Without a valid summary, a missing item record leaves
+its result unknown.
 
-Each JSON line includes one LF and is bounded by 64 MiB; total framed run storage
-stays below 256 MiB. A run admits 20,000 removal entries and 6 MiB of variable
-removal metadata before reporting and publishing an eligible candidate.
-`LIMIT_EXCEEDED` distinguishes an email that exceeds this limit on its own from
-an email that would exceed the accumulated run budget. Splitting a selection
-can recover the accumulated case. Only byte
+Desktop preview can report `plan: "deferred_destination"` when the save folder
+is missing. In that case the destination is a spelling-only prediction and
+the removal evidence comes from the source. It still checks lexical conflicts.
+Native name comparison and existing-destination checks require the real save
+folder. The CLI requires a bindable save folder.
+
+Each JSON line includes one LF and is bounded by 64 MiB. Default framed output
+and desktop capture stay below 256 MiB. At most 20,000 detail entries and 6 MiB
+of variable detail are included in source order. The bound accounts separately
+for up to 32,768 item envelopes, 8 MiB of charged paths at up to eight encoded
+bytes per charged byte, detail structure, and up to six encoded bytes per
+variable detail byte. It reserves room for the start and terminal records.
+The encoded extremes are checked in [the protocol tests](../crates/eml-protocol/src/event.rs).
+
+`removal_count` and `removed_bytes` describe all authorized removals.
+`omitted_removals` is the count missing from the inline `removed` array.
+An omitted detail never affects the copy decision. With `--format json --full-detail`,
+`start.full_detail` is true, the inline array is empty, and each detail follows
+its item in a framed `removal_detail` record. Offsets start at zero per item and
+the `part` object has the same shape as an inline removal. A valid summary
+requires all advertised details in order with matching byte totals. Full mode
+bounds each record and streams to the supplied writer without the capture byte
+ceiling. A write or flush failure stops further work or output and can leave
+an incomplete stream. Desktop capture continues to use the default mode.
+
+Only byte
 0x0A delimits records. U+0085/U+2028/U+2029 can occur
 inside JSON strings. Native output paths carry both lossy display text and
 lossless native encoding. Retain the native value for operations. Human output
@@ -153,8 +168,11 @@ consumers of the CLI must also check its process status.
 Pre-stream failures have diagnostics on stderr and no event stream. Check and
 Create both refuse an unbindable output directory before streaming. Output
 overlap, empty discovery and publication probe refusals are reported in-stream.
+`OUTPUT_OVERLAP` means the bound save root is a selected directory or a
+directory reached beneath one.
 Writes and flushes are checked. Delivery failure stops further events and
-reports the processed item count on stderr when possible.
+reports the processed item count and observed copy or cleanup effects on stderr
+when possible.
 
 The first interrupt requests cooperative stop; a second forces process exit 130.
 OS calls may outlast cooperative stop, and signals can coalesce. Forced exit can
@@ -185,8 +203,10 @@ allowed values; individual records carry the observed result and phase.
 | INPUT_ADMISSION_FAILED | admission/collection |
 | INPUT_LIMIT_EXCEEDED | admission/collection |
 | NO_INPUTS | admission/collection |
+| OUTPUT_SEPARATION_UNVERIFIED | admission |
 | OUTPUT_OVERLAP | admission |
 | DESTINATION_COLLISION | admission/existing/publish |
+| DESTINATION_NAME_UNVERIFIED | admission |
 | DESTINATION_EXISTS | admission/existing/publish |
 | SOURCE_DESTINATION_ALIAS | admission/existing/publish |
 | DESTINATION_UNSUPPORTED | admission/stage/publish |

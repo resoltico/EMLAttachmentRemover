@@ -1029,3 +1029,178 @@ fn automatic_scans_distinguish_reserved_regular_files_and_directories() {
         );
     }
 }
+
+#[test]
+fn nested_selections_share_one_walk_across_anchors_and_operand_orders() {
+    let root = scratch();
+    let mut path = root.path().join("tree");
+    fs::create_dir(&path).unwrap();
+    // Two entries at each level: one next directory and one skipped file.
+    for _ in 0..24 {
+        fs::write(path.join("notes.txt"), b"not mail").unwrap();
+        path.push("child");
+        fs::create_dir(&path).unwrap();
+    }
+    fs::write(path.join("message.eml"), b"Subject: Test\r\n\r\nBody").unwrap();
+    fs::write(
+        root.path().join("tree/top.eml"),
+        b"Subject: Top\r\n\r\nBody",
+    )
+    .unwrap();
+    let single = request(root.path(), &["tree"]);
+    let one_walk = collect_sources(&single, &RunControl::default())
+        .unwrap()
+        .examined_entries();
+    assert!((50..=100).contains(&one_walk));
+    let mut selection = vec!["tree".to_owned()];
+    for index in 1..=24 {
+        selection.push(format!("tree{}", "/child".repeat(index)));
+    }
+    for arrangement in 0..3 {
+        for reverse in [false, true] {
+            let mut operands: Vec<_> = selection
+                .iter()
+                .enumerate()
+                .map(|(index, path)| {
+                    if arrangement > 0 && index % 2 == arrangement - 1 {
+                        root.path()
+                            .join(path)
+                            .into_os_string()
+                            .into_string()
+                            .unwrap()
+                    } else {
+                        path.clone()
+                    }
+                })
+                .collect();
+            if reverse {
+                operands.reverse();
+            }
+            operands.extend(operands.clone());
+            let refs: Vec<_> = operands.iter().map(String::as_str).collect();
+            let request = request(root.path(), &refs);
+            let inventory = collect_sources(&request, &RunControl::default()).unwrap();
+            assert!(inventory.collection_complete());
+            assert_eq!(inventory.examined_entries(), one_walk);
+            assert_eq!(inventory.skipped().other_extension, 24);
+            assert_eq!(inventory.items().len(), 2);
+            let owner = |name| {
+                let (index, item) = inventory
+                    .items()
+                    .iter()
+                    .enumerate()
+                    .find(|(_, item)| {
+                        item.native_path().file_name() == Some(std::ffi::OsStr::new(name))
+                    })
+                    .unwrap();
+                assert_eq!(item.relative_path(), Path::new(name));
+                &request.paths[inventory.request_index(index).unwrap()]
+            };
+            for (name, relative) in [
+                ("top.eml", &selection[0]),
+                ("message.eml", selection.last().unwrap()),
+            ] {
+                let selected = owner(name);
+                assert_eq!(root.path().join(selected), root.path().join(relative));
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn apfs_selected_descendants_share_native_spelling_routes() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("Tree");
+    let child = dir.join("Café");
+    fs::create_dir_all(&child).unwrap();
+    fs::write(
+        dir.join("top.eml"),
+        b"Subject: Top
+
+Body",
+    )
+    .unwrap();
+    fs::write(
+        child.join("nested.eml"),
+        b"Subject: Nested
+
+Body",
+    )
+    .unwrap();
+    for index in 0..64 {
+        fs::write(child.join(format!("{index}.txt")), b"skip").unwrap();
+    }
+    let one_walk = collect_sources(&request(root.path(), &["Tree"]), &RunControl::default())
+        .unwrap()
+        .examined_entries();
+
+    for alias in ["Tree/Café", "tree/café", "Tree/Café"] {
+        if !root.path().join(alias).is_dir() {
+            continue;
+        }
+        for absolute in [false, true] {
+            let selected = if absolute {
+                root.path().join(alias)
+            } else {
+                alias.into()
+            };
+            for reverse in [false, true] {
+                let mut operands = [PathBuf::from("Tree"), selected.clone()];
+                if reverse {
+                    operands.reverse();
+                }
+                let req = request(
+                    root.path(),
+                    &operands.each_ref().map(|operand| operand.to_str().unwrap()),
+                );
+                let found = collect_sources(&req, &RunControl::default()).unwrap();
+                assert!(found.collection_complete());
+                assert_eq!(found.items().len(), 2);
+                assert_eq!(found.examined_entries(), one_walk);
+                assert_eq!(found.skipped().other_extension, 64);
+                let nested = found
+                    .items()
+                    .iter()
+                    .position(|item| item.native_path().ends_with("nested.eml"))
+                    .unwrap();
+                assert_eq!(
+                    found.items()[nested].relative_path(),
+                    Path::new("nested.eml")
+                );
+                assert_eq!(req.paths[found.request_index(nested).unwrap()], selected);
+                assert_eq!(
+                    found.display_path(nested).unwrap(),
+                    selected.join("nested.eml")
+                );
+            }
+        }
+    }
+
+    // A genuinely different casing on a sensitive volume remains an ordinary
+    // second subtree, preserving both its inventory and the original child's.
+    let distinct = root.path().join("Tree/café");
+    match fs::create_dir(&distinct) {
+        Ok(()) => {
+            fs::write(
+                distinct.join("distinct.eml"),
+                b"Subject: Distinct
+
+Body",
+            )
+            .unwrap();
+            let req = request(root.path(), &["Tree/café", "Tree"]);
+            let found = collect_sources(&req, &RunControl::default()).unwrap();
+            assert!(found.collection_complete());
+            assert_eq!(found.items().len(), 3);
+            assert_eq!(found.skipped().other_extension, 64);
+            let nested = found
+                .items()
+                .iter()
+                .find(|item| item.native_path().ends_with("nested.eml"))
+                .unwrap();
+            assert_eq!(nested.relative_path(), Path::new("Café/nested.eml"));
+        }
+        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists),
+    }
+}

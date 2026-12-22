@@ -1,0 +1,93 @@
+# Copy behavior
+
+The CLI and desktop use the same [attachment policy](mime.md). Check reads
+emails and predicts results without writing. Create repeats discovery, verifies
+the edited bytes and saves copies. A message with no removable attachments
+completes successfully without a copy or a destination name reservation.
+
+## Select files and folders
+
+An explicitly selected file is checked even if it is hidden or its name uses a
+reserved copy suffix. Folder scans skip dot-prefixed entries, links, non-EML
+files and ordinary files ending in `.attachments-removed.eml` or
+`.no-attachments.eml`. The two suffixes do not exclude directories. Windows
+scans also skip entries with the Hidden attribute. To include a hidden
+directory, select it directly.
+
+Folder walks compare names without regard to case and order digit runs
+numerically. The report counts excluded entries. An explicit file selection
+takes precedence over discovery, and the deepest selected folder supplies the
+mirror layout for a discovered file. See [collection and ordering](architecture.md#execution)
+for native path and identity rules.
+
+For an ordinary Windows device name such as `CON.eml`, select the parent
+folder or provide an absolute literal `\\?\` DOS or UNC path. Output components
+that would use a reserved Windows device name receive an underscore prefix.
+
+## Choose a destination
+
+- **Next to originals** is the default when the CLI receives no `--output-dir`.
+- With an explicit save folder, explicitly selected files go directly into
+  that folder. Each selected directory gets a mirror named for its root,
+  with the same relative structure.
+- The explicit save folder must already exist for Create and for CLI Check.
+  Desktop Check can show proposed names and removals while a missing save
+  folder is unavailable. Reconnect and select it again, or choose another
+  destination, before creating copies.
+- A final link on the explicit save folder can resolve to a directory. Links
+  beneath the resolved folder are refused. The save folder cannot resolve
+  to a selected directory or a directory reached beneath one. Choose a
+  disjoint save folder to keep copies outside the selection. Choosing an
+  ancestor can mirror copies back into the selected tree.
+
+A copy uses `<stem>.attachments-removed.eml`. The tool shortens the stem as
+needed for the filesystem’s filename limit. Conflicts are refused without
+choosing alternate names. Identical existing copies are verified and
+synchronized, and differing files are left intact. The tool refuses aliases
+to source files.
+
+Missing copy names must be distinguishable under the destination filesystem’s
+rules. On case-insensitive APFS, conservative checking can group compatibility
+spellings such as `alpha.eml` and `ᴬlpha.eml` even where both names could coexist.
+Check and Create can refuse those absent names together. Existing entries can be
+compared by native identity.
+
+## Limits
+
+| Scope | Limit |
+|---|---|
+| One source email | 256 MiB |
+| Explicit input paths or collected work items | 32,768 each |
+| Native input path data | 4 MiB |
+| Directory walk | 100,000 entries and 64 levels |
+| Combined source and planned destination path data | 8 MiB per run |
+| Default report removal details | 20,000 entries and 6 MiB of variable metadata per run |
+
+An edit’s planned destination counts toward the path budget. Hidden branches
+needed to check the save folder’s separation have their own examination budget.
+An incomplete separation check stops publication. The [MIME policy](mime.md)
+describes the limits inside each email.
+
+A large report may omit individual attachment details while retaining exact
+counts and byte totals. Use the CLI with `--format json --full-detail` to stream
+the complete attachment detail. Desktop Save Report exports the bounded report
+for its current run. See the [protocol](protocol.md#events).
+
+## Stop, retry and recover
+
+Create writes each copy to a private staging file, verifies and synchronizes
+it, and then publishes it without replacing the destination. Check predicts
+access and publication support from read-only observations. If the destination
+filesystem cannot publish without overwriting an existing file, choose another
+save folder.
+
+When a run observes that a selected source folder or the save folder is
+unavailable or has been replaced, it stops. Reconnect the unavailable folder or
+choose a new save folder and run the selection again. The results preserve
+verified copies and report publication, synchronization, address and cleanup
+separately. A retry verifies and reuses identical existing copies.
+
+A forced exit or crash can leave a `.emlattachmentremover-<random>.tmp` staging
+file. The tool never sweeps these files automatically. Inspect any reported
+residue after the run has fully stopped. See the [threat model](threat-model.md)
+for the filesystem guarantees and limitations.

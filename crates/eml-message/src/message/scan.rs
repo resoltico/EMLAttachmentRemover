@@ -60,6 +60,48 @@ impl<'a> PhysicalCursor<'a> {
             end: self.input.len(),
         }))
     }
+    /// Advance over payload without building a descriptor for each ordinary line.
+    /// Search windows overlap just enough to catch a prefix split at a boundary.
+    pub(super) fn seek_delimiter_line(
+        &mut self,
+        prefix: &[u8],
+        control: &RunControl,
+    ) -> Result<bool, PreparationError> {
+        let start = self.offset;
+        let length = self.input.len();
+        let finder = memchr::memmem::Finder::new(prefix);
+        for base in (start..length).step_by(PREPARATION_CHUNK_BYTES) {
+            control.checkpoint()?;
+            let candidates = PREPARATION_CHUNK_BYTES.min(length - base);
+            let stop = (base + candidates + prefix.len() - 1).min(length);
+            let found = finder
+                .find_iter(&self.input[base..stop])
+                .take_while(|&offset| offset < candidates)
+                .find(|&offset| {
+                    let position = base + offset;
+                    position == start || matches!(self.input[position - 1], b'\r' | b'\n')
+                });
+            #[cfg(test)]
+            crate::work_bounds::record(
+                crate::work_bounds::Work::Physical,
+                found.map_or(candidates, |offset| (offset + prefix.len()).min(candidates)),
+                control,
+            )?;
+            if let Some(offset) = found {
+                self.seek(base + offset);
+                return Ok(true);
+            }
+        }
+        self.seek(length);
+        Ok(false)
+    }
+
+    fn seek(&mut self, offset: usize) {
+        self.offset = offset;
+        self.current = None;
+        self.following = None;
+    }
+
     pub(super) fn peek(
         &mut self,
         control: &RunControl,
@@ -216,6 +258,25 @@ mod tests {
             assert_eq!(match_boundary(line, b"A", &control).unwrap(), expected);
         }
     }
+    #[test]
+    fn delimiter_seek_crosses_search_windows_and_starts_only_at_physical_lines() {
+        let control = RunControl::default();
+        for start in [64 * 1024 - 1, 64 * 1024, 64 * 1024 + 1] {
+            let mut input = b"before--boundary\r\n".to_vec();
+            input.resize(start - 2, b'x');
+            input.extend_from_slice(b"\r\n--boundary--\r\n");
+            let mut cursor = PhysicalCursor::new(&input);
+            assert!(cursor.seek_delimiter_line(b"--boundary", &control).unwrap());
+            assert_eq!(cursor.offset, start);
+            assert_eq!(
+                cursor.peek(&control).unwrap().unwrap().content,
+                start..start + 12
+            );
+            cursor.consume();
+            assert!(!cursor.seek_delimiter_line(b"--boundary", &control).unwrap());
+        }
+    }
+
     #[test]
     fn line_end_advances_across_empty_lines_and_stops_at_unterminated_eof() {
         let control = RunControl::default();

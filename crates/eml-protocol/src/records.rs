@@ -1,4 +1,4 @@
-//! Owned protocol-3 records for frontend consumers. Processing policy stays in
+//! Owned protocol-4 records for frontend consumers. Processing policy stays in
 //! eml-core; independent fixtures check this decoder and the borrowed producer.
 use serde::{
     Deserialize, Deserializer, Serialize,
@@ -12,7 +12,7 @@ macro_rules! record {
         $(#[$doc])*
         #[derive(Clone, Debug, Serialize)]
         pub struct $name {
-            $($(#[$attr])* #[doc=concat!("Protocol 3 `",stringify!($field),"` observation.")] pub $field:$ty),*
+            $($(#[$attr])* #[doc=concat!("Protocol 4 `",stringify!($field),"` observation.")] pub $field:$ty),*
         }
         impl<'de> Deserialize<'de> for $name {
             fn deserialize<D:Deserializer<'de>>(deserializer:D)->Result<Self,D::Error> {
@@ -129,25 +129,25 @@ record! { /// Metadata for one removed entity; not the entity's contents.
     RemovedRecord {section:String,content_type:String,filename:Nullable<String>,bytes:u64,#[serde(with="reason")] reason:eml_core::RemovalReason}
 }
 vocabulary! { /// Closed protocol item outcomes.
-    ItemStatus {NoChange=>"no_change",Created=>"created",UpToDate=>"up_to_date",Planned=>"planned",Failed=>"failed"}
+    ItemStatus {NoChange=>"no_change",Created=>"created",UpToDate=>"up_to_date",Planned=>"planned",Failed=>"failed",Canceled=>"canceled",Uncertain=>"uncertain"}
 }
 vocabulary! { /// Read-only plan which never qualifies an existing copy.
-    Plan {Create=>"create",VerifyExisting=>"verify_existing"}
+    Plan {Create=>"create",VerifyExisting=>"verify_existing",DeferredDestination=>"deferred_destination"}
 }
 record! { /// Bounded observations about retained entities.
     RetentionRecord {possible_resources:u32,unknown_dispositions:u32,filename_only:u32,opaque_compounds:u32,opaque_root:bool}
 }
 record! { /// One terminal item observation; index may have gaps.
-    ItemRecord {index:u32,source:ReportPathRecord,status:ItemStatus,destination:Nullable<ReportPathRecord>,source_bytes:Nullable<u64>,copy_bytes:Nullable<u64>,retention:Nullable<RetentionRecord>,net_reduction_bytes:Nullable<u64>,removed:Vec<RemovedRecord>,stripped_fields:Vec<String>,plan:Nullable<Plan>,publication:PublicationRecord,existing_observation:Nullable<ExistingRecord>,error:Nullable<ErrorRecord>}
+    ItemRecord {index:u32,source:ReportPathRecord,status:ItemStatus,destination:Nullable<ReportPathRecord>,source_bytes:Nullable<u64>,copy_bytes:Nullable<u64>,retention:Nullable<RetentionRecord>,net_reduction_bytes:Nullable<u64>,removal_count:u32,removed_bytes:Nullable<u64>,omitted_removals:u32,removed:Vec<RemovedRecord>,stripped_fields:Vec<String>,plan:Nullable<Plan>,publication:PublicationRecord,existing_observation:Nullable<ExistingRecord>,error:Nullable<ErrorRecord>}
 }
 record! { /// Directory entries excluded from work.
     SkippedRecord {hidden:u32,link:u32,reserved_name:u32,other_extension:u32}
 }
 record! { /// Start facts emitted after core collection/admission.
-    StartRecord {#[serde(deserialize_with = "protocol_version")] protocol:u32,program:String,version:String,dry_run:bool,total:u32,collection_complete:bool,skipped:SkippedRecord}
+    StartRecord {#[serde(deserialize_with = "protocol_version")] protocol:u32,program:String,version:String,dry_run:bool,full_detail:bool,total:u32,collection_complete:bool,skipped:SkippedRecord}
 }
 record! { /// Summary counts checked against accepted item observations.
-    CountRecord {no_change:u32,created:u32,up_to_date:u32,planned:u32,failed:u32,not_processed:u32}
+    CountRecord {no_change:u32,created:u32,up_to_date:u32,planned:u32,failed:u32,canceled:u32,uncertain:u32,not_processed:u32}
 }
 vocabulary! { /// Semantic run result at the time of summary emission.
     ResultValue {Success=>"success",Failure=>"failure",Interrupted=>"interrupted"}
@@ -162,7 +162,10 @@ impl From<eml_core::RunResult> for ResultValue {
     }
 }
 record! { /// One final summary, reflecting the run state at emission.
-    SummaryRecord {counts:CountRecord,interrupted:bool,collection_complete:bool,run_error:Nullable<RunErrorRecord>,result:ResultValue}
+    SummaryRecord {counts:CountRecord,interrupted:bool,collection_complete:bool,run_error:Nullable<RunErrorRecord>,additional_folder_loss:Nullable<RunErrorRecord>,result:ResultValue}
+}
+record! { /// One source-order removed entity in a full-detail stream.
+    RemovalDetailRecord {index:u32,offset:u32,part:RemovedRecord}
 }
 /// Current protocol events. Unknown event kinds are refused; additive object
 /// fields may be ignored. No old protocol or compatibility decoder exists.
@@ -173,8 +176,10 @@ pub enum EventRecord {
     Start(StartRecord),
     /// One terminal item.
     Item(Box<ItemRecord>),
+    /// An item detail following its terminal observation.
+    RemovalDetail(RemovalDetailRecord),
     /// Closing summary.
-    Summary(SummaryRecord),
+    Summary(Box<SummaryRecord>),
 }
 /// Decode one complete LF-free protocol record with strict map/value shapes.
 /// Consumers separately check record order, receipts and aggregate bounds.
@@ -185,11 +190,22 @@ pub fn decode_record(bytes: &[u8]) -> Result<EventRecord, serde_json::Error> {
         ));
     }
     let record = serde_json::from_slice(bytes)?;
-    if let EventRecord::Item(item) = &record
-        && item.status == ItemStatus::NoChange
-        && !valid_no_change(item)
-    {
-        return Err(serde::de::Error::custom("Inconsistent no-change item"));
+    if let EventRecord::Item(item) = &record {
+        let interrupted = item
+            .error
+            .value()
+            .is_some_and(|error| error.code == eml_core::ErrorCode::Interrupted.as_str());
+        if (item.status == ItemStatus::Canceled) != interrupted {
+            return Err(serde::de::Error::custom("Inconsistent item cancellation"));
+        }
+        if item.removed.len() + item.omitted_removals as usize != item.removal_count as usize {
+            return Err(serde::de::Error::custom(
+                "Inconsistent removal detail counts",
+            ));
+        }
+        if item.status == ItemStatus::NoChange && !valid_no_change(item) {
+            return Err(serde::de::Error::custom("Inconsistent no-change item"));
+        }
     }
     Ok(record)
 }
@@ -204,6 +220,8 @@ fn valid_no_change(item: &ItemRecord) -> bool {
         && item.plan.value().is_none()
         && item.existing_observation.value().is_none()
         && item.error.value().is_none()
+        && item.removal_count == 0
+        && item.removed_bytes.value().is_none()
         && item.removed.is_empty()
         && item.stripped_fields.is_empty()
         && publication.state == Publication::NotPublished

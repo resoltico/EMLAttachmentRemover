@@ -9,6 +9,203 @@ The Windows examples that save a copy put `install-emlattachmentremover.ps1` in
 your home directory (`$HOME`). If your reviewed copy is elsewhere, use its full
 path for `-File` in the saved-installer examples.
 
+## Install
+
+### Quick install
+
+These commands download and run the release installer. Use the saved-script
+method below to inspect it first or to pass installer options.
+
+On macOS or Linux:
+
+```sh
+sh -c '
+    installer=$(curl --proto "=https" --proto-redir "=https" -fsSL "$1") &&
+        printf "%s\n" "$installer" | sh
+' sh https://github.com/resoltico/EMLAttachmentRemover/releases/latest/download/install.sh
+```
+
+On Windows, use PowerShell:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $tempDir = Join-Path ([IO.Path]::GetTempPath()) ('emlattachmentremover-install-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $tempDir | Out-Null
+    $installer = Join-Path $tempDir 'install-emlattachmentremover.ps1'
+    $keepInstaller = $false
+    try {
+        Invoke-WebRequest -UseBasicParsing -Uri https://github.com/resoltico/EMLAttachmentRemover/releases/latest/download/install.ps1 -OutFile $installer
+        $keepInstaller = $true
+        powershell -NoProfile -ExecutionPolicy ByPass -File $installer
+        if ($LASTEXITCODE -ne 0) { throw "Installer failed ($LASTEXITCODE)." }
+        $keepInstaller = $false
+    } finally {
+        if ($keepInstaller) {
+            Write-Warning "Installer retained for recovery at '$installer'."
+        } else {
+            Remove-Item -LiteralPath $tempDir -Recurse -Force
+        }
+    }
+}
+```
+
+The commands run the release installer after the download succeeds. A successful
+install leaves no installer script behind. On Windows, a failed installer run
+reports the temporary copy kept for recovery. Use the saved-script method
+below to inspect it before running it or keep it for offline uninstall.
+
+### Save and review the installer
+
+Keep a reviewed copy for updates, custom options or offline uninstall.
+
+On macOS or Linux, save the installer and inspect it:
+
+```sh
+curl --proto '=https' --proto-redir '=https' -fL -o ./install-emlattachmentremover.sh https://github.com/resoltico/EMLAttachmentRemover/releases/latest/download/install.sh &&
+  less ./install-emlattachmentremover.sh
+```
+
+If curl is unavailable, use `wget --https-only -O ./install-emlattachmentremover.sh URL`
+with the same URL. After the download succeeds and you have reviewed the
+script, run it:
+
+```sh
+sh ./install-emlattachmentremover.sh
+```
+
+The installer requires standard shell tools, tar and a
+SHA-256 tool (`sha256sum`, `shasum` or `openssl`).
+
+On Windows, use PowerShell to download and display the saved installer:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $installer = Join-Path $HOME 'install-emlattachmentremover.ps1'
+    Invoke-WebRequest -UseBasicParsing -Uri https://github.com/resoltico/EMLAttachmentRemover/releases/latest/download/install.ps1 -OutFile $installer
+    Get-Content -LiteralPath $installer
+}
+```
+
+After a successful download and review, run the saved installer in a child session:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy ByPass -File (Join-Path $HOME 'install-emlattachmentremover.ps1')
+if ($LASTEXITCODE -ne 0) { throw "Installer failed ($LASTEXITCODE)." }
+```
+
+Keep the Unix `&&` chain or the equivalent download-success check in automation,
+and propagate a nonzero installer exit. A bare `curl | sh` pipeline can hide a
+failed fetch behind a successful empty shell. Retain the saved script for
+offline uninstall.
+
+Windows PowerShell 5.1 and PowerShell 7 are supported. `ByPass` applies only to the
+launched PowerShell session; it does not change persistent policy or override
+Group Policy. Managed systems can still refuse the program.
+
+See [supported platforms and archives](../README.md#manual-downloads).
+The installer checks compatibility by running the verified executable. Native
+CPU selection also handles translated shells.
+
+The default location is `$XDG_BIN_HOME/emlattachmentremover` when `XDG_BIN_HOME` is set,
+otherwise `~/.local/bin/emlattachmentremover`. On Windows it is
+`%LOCALAPPDATA%\Programs\EMLAttachmentRemover\emlattachmentremover.exe`.
+Choose another absolute folder with `--install-dir DIR` or `-InstallDir DIR`.
+
+Before activating or removing the executable, the installer prints the operation,
+version and full path. The output also identifies planned PATH edits and any
+backup of a replaced executable.
+
+Open a new terminal after PATH changes, then verify:
+
+```sh
+emlattachmentremover --version
+emlattachmentremover --help
+```
+
+The CLI and Mac desktop app are independent. Installing or removing the CLI
+does not install or remove the app. See [CLI usage](../README.md#cli).
+
+The documented Windows command runs in a child process, so its PATH changes do
+not reach an already-open parent terminal. Running the script directly in the
+current PowerShell session may also update that session's PATH. On macOS/Linux,
+use the quoted full executable path printed by the installer while this terminal
+keeps its current PATH, or open a new terminal after successful persistence. `--no-modify-path` / `-NoModifyPath` leaves persistent
+and current-session PATH unchanged.
+
+## Update and choose a release
+
+Run the same install command again. The installer resolves latest once to a stable
+`vX.Y.Z` tag, then downloads both archive and `SHA256SUMS` from that release.
+A failed download, checksum or candidate test happens before replacing the active
+program. An update requires intact ownership state and every remaining managed
+file to match its receipt. The receipt must list exactly the current installer's
+legal-file names; see [ownership requirements](#ownership-and-unmanaged-installations).
+
+### Download a matching installer
+
+Replace `X.Y.Z` with the numeric version from a
+[published stable release](https://github.com/resoltico/EMLAttachmentRemover/releases).
+These commands save the script for review:
+
+```sh
+version=X.Y.Z
+curl --proto '=https' --proto-redir '=https' -fL -o ./install-emlattachmentremover.sh \
+  "https://github.com/resoltico/EMLAttachmentRemover/releases/download/v${version}/install.sh" &&
+  less ./install-emlattachmentremover.sh
+```
+
+```powershell
+$version = 'X.Y.Z'
+$installer = Join-Path $HOME 'install-emlattachmentremover.ps1'
+$uri = "https://github.com/resoltico/EMLAttachmentRemover/releases/download/v$version/install.ps1"
+Invoke-WebRequest -UseBasicParsing -Uri $uri -OutFile $installer -ErrorAction Stop
+Get-Content -LiteralPath $installer
+```
+
+### Install or update to that release
+
+After a successful download and review, run the matching script with the same
+version. To remove an installation, use the [uninstall command](#uninstall).
+
+```sh
+sh ./install-emlattachmentremover.sh --version "$version"
+```
+
+```powershell
+powershell -NoProfile -ExecutionPolicy ByPass -File (Join-Path $HOME 'install-emlattachmentremover.ps1') -Version $version
+if ($LASTEXITCODE -ne 0) { throw "Installer failed ($LASTEXITCODE)." }
+```
+
+`EMLATTACHMENTREMOVER_VERSION` supplies the payload version for install or
+update when no version option is given. Uninstall uses the local receipt.
+Clear the environment pin to return to latest:
+
+```sh
+unset EMLATTACHMENTREMOVER_VERSION
+```
+
+```powershell
+Remove-Item Env:EMLATTACHMENTREMOVER_VERSION -ErrorAction SilentlyContinue
+```
+
+Keep a copy of the reviewed installer you used, from the selected release tag or
+reviewed source checkout. The commands above save one as
+`install-emlattachmentremover.sh` or `install-emlattachmentremover.ps1`. Do not assume that
+fetching the current latest script later gives the same ownership protocol.
+
+The installer stages files privately on the destination filesystem and uses a
+per-product, per-directory exclusive lock. A held lock fails promptly; there are
+no automatic lock retries. It attempts to restore the prior owned state if
+activation fails. Errors describe any remaining state; an interruption or failed
+PATH write is not a promise that nothing was installed. Inspect the reported
+paths before trying again.
+
+On Windows an update can retain one uniquely named, receipt-owned running
+executable. Close processes using it before another update or uninstall if
+cleanup is refused. The installer never adopts or deletes arbitrary `.old` files.
+
 ## Existing executable without an installer receipt
 
 `Existing executable has no installer receipt` means a file already exists at
@@ -89,149 +286,6 @@ Published installers link Help to their source commit, so it stays matched to
 that installer. Scripts run from a source checkout link to the current `main`
 guide. Keep the saved installer for later update or offline removal.
 
-## Install
-
-The [README quick start](../README.md#cli-installer) leaves no installer script
-after a successful install. Save a copy using the commands below if you want to
-inspect it before running it, pass installer options or uninstall offline later.
-
-On macOS or Linux, save the installer, inspect it, then run it:
-
-```sh
-curl --proto '=https' --proto-redir '=https' -fL -o ./install-emlattachmentremover.sh https://github.com/resoltico/EMLAttachmentRemover/releases/latest/download/install.sh &&
-  less ./install-emlattachmentremover.sh &&
-  sh ./install-emlattachmentremover.sh
-```
-
-If curl is unavailable, use `wget --https-only -O ./install-emlattachmentremover.sh URL`
-with the same URL and `&&` chain. `less` displays the saved script for review.
-The installer itself requires standard shell tools, tar and a
-SHA-256 tool (`sha256sum`, `shasum` or `openssl`).
-
-On Windows, use PowerShell to download and display the saved installer:
-
-```powershell
-& {
-    $ErrorActionPreference = 'Stop'
-    $installer = Join-Path $HOME 'install-emlattachmentremover.ps1'
-    Invoke-WebRequest -UseBasicParsing -Uri https://github.com/resoltico/EMLAttachmentRemover/releases/latest/download/install.ps1 -OutFile $installer
-    Get-Content -LiteralPath $installer
-}
-```
-
-After a successful download and review, run the saved installer in a child session:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy ByPass -File (Join-Path $HOME 'install-emlattachmentremover.ps1')
-if ($LASTEXITCODE -ne 0) { throw "Installer failed ($LASTEXITCODE)." }
-```
-
-Keep the Unix `&&` chain or the equivalent download-success check in automation,
-and propagate a nonzero installer exit. A bare `curl | sh` pipeline can hide a
-failed fetch behind a successful empty shell. Retain the saved script for
-offline uninstall.
-
-Windows PowerShell 5.1 and PowerShell 7 are supported. `ByPass` applies only to the
-launched PowerShell session; it does not change persistent policy or override
-Group Policy. Managed systems can still refuse the program.
-
-Supported CLI targets are macOS 15 or later on Apple Silicon and Intel, Linux
-x86-64 and ARM64, and Windows 10 or later on x64 and ARM64. Linux archives
-contain a statically linked musl executable qualified on Ubuntu 26.04 and
-Alpine 3.24.4. The installer checks Linux compatibility by running the verified
-candidate. A managed Linux installation of v11.0.0 can use the normal update
-command. Native CPU selection also handles translated shells.
-
-The default location is `$XDG_BIN_HOME/emlattachmentremover` when `XDG_BIN_HOME` is set,
-otherwise `~/.local/bin/emlattachmentremover`. On Windows it is
-`%LOCALAPPDATA%\Programs\EMLAttachmentRemover\emlattachmentremover.exe`.
-Choose another absolute folder with `--install-dir DIR` or `-InstallDir DIR`.
-
-Before activating or removing the executable, the installer prints the operation,
-version and full path. The output also identifies planned PATH edits and any
-backup of a replaced executable.
-
-Open a new terminal after PATH changes, then verify:
-
-```sh
-emlattachmentremover --version
-emlattachmentremover --help
-```
-
-The CLI and Mac desktop app are independent. Installing or removing the CLI
-does not install or remove the app. See [CLI usage](../README.md#cli).
-
-The documented Windows command runs in a child process, so its PATH changes do
-not reach an already-open parent terminal. Running the script directly in the
-current PowerShell session may also update that session's PATH. On macOS/Linux,
-use the quoted full executable path printed by the installer while this terminal
-keeps its current PATH, or open a new terminal after successful persistence. `--no-modify-path` / `-NoModifyPath` leaves persistent
-and current-session PATH unchanged.
-
-## Update and choose a release
-
-Run the same install command again. The installer resolves latest once to a stable
-`vX.Y.Z` tag, then downloads both archive and `SHA256SUMS` from that release.
-A failed download, checksum or candidate test happens before replacing the active
-program. An update requires intact ownership state and every remaining managed
-file to match its receipt. The receipt must list exactly the current installer's
-legal-file names; see [ownership requirements](#ownership-and-unmanaged-installations).
-
-To pin the installer and payload together, replace `X.Y.Z` with the numeric
-version from a [published stable release](https://github.com/resoltico/EMLAttachmentRemover/releases).
-
-```sh
-version=X.Y.Z
-curl --proto '=https' --proto-redir '=https' -fL -o ./install-emlattachmentremover.sh \
-  "https://github.com/resoltico/EMLAttachmentRemover/releases/download/v${version}/install.sh" &&
-  sh ./install-emlattachmentremover.sh --version "$version"
-```
-
-```powershell
-& {
-    $ErrorActionPreference = 'Stop'
-    $version = 'X.Y.Z'
-    $startingLocation = Get-Location
-    Set-Location -LiteralPath $HOME
-    try {
-        $uri = "https://github.com/resoltico/EMLAttachmentRemover/releases/download/v$version/install.ps1"
-        Invoke-WebRequest -UseBasicParsing -Uri $uri -OutFile .\install-emlattachmentremover.ps1 -ErrorAction Stop
-        powershell -NoProfile -ExecutionPolicy ByPass -File .\install-emlattachmentremover.ps1 -Version $version
-        if ($LASTEXITCODE -ne 0) { throw "Installer failed ($LASTEXITCODE)." }
-    } finally {
-        Set-Location -LiteralPath $startingLocation.Path
-    }
-}
-```
-
-`EMLATTACHMENTREMOVER_VERSION` supplies the payload version for install or
-update when no version option is given. Uninstall uses the local receipt.
-Clear the environment pin to return to latest:
-
-```sh
-unset EMLATTACHMENTREMOVER_VERSION
-```
-
-```powershell
-Remove-Item Env:EMLATTACHMENTREMOVER_VERSION -ErrorAction SilentlyContinue
-```
-
-Keep a copy of the reviewed installer you used, from the selected release tag or
-reviewed source checkout. The commands above save one as
-`install-emlattachmentremover.sh` or `install-emlattachmentremover.ps1`. Do not assume that
-fetching the current latest script later gives the same ownership protocol.
-
-The installer stages files privately on the destination filesystem and uses a
-per-product, per-directory exclusive lock. A held lock fails promptly; there are
-no automatic lock retries. It attempts to restore the prior owned state if
-activation fails. Errors describe any remaining state; an interruption or failed
-PATH write is not a promise that nothing was installed. Inspect the reported
-paths before trying again.
-
-On Windows an update can retain one uniquely named, receipt-owned running
-executable. Close processes using it before another update or uninstall if
-cleanup is refused. The installer never adopts or deletes arbitrary `.old` files.
-
 ## Ownership and unmanaged installations
 
 The installer uses `.emlattachmentremover-install` beside the executable
@@ -307,8 +361,7 @@ merely because they became empty. Unrelated files are preserved.
 
 Use the reviewed installer matching the installed release. If you used Quick
 Install, run the exact executable path printed at installation with `--version`
-to identify its release, then follow the matching
-[download and review steps](#update-and-choose-a-release).
+to identify its release, then [download and review the matching installer](#download-a-matching-installer).
 Use the printed install directory when there are several installations or the
 default directory has changed. Run the saved installer to remove an unchanged
 installation and only the PATH entries it owns:
@@ -439,16 +492,6 @@ conflicting installation using the method that installed it.
 
 ## Archive names
 
-Replace `VERSION` with the selected stable release. These are CLI archives only:
-
-| System | Archive |
-|---|---|
-| macOS Apple Silicon | `emlattachmentremover-VERSION-macos-aarch64.tar.gz` |
-| macOS Intel | `emlattachmentremover-VERSION-macos-x86_64.tar.gz` |
-| Linux ARM64 | `emlattachmentremover-VERSION-linux-aarch64.tar.gz` |
-| Linux x86-64 | `emlattachmentremover-VERSION-linux-x86_64.tar.gz` |
-| Windows ARM64 | `emlattachmentremover-VERSION-windows-aarch64.zip` |
-| Windows x64 | `emlattachmentremover-VERSION-windows-x86_64.zip` |
-
-The checksum manifest also lists desktop archives. The CLI installer selects only
-its exact CLI filename and requires one valid checksum for it.
+Use the [platform table](../README.md#manual-downloads) to choose the exact CLI
+archive. The installer selects only its CLI filename and requires one valid
+checksum for that archive.

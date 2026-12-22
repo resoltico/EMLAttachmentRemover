@@ -6,12 +6,25 @@
 
 - Regenerate copies from original EML files. v13 removes only identifiable outer attachments and preserves surviving MIME entities, including resources, byte for byte.
 - Update copy consumers to look for `.attachments-removed.eml`. Earlier copies stay intact. Check and Create now succeed without a copy when no supported attachment can be removed.
-- Use protocol 3 for requests and reports. Handle `no_change`, nullable copy fields, retained-entity counts and `net_reduction_bytes`. [Protocol](docs/protocol.md)
+- Use protocol 4 for requests and reports. Handle no-change, canceled and uncertain items, independent effect receipts and explicit detail omissions. [Protocol](docs/protocol.md)
 - Separate unexpected outer trailing content from messages before editing. The tool refuses an eligible edit when the outer closing delimiter is followed by non-whitespace.
 
-- Split selections that together exceed 6 MiB of removal metadata. An email that exceeds the limit on its own is refused even when selected alone.
+- Repair invalid outer MIME boundaries before editing. Editable mixed messages require a 1–70 character boundary that follows RFC 2046.
+- Rename competing outputs or choose another save folder if their native names cannot be distinguished. The check covers mirror folders as well as filenames.
+
+### Changes
+
+- Reports retain exact removal counts and byte totals when detail is omitted. Use `--format json --full-detail` to stream all details.
+- Only messages with an eligible edit reserve output routes. No-change messages still receive original-file protection.
 
 ### Fixed
+
+- Selected local APFS directory routes share one walk when native evidence proves case or normalization aliases.
+- Desktop preview retains attachment evidence and spelling-only copy predictions for a missing save folder. Native destination checks wait until the folder is available.
+- APFS can save edits with unrelated ASCII and Unicode names in one folder. Plausible aliases still require separate names or qualified native evidence.
+- Selections of the same directory through proved relative and absolute routes share discovery. A stop during classification reports the active attempt and preserves completed observations.
+- A save folder lost before settlement now fails the run even when the last emails need no copy. Earlier verified copies remain in the report.
+- Desktop Create displays current results without carrying forward stale Check estimates. Continue labels qualified copies observed in an earlier attempt.
 
 - Folder scans walk directories with reserved copy suffixes and accept explicitly selected ordinary suffixed files. Only automatic scans skip ordinary files with those names.
 

@@ -159,7 +159,7 @@ fn observation(outcome: Outcome, root: &std::path::Path, name: &str) -> SettledI
             facts.plan = None;
             facts.publication = Publication::Unknown;
         }
-        Outcome::NotProcessed => {
+        Outcome::NotProcessed | Outcome::Canceled => {
             facts.result = ResultKind::Failed;
             facts.plan = None;
             facts.error = Some(ErrorCode::Interrupted);
@@ -177,6 +177,8 @@ fn observation(outcome: Outcome, root: &std::path::Path, name: &str) -> SettledI
         destination: (outcome != Outcome::NoChange)
             .then(|| root.join(name).with_extension("attachments-removed.eml")),
         facts,
+        removal_count: removed.len(),
+        removed_bytes: Some(removed.iter().map(|p| p.bytes).sum()),
         removed,
         source_bytes: Some(1000),
         copy_bytes: (outcome != Outcome::NoChange).then_some(500),
@@ -243,11 +245,11 @@ fn every_core_outcome_and_error_label_reaches_the_view() {
     let mut create = vec![
         Outcome::CopySaved,
         Outcome::AlreadyExists,
-        Outcome::NotProcessed,
+        Outcome::Canceled,
     ];
     create.extend(ErrorCode::ALL.iter().copied().map(|code| {
         if code == ErrorCode::Interrupted {
-            Outcome::NotProcessed
+            Outcome::Canceled
         } else {
             Outcome::Failed(code)
         }
@@ -278,7 +280,7 @@ fn every_core_outcome_and_error_label_reaches_the_view() {
             assert_eq!(row.status, outcome.label());
             let tone = match outcome {
                 Outcome::Ready | Outcome::WillVerify => crate::Tone::Accent,
-                Outcome::NoChange | Outcome::NotProcessed => crate::Tone::Muted,
+                Outcome::NoChange | Outcome::Canceled | Outcome::NotProcessed => crate::Tone::Muted,
                 Outcome::CopySaved | Outcome::AlreadyExists => crate::Tone::Ok,
                 Outcome::NeedsChecking | Outcome::Unknown => crate::Tone::Warn,
                 Outcome::Failed(_) => crate::Tone::Bad,
@@ -396,6 +398,7 @@ fn core_consequences_are_shared_by_details_and_copy_details() {
         let row = Row {
             key: item.source.clone(),
             copy: None,
+            historical: false,
             item,
             kind: Kind::Create,
             status,
@@ -411,6 +414,7 @@ fn core_consequences_are_shared_by_details_and_copy_details() {
     let row = Row {
         key: item.source.clone(),
         copy: None,
+        historical: false,
         item,
         kind: Kind::Create,
         status: RowStatus::Settled(Outcome::NeedsChecking),
@@ -434,6 +438,7 @@ fn unobserved_replacement_does_not_reuse_the_preview_notice() {
         kind: Kind::Check,
         status: RowStatus::Settled(Outcome::Ready),
         copy: None,
+        historical: false,
     };
     assert!(
         row.details()
@@ -454,10 +459,13 @@ fn row_size_and_missing_wording_stay_independent_of_protocol() {
         kind: Kind::Check,
         status: RowStatus::Missing,
         copy: None,
+        historical: false,
     };
     assert_eq!(row.label(), "No longer found");
     assert_eq!(row.size_text(), "1.0 kB → 500 B");
     row.item.removed.clear();
+    assert_eq!(row.size_text(), "1.0 kB → 500 B");
+    row.item.removal_count = 0;
     assert_eq!(row.size_text(), "1.0 kB");
     row.item.source_bytes = None;
     assert_eq!(row.size_text(), "—");
@@ -711,6 +719,7 @@ fn row_attachment_evidence_controls_chips_size_and_accessible_count() {
         let mut item = observation(outcome, root.path(), &format!("mail-{index}.eml"));
         item.index = index;
         item.removed = vec![part.clone(); count];
+        item.removal_count = count;
         item.source_bytes = source_known.then_some(1000);
         item.copy_bytes = copy_known.then_some(500);
         items.push(item);
@@ -943,7 +952,7 @@ fn document_ingress_confirms_only_an_admissible_replacement_of_an_unsaved_create
 }
 
 #[test]
-fn active_create_projects_copying_and_preserves_earlier_check_evidence() {
+fn active_create_projects_current_facts_without_inheriting_preview_metadata() {
     i_slint_backend_testing::init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let outcomes = [
@@ -995,10 +1004,7 @@ fn active_create_projects_copying_and_preserves_earlier_check_evidence() {
     });
     let rows = crate::present::rows(batch);
     assert_eq!(rows[0].status, RowStatus::Copying);
-    assert_eq!(
-        rows[1].status,
-        RowStatus::Settled(Outcome::Failed(ErrorCode::Malformed))
-    );
+    assert_eq!(rows[1].status, RowStatus::Waiting);
     assert_eq!(rows[2].status, RowStatus::Waiting);
 
     let mut failed = observation(
@@ -1010,8 +1016,8 @@ fn active_create_projects_copying_and_preserves_earlier_check_evidence() {
     failed.copy_bytes = None;
     handle.0.borrow_mut().items.push(failed);
     let rows = crate::present::rows(batch);
-    assert_eq!(rows[0].item.source_bytes, Some(1000));
-    assert_eq!(rows[0].item.removed.len(), 1);
+    assert_eq!(rows[0].item.source_bytes, None);
+    assert!(rows[0].item.removed.is_empty());
 
     batch.active = None;
     let slot = batch.create.as_mut().unwrap();
@@ -1024,4 +1030,79 @@ fn active_create_projects_copying_and_preserves_earlier_check_evidence() {
     });
     let rows = crate::present::rows(batch);
     assert_eq!(rows[2].status, RowStatus::Settled(Outcome::NotProcessed));
+}
+
+#[test]
+fn active_projection_work_is_bounded_by_changed_rows() {
+    i_slint_backend_testing::init_no_event_loop();
+    let scratch = tempfile::tempdir().unwrap();
+    for size in [1024, 4096, eml_core::MAX_COLLECTED_ITEMS] {
+        let c = crate::DesktopController::new(
+            eml_core::run,
+            scratch.path().to_owned(),
+            crate::preferences::Preferences::load(scratch.path().join("prefs")),
+        )
+        .unwrap();
+        let known: Arc<[eml_core::KnownSource]> = (0..size)
+            .map(|index| {
+                let path = scratch.path().join(format!("{index}.eml"));
+                eml_core::KnownSource {
+                    index,
+                    native: path.clone(),
+                    display: path,
+                }
+            })
+            .collect();
+        let handle = ReportHandle::default();
+        handle.0.borrow_mut().start = Some(RunStart {
+            known,
+            total: size,
+            dry_run: true,
+            collection_complete: true,
+            skipped: Default::default(),
+            run_error: None,
+            output_unavailable: false,
+        });
+        let (_sender, receiver) = mpsc::channel();
+        {
+            let mut runtime = c.runtime.borrow_mut();
+            runtime.batch.inputs = vec![scratch.path().to_owned()];
+            runtime.batch.active = Some((Kind::Check, 1));
+            runtime.batch.check = Some(Slot {
+                generation: 1,
+                report: Some(handle.clone()),
+                completion: None,
+                launch_error: false,
+                stopped: false,
+            });
+            runtime.active = Some(crate::Active {
+                kind: Kind::Check,
+                generation: 1,
+                stop_at: None,
+                estimate: crate::state::ProgressEstimate::start(crate::now_ms()),
+                worker: WorkerRun {
+                    control: RunControl::default(),
+                    stopped: false,
+                    receiver,
+                    task: None,
+                    report: handle.clone(),
+                },
+            });
+        }
+        c.refresh();
+        assert_eq!(c.model.row_count(), size);
+        c.row_projections.set(0);
+        let start = std::time::Instant::now();
+        for _ in 0..15 {
+            c.tick();
+        }
+        eprintln!("{size} rows, 15 unchanged ticks: {:?}", start.elapsed());
+        assert_eq!(c.row_projections.get(), 0);
+        let mut item = observation(Outcome::Ready, scratch.path(), "0.eml");
+        item.index = 0;
+        handle.0.borrow_mut().items.push(item);
+        c.tick();
+        assert_eq!(c.row_projections.get(), 1);
+        assert_eq!(c.model.row_data(0).unwrap().status, "Ready");
+    }
 }

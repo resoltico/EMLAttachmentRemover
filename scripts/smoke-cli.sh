@@ -213,14 +213,15 @@ def verify_result(result, contract, version, name, status, facts, details, work,
     require(result.returncode == (1 if status == "refused" else 0), f"exit {result.returncode}: {result.stderr!r}")
     require(not result.stderr, f"unexpected stderr: {result.stderr!r}")
     start, item, summary = read_records(result.stdout)
-    fields(start, type="start", protocol=3, program="emlattachmentremover", version=version,
-           dry_run=False, total=1, collection_complete=True)
+    fields(start, type="start", protocol=4, program="emlattachmentremover", version=version,
+           dry_run=False, full_detail=False, total=1, collection_complete=True)
     fields(start["skipped"], hidden=0, link=0, reserved_name=0, other_extension=0)
     expected = {"edited": "created", "refused": "failed", "no_change": "no_change"}[status]
     fields(item, type="item", index=0, status=expected, plan=None, existing_observation=None,
            stripped_fields=details.get("stripped_fields", []))
     check_path(item["source"], source)
-    counts = dict.fromkeys(("created", "planned", "up_to_date", "no_change", "failed", "not_processed"), 0)
+    fields(item, omitted_removals=0, removal_count=len(item["removed"]))
+    counts = dict.fromkeys(("created", "planned", "up_to_date", "no_change", "failed", "canceled", "uncertain", "not_processed"), 0)
     counts[expected] = 1
     fields(summary, type="summary", interrupted=False, collection_complete=True, run_error=None,
            result="failure" if status == "refused" else "success")
@@ -254,17 +255,18 @@ def verify_result(result, contract, version, name, status, facts, details, work,
                     f"invalid removed entity: {part}")
         require(sum(part["bytes"] for part in item["removed"]) <= len(original) - len(golden),
                 "removed entity bytes exceed net reduction")
+        fields(item, removed_bytes=sum(part["bytes"] for part in item["removed"]))
         for part, expected_part in zip(item["removed"], details.get("removed", [])):
             fields(part, **expected_part)
     elif status == "no_change":
         check_publication(item["publication"])
         fields(item, source_bytes=len(original), copy_bytes=None, net_reduction_bytes=None,
-               error=None, destination=None, removed=[])
+               error=None, destination=None, removed=[], removed_bytes=None)
         check_retention(item["retention"])
     else:
         check_publication(item["publication"])
-        fields(item, source_bytes=None, copy_bytes=None, net_reduction_bytes=None, retention=None, removed=[])
-        check_path(item["destination"], copy)
+        fields(item, source_bytes=None, copy_bytes=None, net_reduction_bytes=None, retention=None, removed=[], removed_bytes=None)
+        require(item["destination"] is None, "refused source has no output claim")
         error = item["error"]
         fields(error, code=facts[0], phase="prepare")
         require(error.get("path") is None and error.get("cleanup") is None
@@ -430,7 +432,8 @@ def self_test(repo):
                 output.write_bytes(golden)
                 item.update(source_bytes=len(source), copy_bytes=len(golden), net_reduction_bytes=len(source)-len(golden))
                 if removed is not None:
-                    item["removed"] = removed
+                    item.update(removed=removed, removal_count=len(removed),
+                                removed_bytes=sum(part["bytes"] for part in removed))
                 publication = item["publication"]
                 value = published_identity(ordinary_file(output))
                 publication["candidate_identity"] = (dict(kind="windows", value=value or f"{'0' * 16}:{'0' * 32}")
@@ -474,8 +477,9 @@ def self_test(repo):
         _, change = scenario("mailbox-file.jsonl", b"fixture", "refused", ["MAILBOX_FILE"])
         rejects(change(1, ["error", "code"], "PUBLISH_FAILED"), "MAILBOX_FILE")
         rejects(change(1, ["publication", "namespace_sync", "required_edges"], 1), "required_edges")
-        rejects(change(1, ["destination", "native"], native_model(work / "missing" / "a.attachments-removed.eml")),
-                "incorrect native path")
+        rejects(change(1, ["destination"], {"native": native_model(work / "missing" / "a.attachments-removed.eml"),
+                                              "display": "a.attachments-removed.eml"}),
+                "refused source has no output claim")
 
         sample = repo / "tests" / "contract" / "mime"
         name = "01-gmail-attachment.eml"

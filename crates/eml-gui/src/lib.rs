@@ -119,6 +119,11 @@ pub struct DesktopController {
     home: PathBuf,
     rows: RefCell<Vec<present::Row>>,
     model: Rc<VecModel<EmailRow>>,
+    row_locations: RefCell<std::collections::HashMap<PathBuf, (usize, Option<usize>)>>,
+    problem_rows: Cell<usize>,
+    #[cfg(test)]
+    row_projections: Cell<usize>,
+    active_projection: Cell<Option<present::ActiveProjection>>,
     pending_save: RefCell<Option<ReportExport>>,
     pending_ingress: RefCell<Option<Vec<PathBuf>>>,
     drops: RefCell<ingress::DropBatch>,
@@ -198,6 +203,11 @@ impl DesktopController {
             open_feedback_generation: Cell::new(0),
             panel_epoch: Cell::new(0),
             presentation_dirty: Cell::new(true),
+            row_locations: RefCell::default(),
+            problem_rows: Cell::new(0),
+            #[cfg(test)]
+            row_projections: Cell::new(0),
+            active_projection: Cell::new(None),
             rendered_revision: Cell::new(0),
         });
         c.ui.set_rows(c.model.clone().into());
@@ -444,9 +454,9 @@ impl DesktopController {
             platform::set_busy(runtime.has_active_work());
         }
         self.start_pending();
-        if self.is_busy()
-            || self.runtime.borrow().batch.revision() != self.rendered_revision.get()
+        if self.runtime.borrow().batch.revision() != self.rendered_revision.get()
             || self.presentation_dirty.get()
+            || !self.refresh_active()
         {
             self.refresh();
         }
@@ -633,9 +643,10 @@ impl DesktopController {
     /// All distinct verified output roots for the current batch.
     pub fn output_roots(&self) -> Vec<PathBuf> {
         let mut roots = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for row in self.rows.borrow().iter() {
             if let Some(parent) = row.copy.as_deref().and_then(Path::parent)
-                && !roots.iter().any(|p| p == parent)
+                && seen.insert(parent.to_owned())
             {
                 roots.push(parent.to_owned());
             }

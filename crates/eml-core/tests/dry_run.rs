@@ -45,6 +45,7 @@ struct Sink {
     fail: Option<DeliveryPhase>,
     stop_after: Option<(DeliveryPhase, RunControl)>,
     after_start: Option<Box<dyn FnOnce()>>,
+    after_first: Option<Box<dyn FnOnce()>>,
 }
 impl EventSink for Sink {
     fn emit(&mut self, event: Event<'_>) -> io::Result<()> {
@@ -59,6 +60,11 @@ impl EventSink for Sink {
             }
             Event::Item(item) => {
                 self.observe_item(item);
+                if self.items.len() == 1
+                    && let Some(action) = self.after_first.take()
+                {
+                    action();
+                }
                 DeliveryPhase::Item
             }
             Event::Summary(outcome) => {
@@ -75,6 +81,8 @@ impl EventSink for Sink {
                         + counts.up_to_date()
                         + counts.planned()
                         + counts.failed()
+                        + counts.canceled()
+                        + counts.uncertain()
                         + counts.not_processed(),
                     outcome.total()
                 );
@@ -394,8 +402,8 @@ fn no_inputs_and_output_overlap_are_run_errors_without_fabricated_items() {
         outcome.run_error().unwrap().code(),
         ErrorCode::OutputOverlap
     );
-    assert_eq!(outcome.total(), 1);
-    assert_eq!(outcome.counts().not_processed(), 1);
+    assert_eq!(outcome.total(), 0);
+    assert_eq!(outcome.counts().not_processed(), 0);
     assert!(sink.items.is_empty());
     assert_eq!(
         fs::read_dir(root.path().join("Inbox/out")).unwrap().count(),
@@ -436,35 +444,36 @@ fn collection_limit_emits_no_items_and_never_processes_a_truncated_subset() {
     root.close().unwrap();
 }
 #[test]
-fn current_existing_identity_is_checked_again_after_start() {
+fn current_existing_identity_is_checked_again_after_planning() {
     let root = root();
     let input = root.path().join("a.eml");
     let other = root.path().join("b.eml");
     let alias = root.path().join("a.attachments-removed.eml");
+    fs::write(root.path().join("0-first.eml"), INPUT).unwrap();
     fs::write(&input, INPUT).unwrap();
     fs::write(&other, INPUT).unwrap();
     let source_for_action = other.clone();
     let alias_for_action = alias.clone();
     let mut sink = Sink {
-        after_start: Some(Box::new(move || {
+        after_first: Some(Box::new(move || {
             fs::hard_link(source_for_action, alias_for_action).unwrap();
         })),
         ..Sink::default()
     };
     let outcome = dry_run(
-        &request(root.path(), &["a.eml", "b.eml"], None),
+        &request(root.path(), &["0-first.eml", "a.eml", "b.eml"], None),
         &RunControl::default(),
         &mut sink,
     )
     .unwrap();
-    // The first source is unchanged. The new output aliases another selected
-    // source, so only the all-source guard can produce this first-item refusal.
-    assert_eq!(outcome.total(), 2);
+    // The target did not exist when the batch reserved its output name.
+    // The live comparison must still reject an alias to another selected source.
+    assert_eq!(outcome.total(), 3);
     assert_eq!(
-        sink.items[0].error,
+        sink.items[1].error,
         Some((ErrorCode::SourceDestinationAlias, ErrorPhase::Existing))
     );
-    assert_eq!(sink.items[0].existing, Some((None, false)));
+    assert_eq!(sink.items[1].existing, Some((None, false)));
     assert_eq!(fs::read(&input).unwrap(), INPUT);
     assert_eq!(fs::read(&alias).unwrap(), INPUT);
     root.close().unwrap();
@@ -506,7 +515,7 @@ fn multipart(removals: usize) -> Vec<u8> {
     value
 }
 #[test]
-fn exact_run_removal_budget_includes_reported_failures_and_refuses_the_next_entry() {
+fn exact_run_detail_budget_includes_reported_failures_and_omits_the_next_entry() {
     let root = root();
     let large = multipart(5000);
     for name in ["a", "b", "c", "d"] {
@@ -529,8 +538,8 @@ fn exact_run_removal_budget_includes_reported_failures_and_refuses_the_next_entr
         &mut sink,
     )
     .unwrap();
-    assert_eq!(outcome.counts().planned(), 3);
-    assert_eq!(outcome.counts().failed(), 2);
+    assert_eq!(outcome.counts().planned(), 4);
+    assert_eq!(outcome.counts().failed(), 1);
     assert_eq!(outcome.counts().not_processed(), 0);
     assert_eq!(sink.items.len(), 5);
     assert_eq!(
@@ -544,11 +553,8 @@ fn exact_run_removal_budget_includes_reported_failures_and_refuses_the_next_entr
         sink.items[0].error,
         Some((ErrorCode::DestinationExists, ErrorPhase::Existing))
     );
-    assert_eq!(
-        sink.items[4].error,
-        Some((ErrorCode::LimitExceeded, ErrorPhase::Prepare))
-    );
-    assert_eq!(sink.items[4].removals, None);
+    assert_eq!(sink.items[4].error, None);
+    assert_eq!(sink.items[4].removals, Some(0));
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 6);
     assert_eq!(fs::read(root.path().join("a.eml")).unwrap(), large);
     root.close().unwrap();
@@ -859,13 +865,15 @@ fn selected_directory_alias_keeps_reported_spelling_through_preparation_and_comp
 fn check_admits_unavailable_folder_but_create_stays_prestream() {
     let root = tempfile::tempdir().unwrap();
     let folder = fs::canonicalize(root.path()).unwrap();
-    let input = folder.join("mail.eml");
-    fs::write(&input, INPUT).unwrap();
+    let inputs = ["notes.eml", "agenda.eml"].map(|name| folder.join(name));
+    for input in &inputs {
+        fs::write(input, INPUT).unwrap();
+    }
     let missing = folder.join("missing/copies");
     let file = folder.join("file");
     fs::write(&file, b"owned").unwrap();
     let mut request = RunRequest::from_absolute(
-        vec![input],
+        inputs.to_vec(),
         OutputLocation::Directory(missing.clone()),
         RunMode::DryRun,
     )
@@ -876,15 +884,32 @@ fn check_admits_unavailable_folder_but_create_stays_prestream() {
     assert!(check.start.unwrap().output_unavailable);
     assert_eq!(result.result(), eml_core::RunResult::Failure);
     assert_eq!(result.run_error().unwrap().code(), ErrorCode::BindFailed);
-    assert_eq!(check.items.len(), 1);
-    assert_eq!(check.items[0].action, Some(PlanAction::Create));
-    assert!(
-        check.items[0]
-            .destination
-            .as_ref()
-            .unwrap()
-            .starts_with(missing)
+    assert_eq!(result.counts().planned(), 2);
+    assert_eq!(result.counts().failed(), 0);
+    assert!(!missing.exists());
+    for item in &check.items {
+        assert_eq!(item.action, Some(PlanAction::DeferredDestination));
+        assert_eq!(item.removals, Some(1));
+        assert!(item.destination.as_ref().unwrap().starts_with(&missing));
+    }
+
+    let peer = folder.join("separate/notes.eml");
+    fs::create_dir(peer.parent().unwrap()).unwrap();
+    fs::write(&peer, INPUT).unwrap();
+    let mut conflicting = request.clone();
+    conflicting.paths.push(peer);
+    let mut checked_conflicts = Sink::default();
+    let result = eml_core::preview(&conflicting, &control, &mut checked_conflicts).unwrap();
+    assert_eq!(result.counts().planned(), 1);
+    assert_eq!(result.counts().failed(), 2);
+    assert_eq!(
+        checked_conflicts.items[0].action,
+        Some(PlanAction::DeferredDestination)
     );
+    assert!(checked_conflicts.items[1..].iter().all(|item| {
+        item.error == Some((ErrorCode::DestinationCollision, ErrorPhase::Admission))
+    }));
+
     request.mode = RunMode::Create;
     let mut create = Sink::default();
     assert!(matches!(

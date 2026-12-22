@@ -16,6 +16,8 @@ impl From<io::Error> for SelectionError {
 }
 pub(super) struct WorkingContext {
     cwd: BoundDirectory,
+    #[cfg(target_os = "macos")]
+    apfs_anchor: Option<PathBuf>,
     #[cfg(windows)]
     paths: crate::fs::PathContext,
 }
@@ -23,8 +25,11 @@ impl WorkingContext {
     pub(super) fn capture(path: &Path) -> io::Result<Self> {
         #[cfg(unix)]
         {
+            let cwd = BoundDirectory::open(path)?;
             Ok(Self {
-                cwd: BoundDirectory::open(path)?,
+                #[cfg(target_os = "macos")]
+                apfs_anchor: cwd.apfs_walk_key().map(|key| key.path),
+                cwd,
             })
         }
         #[cfg(windows)]
@@ -67,6 +72,50 @@ impl WorkingContext {
             Cow::Borrowed(native)
         }
     }
+    pub(super) fn traversal_key(&self, root: &Path, suffix: &Path) -> Option<PathBuf> {
+        let operand = self.operand(root, suffix).ok()?;
+        // Keep a working-relative key without repeating the captured anchor
+        // in every selected root. Do not simplify parent components.
+        let route = operand
+            .strip_prefix(self.cwd.requested_path())
+            .unwrap_or(&operand);
+        Some(
+            route
+                .components()
+                .filter(|part| *part != std::path::Component::CurDir)
+                .collect(),
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn apfs_traversal_key(
+        &self,
+        directory: &BoundDirectory,
+    ) -> Option<crate::fs::ApfsWalkKey> {
+        let mut key = directory.apfs_walk_key()?;
+        if let Some(anchor) = &self.apfs_anchor
+            && let Ok(suffix) = key.path.strip_prefix(anchor)
+        {
+            key.path = suffix.to_owned();
+        }
+        Some(key)
+    }
+
+    /// The absolute spelling of the working directory must still name the
+    /// captured route. A Linux bind mount can share the inode and device while
+    /// exposing a different subtree.
+    pub(super) fn same_working_view(&self) -> bool {
+        #[cfg(unix)]
+        {
+            BoundDirectory::open(self.cwd.requested_path())
+                .is_ok_and(|current| self.cwd.same_traversal_view(&current))
+        }
+        #[cfg(windows)]
+        {
+            self.check_working_address().is_ok_and(|same| same)
+        }
+    }
+
     pub(super) fn same_spelling(&self, left: &Path, right: &Path) -> bool {
         self.key(left).as_os_str() == self.key(right).as_os_str()
     }

@@ -242,11 +242,70 @@ pub enum Preparation {
     Edited(PreparedMessage),
 }
 
+struct VerifiedSpans {
+    plan: plan::Plan,
+    authorization: verify::Authorization,
+    removed: Vec<RemovedPart>,
+    retention: Retention,
+}
+impl VerifiedSpans {
+    fn compact(
+        self,
+        mut snapshot: Vec<u8>,
+        control: &RunControl,
+    ) -> Result<Preparation, PreparationError> {
+        verify::compact_candidate(
+            &mut snapshot,
+            &self.plan.edits,
+            &self.authorization,
+            control,
+        )?;
+        verify::verify_framing(&self.authorization, &snapshot, control)?;
+        control.checkpoint()?;
+        Ok(Preparation::Edited(PreparedMessage {
+            bytes: snapshot,
+            removed: self.removed,
+            stripped_fields: self.plan.stripped.into_iter().collect(),
+            retention: self.retention,
+        }))
+    }
+}
+
 /// Inspect an immutable message without filesystem access or frontend policy.
 pub fn prepare_message(
     input: &[u8],
     control: &RunControl,
 ) -> Result<Preparation, PreparationError> {
+    match authorize_message(input, control)? {
+        Ok(spans) => {
+            let mut snapshot = Vec::with_capacity(input.len());
+            for block in input.chunks(PREPARATION_CHUNK_BYTES) {
+                control.checkpoint()?;
+                snapshot.extend_from_slice(block);
+            }
+            spans.compact(snapshot, control)
+        }
+        Err(retention) => Ok(Preparation::NoChange(retention)),
+    }
+}
+
+/// Prepare and compact an owned byte snapshot in its original allocation.
+/// The caller owns obtaining a stable read. The candidate is never assembled
+/// from a second read of a mutable source.
+pub fn prepare_snapshot(
+    snapshot: Vec<u8>,
+    control: &RunControl,
+) -> Result<Preparation, PreparationError> {
+    match authorize_message(&snapshot, control)? {
+        Ok(spans) => spans.compact(snapshot, control),
+        Err(retention) => Ok(Preparation::NoChange(retention)),
+    }
+}
+
+fn authorize_message(
+    input: &[u8],
+    control: &RunControl,
+) -> Result<Result<VerifiedSpans, Retention>, PreparationError> {
     control.checkpoint()?;
     if input.len() > MAX_MESSAGE_BYTES {
         return Err(error(
@@ -261,7 +320,7 @@ pub fn prepare_message(
     work_bounds::stage(work_bounds::Stage::Planning);
     let (plan, retention) = plan::build(&source, control)?;
     let Some(plan) = plan else {
-        return Ok(Preparation::NoChange(retention));
+        return Ok(Err(retention));
     };
     #[cfg(test)]
     work_bounds::stage(work_bounds::Stage::Authorization);
@@ -272,10 +331,6 @@ pub fn prepare_message(
             "Stripped-field metadata disagrees with authorization",
         ));
     }
-    #[cfg(test)]
-    work_bounds::stage(work_bounds::Stage::CandidateCopy);
-    let bytes = plan::apply(input, &plan.edits, control)?;
-    verify::verify_candidate(&source, &authorization, &bytes, control)?;
     let children = &source
         .mixed
         .expect("an edit requires an outer mixed")
@@ -294,11 +349,10 @@ pub fn prepare_message(
             }
         })
         .collect();
-    control.checkpoint()?;
-    Ok(Preparation::Edited(PreparedMessage {
-        bytes,
+    Ok(Ok(VerifiedSpans {
+        plan,
+        authorization,
         removed,
-        stripped_fields: plan.stripped.into_iter().collect(),
         retention,
     }))
 }

@@ -355,6 +355,7 @@ fn secondary_about_and_license_details_support_copy_and_select_all() {
 fn shared_outcome_explanations_avoid_implementation_terms() {
     use eml_core::vocabulary::{Consequence::*, *};
     let mut texts: Vec<_> = [
+        DestinationQualificationDeferred,
         Published,
         PublicationUnknown,
         NoPublication,
@@ -552,17 +553,15 @@ fn real_core_rows_and_headlines_for_check_done_and_rerun() {
             }
             let runs = observations.lock().unwrap();
             let (mode, items, outcome) = runs.last().unwrap();
-            let mut h = outcome
-                .settled_totals(items)
-                .headline(if *mode == RunMode::DryRun {
-                    HeadlineMode::Check {
-                        total: Some(outcome.total()),
-                    }
-                } else {
-                    HeadlineMode::Done {
-                        incomplete_create: false,
-                    }
-                });
+            let mut h = outcome.totals().headline(if *mode == RunMode::DryRun {
+                HeadlineMode::Check {
+                    total: Some(outcome.total()),
+                }
+            } else {
+                HeadlineMode::Done {
+                    incomplete_create: false,
+                }
+            });
             assert_eq!(c.window().get_view().title, h.verdict);
             assert_eq!(
                 c.window().get_view().problem,
@@ -633,17 +632,26 @@ fn changes_cancel_a_check_and_coalesce_pending_work_without_blocking_create() {
     let second = write(root.path(), "second.eml", ATTACHMENT);
     let third = write(root.path(), "third.eml", ATTACHMENT);
     let (release, held) = latch();
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let running = active.clone();
+    let maximum = peak.clone();
     let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = started.clone();
     let calls = Arc::new(Mutex::new(Vec::new()));
     let called = calls.clone();
     let c = controller(root.path(), move |r, control, sink| {
+        let concurrent = running.fetch_add(1, Ordering::SeqCst) + 1;
+        maximum.fetch_max(concurrent, Ordering::SeqCst);
         called.lock().unwrap().push(r.clone());
         if r.paths.len() == 1 && r.mode == RunMode::DryRun {
             flag.store(true, std::sync::atomic::Ordering::SeqCst);
             held.wait();
         }
-        eml_core::run(r, control, sink)
+        let result = eml_core::run(r, control, sink);
+        running.fetch_sub(1, Ordering::SeqCst);
+        result
     });
     c.stage(vec![first]).unwrap();
     pump(&c, || started.load(std::sync::atomic::Ordering::SeqCst));
@@ -656,8 +664,10 @@ fn changes_cancel_a_check_and_coalesce_pending_work_without_blocking_create() {
     assert_eq!(calls.lock().unwrap().len(), 2);
     assert_eq!(calls.lock().unwrap()[1].mode, RunMode::Create);
     assert_eq!(calls.lock().unwrap()[1].paths.len(), 3);
+    assert_eq!(peak.load(Ordering::SeqCst), 2);
+    assert_eq!(active.load(Ordering::SeqCst), 1);
     release.release();
-    pump(&c, || !c.is_busy());
+    pump(&c, || !c.is_busy() && active.load(Ordering::SeqCst) == 0);
     assert_eq!(c.window().get_view().title, "Finished");
 }
 #[test]
@@ -1441,7 +1451,6 @@ fn capture_one_list_states() {
         c.start_over();
         capture(&ui, &directory, &format!("empty-{theme}"));
         fs::remove_file(root.path().join("one.attachments-removed.eml")).unwrap();
-        fs::remove_file(root.path().join("two.attachments-removed.eml")).unwrap();
         c.stage(vec![root.path().to_owned()]).unwrap();
         pump(&c, || !c.is_busy());
         select_first(&c);
@@ -1590,7 +1599,7 @@ fn stopped_totals_include_work_without_preview_rows_and_continue() {
     assert_eq!(c.window().get_view().title, "Finished");
 }
 #[test]
-fn check_failures_persist_while_create_is_held() {
+fn check_failures_do_not_become_current_while_create_is_held() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let (c, release) = gate(root.path());
@@ -1600,8 +1609,8 @@ fn check_failures_persist_while_create_is_held() {
         .iter()
         .find(|r| r.name == "three.eml")
         .unwrap();
-    assert_eq!(bad.status, "Not an email");
-    assert_eq!(c.window().get_view().problems, "Show problems only");
+    assert_eq!(bad.status, "Waiting");
+    assert!(c.window().get_view().problems.is_empty());
     let good = c
         .window()
         .get_rows()
@@ -1676,7 +1685,7 @@ fn continue_keeps_saved_rows_until_current_core_results_arrive() {
             .find(|r| r.name == saved)
             .unwrap()
             .status,
-        "Copy saved"
+        "Copy from earlier attempt"
     );
     release.release();
     pump(&c, || !c.is_busy());
@@ -1845,20 +1854,9 @@ fn headers_and_first_row_stay_fixed_across_run_and_filter_states() {
     let (c, release) = gate(root.path());
     let ui = c.window();
     let y = label(&ui, "Email").absolute_position().y;
-    let row_y = label(&ui, "one.eml. Waiting. 1 attachment.")
+    let row_y = label(&ui, "one.eml. Waiting. Removals are unknown.")
         .absolute_position()
         .y;
-    ui.invoke_toggle_problems();
-    assert!((label(&ui, "Email").absolute_position().y - y).abs() <= 1.);
-    assert!(
-        (label(&ui, "three.eml. Not an email. Removals are unknown.")
-            .absolute_position()
-            .y
-            - row_y)
-            .abs()
-            <= 1.
-    );
-    ui.invoke_toggle_problems();
     release.release();
     pump(&c, || !c.is_busy());
     assert!((label(&ui, "Email").absolute_position().y - y).abs() <= 1.);
@@ -1870,6 +1868,17 @@ fn headers_and_first_row_stay_fixed_across_run_and_filter_states() {
             .abs()
             <= 1.
     );
+    ui.invoke_toggle_problems();
+    assert!((label(&ui, "Email").absolute_position().y - y).abs() <= 1.);
+    assert!(
+        (label(&ui, "three.eml. Not an email. Removals are unknown.")
+            .absolute_position()
+            .y
+            - row_y)
+            .abs()
+            <= 1.
+    );
+    ui.invoke_toggle_problems();
     c.start_over();
     c.stage(vec![root.path().to_owned()]).unwrap();
     pump(&c, || !c.is_busy());
@@ -1935,29 +1944,44 @@ fn request_banner_uses_the_plain_folder_explanation() {
 fn unavailable_destination_keeps_checked_rows_and_disables_create() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
-    let input = write(root.path(), "mail.eml", ATTACHMENT);
-    let mut preferences = Preferences::load(root.path().join("preferences.json"));
-    preferences
-        .set_destination(Some(root.path().join("missing")))
-        .unwrap();
+    let inputs = ["notes.eml", "agenda.eml"].map(|name| write(root.path(), name, ATTACHMENT));
+    let missing = root.path().join("missing");
     let c = controller(root.path(), |request, control, sink| match request.mode {
-        eml_core::RunMode::DryRun => eml_core::preview(request, control, sink),
-        eml_core::RunMode::Create => eml_core::run(request, control, sink),
+        RunMode::DryRun => eml_core::preview(request, control, sink),
+        RunMode::Create => eml_core::run(request, control, sink),
     });
-    c.stage(vec![input]).unwrap();
+    c.stage(inputs.to_vec()).unwrap();
+    c.set_destination(Some(missing.clone()));
     pump(&c, || !c.is_busy());
-    assert_eq!(
-        c.window().get_rows().row_count(),
-        1,
-        "The save folder must not erase the selected emails"
+    let rows = c.window().get_rows();
+    assert_eq!(rows.row_count(), 2);
+    assert!(
+        rows.iter()
+            .all(|row| row.status == "Ready" && row.chip1 == "report.pdf")
     );
+    for row in rows.iter() {
+        c.window().invoke_select_email(row.key);
+        assert!(c.window().get_detail().sentence.contains(
+            "The save folder needs to be available before its copy names can be checked."
+        ));
+    }
+    assert!(!c.window().get_view().can_start);
     c.start_selection();
     assert!(!c.is_busy(), "Unavailable folder must disable create");
-    c.set_destination(None);
+    assert!(!missing.exists());
+
+    fs::create_dir(&missing).unwrap();
+    c.set_destination(Some(missing.clone()));
     pump(&c, || !c.is_busy());
+    assert!(c.window().get_view().can_start);
     c.start_selection();
     pump(&c, || !c.is_busy());
-    assert!(root.path().join("mail.attachments-removed.eml").exists());
+    for name in [
+        "notes.attachments-removed.eml",
+        "agenda.attachments-removed.eml",
+    ] {
+        assert!(missing.join(name).is_file());
+    }
 }
 
 #[test]
@@ -2219,7 +2243,7 @@ fn saving_the_pending_batch_report_accepts_ingress_after_the_write() {
 }
 
 #[test]
-fn refusal_before_create_preparation_preserves_check_facts_without_unknown_results() {
+fn refusal_before_create_preparation_clears_check_estimates() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let inside = root.path().join("inside");
@@ -2239,8 +2263,10 @@ fn refusal_before_create_preparation_preserves_check_facts_without_unknown_resul
     pump(&c, || !c.is_busy());
     let row = c.window().get_rows().row_data(0).unwrap();
     assert_eq!(row.status, "Not processed");
-    assert_eq!(row.chip1, "report.pdf");
-    assert_eq!(c.window().get_view().summary, "1 not processed");
+    assert_eq!(row.chip1, "—");
+    assert!(row.source_size.is_empty());
+    assert!(row.copy_size.is_empty());
+    assert!(c.window().get_view().summary.is_empty());
     c.window().invoke_select_email(row.key);
     assert!(
         c.window()

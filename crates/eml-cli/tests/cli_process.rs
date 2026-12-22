@@ -52,7 +52,7 @@ fn create_enforces_attachment_parameter_syntax_and_preserves_survivors() {
 }
 
 #[test]
-fn single_email_over_removal_metadata_budget_cannot_be_fixed_by_splitting() {
+fn over_default_detail_budget_still_creates_and_full_detail_streams_the_omitted_records() {
     use std::fmt::Write as _;
     let temp = root();
     let source = temp.path().join("a.eml");
@@ -69,15 +69,37 @@ fn single_email_over_removal_metadata_budget_cannot_be_fixed_by_splitting() {
     input.push_str("--B--\r\n");
     fs::write(&source, &input).unwrap();
     let output = invoke(temp.path(), &["--format", "json", "--", "a.eml"], None);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(0));
     let records = events(&output.stdout);
-    assert_eq!(records[1]["error"]["code"], "LIMIT_EXCEEDED");
-    assert_eq!(
-        records[1]["error"]["detail"],
-        "This email alone exceeds the removal metadata limit"
-    );
+    assert_eq!(records[1]["status"], "created");
+    assert_eq!(records[1]["removal_count"], 60);
+    assert_eq!(records[1]["omitted_removals"], 2);
+    assert_eq!(records[1]["removed"].as_array().unwrap().len(), 58);
     assert_eq!(fs::read_to_string(source).unwrap(), input);
-    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+    let golden = b"Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\n\r\nbody\r\n--B--\r\n";
+    assert_eq!(
+        fs::read(temp.path().join("a.attachments-removed.eml")).unwrap(),
+        golden
+    );
+    let full = invoke(
+        temp.path(),
+        &["--format", "json", "--full-detail", "--", "a.eml"],
+        None,
+    );
+    assert_eq!(full.status.code(), Some(0));
+    let stream = events(&full.stdout);
+    assert_eq!(stream[0]["full_detail"], true);
+    assert_eq!(stream[1]["status"], "up_to_date");
+    assert_eq!(stream[1]["removal_count"], 60);
+    assert_eq!(stream[1]["removed_bytes"], records[1]["removed_bytes"]);
+    for (offset, record) in stream[2..62].iter().enumerate() {
+        assert_eq!(record["type"], "removal_detail");
+        assert_eq!(record["index"], 0);
+        assert_eq!(record["offset"], offset);
+        assert_eq!(record["part"]["section"], (offset + 2).to_string());
+    }
+    assert_eq!(stream.len(), 63);
+    assert_eq!(stream[62]["type"], "summary");
 }
 
 #[cfg(windows)]
@@ -223,7 +245,7 @@ fn document(dry: bool) -> Vec<u8> {
             .collect::<Vec<_>>(),
         "windows-utf16le",
     );
-    serde_json::to_vec(&serde_json::json!({"protocol":3,"paths":[{"encoding":encoding,"base64":STANDARD.encode(native)}],"output_directory":null,"dry_run":dry})).unwrap()
+    serde_json::to_vec(&serde_json::json!({"protocol":4,"paths":[{"encoding":encoding,"base64":STANDARD.encode(native)}],"output_directory":null,"dry_run":dry})).unwrap()
 }
 fn events(bytes: &[u8]) -> Vec<serde_json::Value> {
     assert_eq!(bytes.last(), Some(&b'\n'));
@@ -578,7 +600,7 @@ fn empty_selection_is_an_invocation_error_at_both_entry_points() {
         assert!(output.stdout.is_empty());
         assert!(!output.stderr.is_empty());
     }
-    let empty = br#"{"protocol":3,"paths":[],"output_directory":null,"dry_run":false}"#;
+    let empty = br#"{"protocol":4,"paths":[],"output_directory":null,"dry_run":false}"#;
     let output = invoke(
         root.path(),
         &["--request", "-", "--format", "json"],
@@ -982,7 +1004,7 @@ fn absolute_requests_emit_paths_compatible_with_native_worker_navigation() {
     let root = root();
     let source = root.path().join("one.eml");
     fs::write(&source, INPUT).unwrap();
-    let request = serde_json::json!({"protocol":3,"paths":[eml_protocol::NativePathValue::new(&source)],"output_directory":null,"dry_run":true});
+    let request = serde_json::json!({"protocol":4,"paths":[eml_protocol::NativePathValue::new(&source)],"output_directory":null,"dry_run":true});
     let encoded = serde_json::to_vec(&request).unwrap();
     let result = invoke(
         root.path(),
@@ -1177,15 +1199,15 @@ fn request_document_names_the_reason_once() {
     let root = root();
     for (wire, reason) in [
         (
-            r#"{"protocol":3,"paths":[],"output_directory":null,"dry_run":true,"colour":"red"}"#,
+            r#"{"protocol":4,"paths":[],"output_directory":null,"dry_run":true,"colour":"red"}"#,
             "unknown field `colour`",
         ),
         (
-            r#"{"protocol":3,"protocol":3,"paths":[],"output_directory":null,"dry_run":true}"#,
+            r#"{"protocol":4,"protocol":4,"paths":[],"output_directory":null,"dry_run":true}"#,
             "duplicate field `protocol`",
         ),
         (
-            r#"{"protocol":3,"paths":[],"output_directory":null,"dry_run":true} trailing"#,
+            r#"{"protocol":4,"paths":[],"output_directory":null,"dry_run":true} trailing"#,
             "trailing characters",
         ),
     ] {
@@ -1263,17 +1285,18 @@ fn mixed_protocol_results_keep_successful_copies_and_failure_status() {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     assert_eq!(records.len(), 4);
-    assert_eq!(records[0]["protocol"], 3);
+    assert_eq!(records[0]["protocol"], 4);
     assert_eq!(records[1]["publication"]["state"], "published");
     assert_eq!(records[2]["status"], "failed");
     assert_eq!(
         records[3],
         serde_json::json!({
             "type": "summary",
-            "counts": {"no_change": 0, "created": 1, "up_to_date": 0, "planned": 0, "failed": 1, "not_processed": 0},
+            "counts": {"no_change": 0, "created": 1, "up_to_date": 0, "planned": 0, "failed": 1, "canceled": 0, "uncertain": 0, "not_processed": 0},
             "interrupted": false,
             "collection_complete": true,
             "run_error": null,
+            "additional_folder_loss": null,
             "result": "failure"
         })
     );
@@ -1289,7 +1312,7 @@ fn protocol_two_request_exits_before_opening_a_stream() {
     );
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("Request must use protocol 3"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Request must use protocol 4"));
 }
 
 #[cfg(unix)]
@@ -1443,4 +1466,86 @@ fn depth_refusal_states_the_limit_once_and_keeps_the_remedy_before_exit() {
     );
     assert!(output.contains("Process a shallower folder."), "{output}");
     assert_eq!(output.lines().last(), Some("Exit 1"));
+}
+
+#[test]
+fn explicit_save_root_overlap_is_directional_in_check_and_create() {
+    for (output, accepted) in [
+        ("Tree", false),
+        ("Tree/child", false),
+        #[cfg(unix)]
+        ("inside-link", false),
+        (".", true),
+        ("copies", true),
+    ] {
+        let temp = root();
+        let base = temp.path();
+        fs::create_dir_all(base.join("Tree/child")).unwrap();
+        fs::create_dir(base.join("copies")).unwrap();
+        #[cfg(unix)]
+        if output == "inside-link" {
+            std::os::unix::fs::symlink("Tree/child", base.join(output)).unwrap();
+        }
+        let originals = ["Tree/top.eml", "Tree/child/nested.eml"];
+        for path in originals {
+            fs::write(base.join(path), INPUT).unwrap();
+        }
+        let saved = base.join(output);
+        let destinations = [
+            saved.join("Tree/top.attachments-removed.eml"),
+            saved.join("Tree/child/nested.attachments-removed.eml"),
+        ];
+        for checking in [true, false] {
+            let mut args = vec![
+                "--format",
+                "json",
+                "--output-dir",
+                saved.to_str().unwrap(),
+                "Tree",
+            ];
+            if checking {
+                args.insert(0, "--dry-run");
+            }
+            let result = invoke(base, &args, None);
+            let records = events(&result.stdout);
+            assert_eq!(
+                result.status.code(),
+                Some(i32::from(!accepted)),
+                "{output}: {records:?}"
+            );
+            let summary = records.last().unwrap();
+            if accepted {
+                assert_eq!(records.len(), 4, "{records:?}");
+                let items = &records[1..3];
+                assert_eq!(
+                    items
+                        .iter()
+                        .map(|item| item["status"].as_str().unwrap())
+                        .collect::<Vec<_>>(),
+                    [if checking { "planned" } else { "created" }; 2]
+                );
+                for path in &destinations {
+                    assert!(items.iter().any(|item| {
+                        item["destination"]["display"]
+                            .as_str()
+                            .is_some_and(|display| Path::new(display) == path)
+                    }));
+                    if checking {
+                        assert!(!path.exists());
+                    } else {
+                        assert_eq!(fs::read(path).unwrap(), GOLDEN);
+                    }
+                }
+            } else {
+                assert_eq!(records.len(), 2, "{records:?}");
+                assert_eq!(summary["run_error"]["code"], "OUTPUT_OVERLAP");
+                assert_eq!(summary["counts"]["created"], 0);
+                assert_eq!(fs::read_dir(base.join("Tree")).unwrap().count(), 2);
+                assert_eq!(fs::read_dir(base.join("Tree/child")).unwrap().count(), 1);
+            }
+            for path in originals {
+                assert_eq!(fs::read(base.join(path)).unwrap(), INPUT);
+            }
+        }
+    }
 }

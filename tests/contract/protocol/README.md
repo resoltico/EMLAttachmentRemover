@@ -1,37 +1,30 @@
 # Protocol scenarios
 
-These fixed JSON Lines are hand-authored contract examples, independent of the
-Rust renderer. `@VERSION@` is substituted by each consumer's test version.
-`posix/1:2` is an opaque normalized test identity, not execution evidence. The
-fixed fsync/cleanup observations represent specified outcomes; actual native
-receipts are tested separately. Only checked native identities and OS receipt
-observations are normalized when Rust compares actual attachment events.
+The hand-authored JSON Lines fixtures describe [protocol 4](../../../docs/protocol.md)
+independently of the Rust encoder. The harness substitutes the workspace
+version for `@VERSION@`. Fixture identities such as `posix/1:2` and fixed
+synchronization and cleanup receipts describe the expected record shape.
+Native filesystem tests provide evidence for real receipts.
 
-The created, up-to-date and planned attachment scenarios use independent MIME fixture
-`01-gmail-attachment.eml`: 1,028 input bytes, 513 golden bytes and one 507-byte
-entity at section 2, application/pdf, report.pdf, reason attachment. File savings
-are 515. The two native-path no-change scenarios use a 34-byte plain message.
-The planned-create and planned-existing fixtures cover Check before creation and
-Check with an exact copy already present, respectively. Their Windows variants
-use a fixed scratch root and, where applicable, a normalized Windows identity.
-No message payload is part of an event.
+The planned, created and up-to-date attachment fixtures use
+[01-gmail-attachment.eml](../mime/inputs/01-gmail-attachment.eml) and its byte-exact
+[golden](../mime/golden/01-gmail-attachment.eml). Their 507-byte entity is an
+`application/pdf` named `report.pdf` in section 2. Net copy size reduction is
+515 bytes. Report records carry attachment metadata without the message payload.
 
-The cases cover new and existing copies, both plans, no inputs, preparation and
-existing-sync failures, observed/unknown publication, gapped root admission,
-collection limits, pre/post-edge cancellation, incomplete per-item discovery
-failure, raw control/non-Unicode path data and qualified limited full-sync
-fallback. Partial namespace, unattempted required edges and confirmed cleanup
-with an earlier native error are valid failure observations; they cannot qualify
-success. The invalid request has no event stream and must exit 2.
+The data covers native paths, planned creation and matching-copy verification,
+no-change outcomes, full-detail framing, interrupted or incomplete work, and
+independent publication, synchronization and cleanup observations. A partial
+namespace receipt or an unattempted required edge cannot qualify success.
+A malformed request has no event stream and exits 2.
 
-`eml-protocol` record tests [discover all JSONL scenarios](../../../crates/eml-protocol/tests/records.rs),
-preserve known wire values and reject missing required fields, including nullable
-nested fields.
-Its event tests compare real core output against the native-path and attachment
-scenarios, including both plan actions on Windows and Unix. CLI process tests exercise real Create/UpToDate operations against the
-independent MIME golden. Desktop tests drive typed core events through the
-in-process runner; they do not consume a subprocess protocol stream.
-See the [release guide](../../../docs/release.md) for archive smoke checks and
-manual release acceptance.
-
-`mailbox-file` pins the MAILBOX_FILE refusal. The no-change fixtures pin the absent plan and destination, known source length and unattempted receipts.
+- [Record tests](../../../crates/eml-protocol/tests/records.rs) discover the JSONL
+  scenarios and check required fields, including nullable ones.
+- [Event tests](../../../crates/eml-protocol/tests/events.rs) compare actual core
+  events to native-path and attachment fixtures. They also check
+  `deferred_destination` when desktop preview lacks a save folder.
+- [CLI process tests](../../../crates/eml-cli/tests/cli_process.rs) exercise
+  create and retry with golden bytes. [Desktop report tests](../../../crates/eml-gui/tests/desktop/report.rs)
+  exercise report capture and export through typed core observations.
+- The [release guide](../../../docs/release.md) describes exact archive smoke
+  and native acceptance.

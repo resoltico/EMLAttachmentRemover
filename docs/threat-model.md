@@ -6,9 +6,9 @@ email-copy outputs and complete-copy publication within that environment.
 
 ## Guarantees and mechanisms
 
-- Originals are opened read-only and never renamed, moved, deleted or written,
-  including metadata writes. Tests compare bytes and mtime after creation,
-  refusals, cooperative stop and forced termination.
+- The tool opens originals read-only and makes no explicit metadata changes.
+  Tests compare bytes and mtime after creation, refusals, cooperative stop
+  and forced termination.
 - Existing email-copy destinations are never replaced or modified. Identical bytes can be
   reported up to date after verification and synchronization. Different bytes,
   aliases and conflicting reservations are refused. Exclusive staging creation
@@ -27,7 +27,12 @@ email-copy outputs and complete-copy publication within that environment.
 - Observed source identity, size or mtime changes across a read cause refusal.
   Metadata comparison detects ordinary concurrent changes; it cannot identify
   every possible rewrite that preserves all observed metadata.
-- Overlapping selected trees/output roots and source/destination aliases are
+- Before writing, the tool refuses an explicit save root whose resolved identity
+  matches a selected directory or a directory reached beneath one. An unverified
+  root check blocks publication. An ancestor save root is allowed. Mirroring
+  beneath it can place copies back inside a selected tree. Source/destination
+  aliases are refused before writes.
+- A missing destination's name equivalence can be unknown. Ambiguous routes are
   refused before writes. Collection, native paths, source bytes, MIME structure
   and report storage have explicit resource bounds.
 - Staging names are recognizable: `.emlattachmentremover-<random>.tmp`. Handled
@@ -78,8 +83,9 @@ is read-only and leaves ACL
 enforcement to Create. Missing or inaccurate capability facts, including on
 network filesystems, can limit this prediction. Create uses a private
 publication probe when an eligible edit first needs each destination filesystem.
-No-change sources trigger no capability probes, target inspection, staged writes,
-or synchronization. Static output-root admission and name reservations still apply.
+No-change sources trigger no capability probes, target inspection, staged writes
+or synchronization. They make no claim on a copy name. The run still checks an
+explicit save root and protects observed source identities.
 
 Retained HTML and text can contain unsafe content or remote references. MIME body
 classification supplies neither HTML sanitization nor malware detection.

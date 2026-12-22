@@ -22,7 +22,7 @@ fn discovery_path_can_be_present_or_absent_in_run_errors() {
     let mut summary = created().pop().unwrap();
     summary["result"] = "failure".into();
     summary["collection_complete"] = false.into();
-    summary["counts"] = serde_json::json!({"no_change":0,"created":0,"failed":0,"planned":0,"up_to_date":0,"not_processed":1});
+    summary["counts"] = serde_json::json!({"no_change":0,"created":0,"failed":0,"planned":0,"up_to_date":0,"not_processed":1,"canceled":0,"uncertain":0});
     summary["run_error"] = serde_json::json!({"code":"BIND_FAILED","phase":"admission","section":null,"cleanup":null,"detail":"Directory enumeration failed (OS error 5)"});
     for present in [false, true] {
         if present {
@@ -118,7 +118,7 @@ fn every_known_field_is_required_across_all_scenarios_including_present_nullable
         }
     }
     assert_eq!(
-        scenarios, 27,
+        scenarios, 28,
         "Every shared hand-authored scenario must be discovered"
     );
 }
@@ -239,4 +239,110 @@ fn no_change_refuses_forged_destination_and_receipt_facts() {
     let mut forged = item;
     forged["publication"]["namespace_sync"]["required_edges"] = 1.into();
     assert!(decode_record(&serde_json::to_vec(&forged).unwrap()).is_err());
+}
+
+// Validate across records independently of the borrowed serializer, including
+// the last LF, file indices, accepted item counts, and full-detail completion.
+fn complete_stream(wire: &str) -> bool {
+    use eml_protocol::records::ItemStatus::*;
+    let Some(wire) = wire.strip_suffix('\n') else {
+        return false;
+    };
+    let mut records = wire.split('\n').map(|line| decode_record(line.as_bytes()));
+    let Some(Ok(EventRecord::Start(start))) = records.next() else {
+        return false;
+    };
+    let mut last = None;
+    let mut counts = [0; 7];
+    let mut pending = 0;
+    let mut offset = 0;
+    let mut detail_bytes = 0;
+    for record in records.by_ref() {
+        match record {
+            Ok(EventRecord::Item(item)) if pending == 0 => {
+                if item.index >= start.total || last.is_some_and(|last| last >= item.index) {
+                    return false;
+                }
+                last = Some(item.index);
+                let count = match item.status {
+                    NoChange => 0,
+                    Created => 1,
+                    UpToDate => 2,
+                    Planned => 3,
+                    Failed => 4,
+                    Canceled => 5,
+                    Uncertain => 6,
+                };
+                counts[count] += 1;
+                if start.full_detail {
+                    if !item.removed.is_empty() {
+                        return false;
+                    }
+                    pending = item.omitted_removals;
+                    detail_bytes = item.removed_bytes.value().copied().unwrap_or_default();
+                    offset = 0;
+                }
+            }
+            Ok(EventRecord::RemovalDetail(record))
+                if pending > 0 && last == Some(record.index) && record.offset == offset =>
+            {
+                let Some(remaining) = detail_bytes.checked_sub(record.part.bytes) else {
+                    return false;
+                };
+                pending -= 1;
+                offset += 1;
+                detail_bytes = remaining;
+                if pending == 0 && detail_bytes != 0 {
+                    return false;
+                }
+            }
+            Ok(EventRecord::Summary(summary)) if pending == 0 => {
+                let count = summary.counts;
+                return counts
+                    == [
+                        count.no_change,
+                        count.created,
+                        count.up_to_date,
+                        count.planned,
+                        count.failed,
+                        count.canceled,
+                        count.uncertain,
+                    ]
+                    && start.total.checked_sub(counts.into_iter().sum::<u32>())
+                        == Some(count.not_processed)
+                    && start.collection_complete == summary.collection_complete
+                    && records.next().is_none();
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+#[test]
+fn full_detail_stream_requires_its_terminal_line_and_every_ordered_part() {
+    let full = include_str!("../../../tests/contract/protocol/full-detail.jsonl");
+    assert!(complete_stream(full));
+    let lines: Vec<_> = full.split_inclusive('\n').collect();
+    assert_eq!(lines.len(), 4);
+    for changed in [
+        lines[..3].concat(),
+        full.trim_end().to_owned(),
+        [lines[0], lines[1], lines[3]].concat(),
+        [lines[0], lines[1], lines[2], lines[2], lines[3]].concat(),
+        full.replace("\"offset\":0", "\"offset\":1"),
+        full.replace("\"removed_bytes\":507", "\"removed_bytes\":508"),
+        full.replace("\"created\":1", "\"created\":0"),
+        full.replace("\"not_processed\":0", "\"not_processed\":1"),
+    ] {
+        assert!(!complete_stream(&changed));
+    }
+    for fixture in [
+        include_str!("../../../tests/contract/protocol/started-preedge-cancellation.jsonl"),
+        include_str!("../../../tests/contract/protocol/postedge-cancellation.jsonl"),
+        include_str!("../../../tests/contract/protocol/failed-root-admission.jsonl"),
+        include_str!("../../../tests/contract/protocol/created.jsonl"),
+    ] {
+        assert!(complete_stream(fixture));
+    }
 }

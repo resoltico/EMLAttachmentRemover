@@ -12,8 +12,8 @@ Tools. The repository pins the [Rust toolchain](../rust-toolchain.toml) and the
 ## Upgrade Slint
 
 Move all `slint*` and `i-slint-*` requirements together to the same exact version.
-The GUI and its tests use Slint internals (`i_slint_core` and
-`slint::private_unstable_api`) that were verified against that version.
+The GUI and its tests verify the pinned Slint version's internal APIs
+(`i_slint_core` and `slint::private_unstable_api`).
 Re-verify native Edit → Copy and Select All routing in
 [`text_commands.rs`](../crates/eml-gui/src/text_commands.rs), including its private
 `i_slint_core` focus and popup access.
@@ -225,10 +225,10 @@ identity, modification time, POSIX permission mode and the Windows read-only
 attribute. It checks ordinary
 single-link output files, the workspace version, the full commit ID from a
 nonempty `EML_SOURCE_REVISION`, and LF-framed
-protocol 3 results. It compares the publication identity with the output
+protocol 4 results. It compares the publication identity with the output
 file's native identity on POSIX and on Windows with CPython 3.12 or later.
-On older Windows Python or other Windows interpreters it validates the
-publication identity's shape. Each version probe and fixture invocation has
+On Windows without that interpreter support, it validates the publication
+identity's shape. Each version probe and fixture invocation has
 a 60-second timeout. The version probe runs in its own empty temporary
 directory and fails if it leaves any entries there. Subprocess output
 spools to temporary files while the subprocess runs. After exit, smoke

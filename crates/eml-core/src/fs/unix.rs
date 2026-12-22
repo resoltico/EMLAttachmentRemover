@@ -56,6 +56,40 @@ pub(super) fn directory_identity(directory: &Directory) -> io::Result<Identity> 
     }
     identity(&stat)
 }
+#[cfg(target_os = "linux")]
+pub(super) fn same_mount_view(left: &Directory, right: &Directory) -> bool {
+    use rustix::fs::StatxFlags;
+    let mount = |dir: &Directory| {
+        let stat = fs::statx(&dir.0, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID).ok()?;
+        StatxFlags::from_bits_truncate(stat.stx_mask)
+            .contains(StatxFlags::MNT_ID)
+            .then_some(stat.stx_mnt_id)
+    };
+    mount(left).is_some_and(|id| mount(right) == Some(id))
+}
+
+#[cfg(target_os = "macos")]
+#[expect(
+    unsafe_code,
+    reason = "Darwin represents the opaque fsid_t as two native integers"
+)]
+fn mount_id(stat: &fs::StatFs) -> [i32; 2] {
+    // SAFETY: Darwin's repr(C) fsid_t contains exactly two i32 values.
+    unsafe { std::mem::transmute(stat.f_fsid) }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn same_mount_view(left: &Directory, right: &Directory) -> bool {
+    fs::fstatfs(&left.0)
+        .ok()
+        .zip(fs::fstatfs(&right.0).ok())
+        .is_some_and(|(a, b)| {
+            mount_id(&a) == mount_id(&b)
+                && a.f_mntonname == b.f_mntonname
+                && a.f_mntfromname == b.f_mntfromname
+        })
+}
+
 pub(super) fn name_limit(directory: &Directory) -> io::Result<usize> {
     Ok(usable_name_limit(fs::fstatvfs(&directory.0)?.f_namemax))
 }
@@ -72,7 +106,7 @@ fn usable_name_limit(observed: u64) -> usize {
     unsafe_code,
     reason = "macOS volume capability observation requires fgetattrlist"
 )]
-fn exclusive_rename_supported(directory: &Directory) -> io::Result<bool> {
+fn volume_capabilities(directory: &Directory) -> io::Result<libc::vol_capabilities_attr_t> {
     use std::{mem::size_of, os::fd::AsRawFd, ptr::from_mut};
 
     #[repr(C)]
@@ -108,9 +142,6 @@ fn exclusive_rename_supported(directory: &Directory) -> io::Result<bool> {
     } != 0
     {
         let error = io::Error::last_os_error();
-        if error.kind() == io::ErrorKind::Unsupported {
-            return Ok(true);
-        }
         return Err(error);
     }
     if result.length as usize != size_of::<VolumeCapabilities>() {
@@ -119,10 +150,151 @@ fn exclusive_rename_supported(directory: &Directory) -> io::Result<bool> {
             "Incomplete volume capabilities",
         ));
     }
+    Ok(result.capabilities)
+}
+
+#[cfg(target_os = "macos")]
+fn exclusive_rename_supported(directory: &Directory) -> io::Result<bool> {
+    let caps = match volume_capabilities(directory) {
+        Ok(caps) => caps,
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => return Ok(true),
+        Err(error) => return Err(error),
+    };
     let index = libc::VOL_CAPABILITIES_INTERFACES;
     let exclusive = libc::VOL_CAP_INT_RENAME_EXCL;
-    Ok(result.capabilities.valid[index] & exclusive == 0
-        || result.capabilities.capabilities[index] & exclusive != 0)
+    Ok(caps.valid[index] & exclusive == 0 || caps.capabilities[index] & exclusive != 0)
+}
+
+#[cfg(target_os = "macos")]
+fn is_apfs(stat: &fs::StatFs) -> bool {
+    stat.f_fstypename
+        .iter()
+        .take(5)
+        .map(|&byte| byte as u8)
+        .eq(b"apfs\0".iter().copied())
+}
+
+/// Kernel-reported spelling of a held local APFS directory.
+#[cfg(target_os = "macos")]
+#[expect(
+    unsafe_code,
+    reason = "Darwin F_GETPATH writes into a fixed native path buffer"
+)]
+pub(super) fn local_apfs_key(directory: &Directory) -> Option<super::ApfsWalkKey> {
+    use std::os::fd::AsRawFd;
+
+    let stat = fs::fstatfs(&directory.0).ok()?;
+    if !is_apfs(&stat) || stat.f_flags & libc::MNT_LOCAL as u32 == 0 {
+        return None;
+    }
+    let mut buffer = [0u8; libc::MAXPATHLEN as usize];
+    // SAFETY: the live fd and the writable MAXPATHLEN buffer satisfy F_GETPATH.
+    if unsafe {
+        libc::fcntl(
+            directory.0.as_raw_fd(),
+            libc::F_GETPATH,
+            buffer.as_mut_ptr(),
+        )
+    } != 0
+    {
+        return None;
+    }
+    let len = buffer.iter().position(|&byte| byte == 0)?;
+    let path = std::path::PathBuf::from(OsString::from_vec(buffer[..len].to_vec()));
+    path.is_absolute().then_some(super::ApfsWalkKey {
+        path,
+        mount: mount_id(&stat),
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn name_comparison(directory: &Directory) -> super::NameComparison {
+    use super::NameComparison;
+    if !fs::fstatfs(&directory.0).is_ok_and(|stat| is_apfs(&stat)) {
+        return NameComparison::Unknown;
+    }
+    let Ok(caps) = volume_capabilities(directory) else {
+        return NameComparison::Unknown;
+    };
+    let index = libc::VOL_CAPABILITIES_FORMAT;
+    let bit = libc::VOL_CAP_FMT_CASE_SENSITIVE;
+    if caps.valid[index] & bit == 0 {
+        NameComparison::Unknown
+    } else {
+        NameComparison::Apfs {
+            case_sensitive: caps.capabilities[index] & bit != 0,
+        }
+    }
+}
+
+/// Candidate grouping is APFS-only. Case-insensitive grouping uses
+/// compatibility normalization and full case folding to overgroup Apple's
+/// Unicode canonical comparison. Only NFD and ASCII case equivalence are
+/// treated as definite matches by admission.
+#[cfg(target_os = "macos")]
+#[expect(
+    unsafe_code,
+    reason = "Core Foundation normalization requires a valid mutable string"
+)]
+pub(super) fn apfs_name_keys(name: &OsStr, case_sensitive: bool) -> Option<(OsString, OsString)> {
+    use objc2_core_foundation::{
+        CFMutableString, CFString, CFStringCompareFlags, CFStringNormalizationForm as Form,
+    };
+
+    let text = name.to_str()?;
+    if text.is_ascii() {
+        let key = if case_sensitive {
+            name.to_owned()
+        } else {
+            name.to_ascii_lowercase()
+        };
+        return Some((key.clone(), key));
+    }
+
+    let text = CFString::from_str(text);
+    let normalized = CFMutableString::new_copy(None, 0, Some(&text))?;
+    // SAFETY: Core Foundation returned an owned mutable string, with no aliases.
+    unsafe { CFMutableString::normalize(Some(&normalized), Form::D) };
+    let canonical = normalized.to_string();
+    if case_sensitive {
+        return Some((canonical.clone().into(), canonical.into()));
+    }
+
+    // SAFETY: the string is still exclusively held and each form is defined.
+    unsafe { CFMutableString::normalize(Some(&normalized), Form::KC) };
+    CFMutableString::fold(
+        Some(&normalized),
+        CFStringCompareFlags::CompareCaseInsensitive,
+        None,
+    );
+    unsafe { CFMutableString::normalize(Some(&normalized), Form::D) };
+    Some((
+        normalized.to_string().into(),
+        canonical.to_ascii_lowercase().into(),
+    ))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn name_comparison(directory: &Directory) -> super::NameComparison {
+    use super::NameComparison;
+    // ext4 reports case folding as a per-directory inode flag. tmpfs and
+    // other providers can differ by kernel and mount, so require evidence.
+    const EXT_SUPER_MAGIC: u64 = 0xef53;
+    const FS_CASEFOLD_FL: u32 = 0x4000_0000;
+    match fs::fstatfs(&directory.0) {
+        Ok(stat) if stat.f_type as u64 == EXT_SUPER_MAGIC || stat.f_type as u64 == 0x0102_1994 => {
+            match fs::ioctl_getflags(&directory.0) {
+                Ok(flags) if flags.bits() & FS_CASEFOLD_FL == 0 => NameComparison::Exact,
+                Ok(_) => NameComparison::Ascii {
+                    case_sensitive: false,
+                },
+                Err(_) => NameComparison::Unknown,
+            }
+        }
+        // btrfs compares filenames as byte strings.
+        Ok(stat) if stat.f_type as u64 == 0x9123_683e => NameComparison::Exact,
+        _ => NameComparison::Unknown,
+    }
 }
 
 pub(super) fn publication_capability(_directory: &Directory) -> io::Result<PublicationCapability> {

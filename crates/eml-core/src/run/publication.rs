@@ -3,6 +3,8 @@ use super::*;
 
 pub(super) struct PublicationChecks {
     #[cfg(test)]
+    pub(super) classification_progress: fn(usize, ErrorPhase, &RunControl),
+    #[cfg(test)]
     pub(super) after_staging: fn(&DestinationPlan<'_>, usize),
     #[cfg(test)]
     pub(super) after_inspection: fn(&DestinationPlan<'_>, usize),
@@ -26,6 +28,8 @@ pub(super) struct PublicationChecks {
 impl Default for PublicationChecks {
     fn default() -> Self {
         Self {
+            #[cfg(test)]
+            classification_progress: |_, _, _| {},
             #[cfg(test)]
             after_staging: |_, _| {},
             #[cfg(test)]
@@ -995,7 +999,9 @@ mod tests {
                 &control,
             );
             let mut context = RunContext::new(plan.sources());
-            let SourcePreparation::Edited(source) = bind_source(&plan, 0, &control).unwrap() else {
+            let SourcePreparation::Edited(source) =
+                bind_source(plan.sources(), 0, &control).unwrap()
+            else {
                 panic!("expected edit")
             };
             let data = metadata(&source);
