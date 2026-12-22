@@ -2208,7 +2208,12 @@ fn guarded_cohort_rejects_late_edits_before_probe_binding_or_sync() {
                 let mut replacement = EDIT_INPUT.to_vec();
                 let offset = replacement.iter().position(|byte| *byte == b'G').unwrap();
                 replacement[offset] = b'H';
-                fs::write(&a, replacement).unwrap();
+                // Keep the first object alive so this same-length replacement
+                // has a different identity even with identical native timestamps.
+                let next_version = root.path().join("next-version");
+                fs::write(&next_version, replacement).unwrap();
+                fs::rename(&a, root.path().join("previous-version")).unwrap();
+                fs::rename(&next_version, &a).unwrap();
             }
             "removed verification" => fs::remove_file(&b_copy).unwrap(),
             "bound folder" => {
