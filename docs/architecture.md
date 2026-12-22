@@ -154,12 +154,16 @@ worker slots, generation, state revision and presentation selection. The
 desktop runs `eml_core::check_review` for Check and `eml_core::run_reviewed`
 for Create and Continue. A completed Check returns an in-process approval
 with the actionable sources, native versions, destination routes and planned
-actions. This approval never enters the request or report protocol.
+actions. It includes a SHA-256 fingerprint of each actionable source's full
+read snapshot, computed before MIME preparation compacts the buffer. This
+approval never enters the request or report protocol.
 
 Create compares the whole current actionable cohort with that approval using
-read-only inspection. Core retains the admitted structural plan and prepares
-and revalidates each source in turn at use. No write probe, mirror, staged file
-or synchronization can occur before admission. A matching existing copy can
+read-only inspection. Core hashes the same buffers it already reads for
+preparation and keeps a 32-byte fingerprint per actionable source. It retains
+the admitted structural plan and compares each prepared snapshot again at
+use. No write probe, mirror, staged file or synchronization can occur before
+admission. A matching existing copy can
 narrow approved creation to verification. A fresh Check is needed when
 verification would instead create a copy or when the cohort or routes change.
 Continue retains the approved scope and can reuse matching copies and mirror

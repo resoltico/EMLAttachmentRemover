@@ -84,8 +84,9 @@ filesystem cannot publish without overwriting an existing file, choose another
 save folder.
 
 Desktop Create and Continue first compare the full current actionable batch
-with the completed Check. Changes to source versions, routes or planned work
-require another explicit approval before any destination effect. A creation
+with the completed Check. Changes to source bytes, native versions, routes or
+planned work require another explicit approval before any destination effect.
+The comparison covers same-length edits that leave timestamps unchanged. A creation
 can become verification when the current output matches. A missing output that
 was approved only for verification requires another Check. The preview
 counts new copies, existing copies to verify and edits awaiting a save folder

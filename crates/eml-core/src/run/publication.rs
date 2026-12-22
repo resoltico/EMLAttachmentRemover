@@ -547,14 +547,13 @@ fn reconcile_winner<'a>(
     }
     let inspected =
         inspect_existing(plan, index, source, context, control, data).and_then(|inspection| {
-            require_reviewed_inspection(plan, index, &inspection, context, control).map_err(
-                |error| {
+            require_reviewed_inspection(plan, index, source, &inspection, context, control)
+                .map_err(|error| {
                     let mut item = failure(error);
                     item.metadata = Some(data);
                     item.existing = inspection.existing();
                     item
-                },
-            )?;
+                })?;
             Ok(inspection)
         });
     let mut result = match inspected {
@@ -1029,7 +1028,7 @@ mod tests {
             );
             let mut context = RunContext::new(plan.sources());
             let SourcePreparation::Edited(source) =
-                bind_source(plan.sources(), 0, &control).unwrap()
+                bind_source(plan.sources(), 0, &control, false).unwrap()
             else {
                 panic!("expected edit")
             };

@@ -12,7 +12,6 @@ use crate::{
     RunRequest, RunStart, SourceOrigin, SourcePreparation, SourcePreparationError,
     compare_existing,
     destination::{rebind_source_root, source_identities, source_parent},
-    prepare_source,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -211,9 +210,19 @@ fn bind_source(
     sources: &crate::CollectedSources<'_>,
     index: usize,
     control: &RunControl,
+    identify_content: bool,
 ) -> Result<SourcePreparation, Box<ItemFailure<'static>>> {
     let (file, signature) = open_source(sources, index, control)?;
-    prepare_source(file, signature, control).map_err(preparation_failure)
+    crate::source::prepare_source_observed(
+        file,
+        signature,
+        control,
+        identify_content,
+        || {},
+        #[cfg(test)]
+        |_| {},
+    )
+    .map_err(preparation_failure)
 }
 
 enum Classification {
@@ -227,9 +236,10 @@ fn observe_current_source(
     index: usize,
     control: &RunControl,
     classification: Classification,
+    identify_content: bool,
 ) -> Result<SourcePreparation, Box<ItemFailure<'static>>> {
     match classification {
-        Classification::Edit => match bind_source(sources, index, control)? {
+        Classification::Edit => match bind_source(sources, index, control, identify_content)? {
             unchanged @ SourcePreparation::Edited(_) => Ok(unchanged),
             SourcePreparation::NoChange(_) => Err(failure(source_error(
                 BoundFileError::Changed,
@@ -384,7 +394,7 @@ fn plan_prepared<'a>(
         Inspection::Matching(_) => PlanAction::VerifyExisting,
     };
     if let Some(reviewed) = &mut context.reviewed {
-        let edit = match ReviewedEdit::observe(plan, index, &inspection, control) {
+        let edit = match ReviewedEdit::observe(plan, index, source, &inspection, control) {
             Ok(edit) => edit,
             Err(error) => return ItemResult::Failed(failure(error)),
         };
@@ -580,6 +590,7 @@ fn run_with_review(
                 file,
                 signature,
                 control,
+                false,
                 || classifying = Some(index),
                 #[cfg(test)]
                 |phase| (publication_checks.classification_progress)(index, phase, control),
@@ -731,7 +742,13 @@ fn run_with_review(
             break;
         }
         let classification = classification.expect("classified source in admitted plan");
-        let source = match observe_current_source(plan.sources(), index, control, classification) {
+        let source = match observe_current_source(
+            plan.sources(),
+            index,
+            control,
+            classification,
+            context.reviewed.is_some() || context.admitted.is_some(),
+        ) {
             Ok(SourcePreparation::Edited(source)) => source,
             Ok(SourcePreparation::NoChange(facts)) => {
                 if !finish_item(

@@ -349,7 +349,9 @@ fn existing_copy_address_is_checked_again_after_comparison() {
     )
     .ok()
     .unwrap();
-    let SourcePreparation::Edited(source) = bind_source(plan.sources(), 0, &control).ok().unwrap()
+    let SourcePreparation::Edited(source) = bind_source(plan.sources(), 0, &control, false)
+        .ok()
+        .unwrap()
     else {
         panic!("expected edit")
     };
@@ -1165,7 +1167,8 @@ fn save_folder_loss_after_qualification_preserves_final_create_receipts() {
             crate::collect_sources(&request, &control).unwrap(),
             &control,
         );
-        let SourcePreparation::Edited(source) = bind_source(plan.sources(), 0, &control).unwrap()
+        let SourcePreparation::Edited(source) =
+            bind_source(plan.sources(), 0, &control, false).unwrap()
         else {
             panic!("expected edit")
         };
@@ -1969,7 +1972,8 @@ fn removal_detail_byte_budget_omits_one_byte_over_without_changing_edit_facts() 
     let control = RunControl::default();
     let sources = crate::collect_sources(&request, &control).unwrap();
     let plan = plan_destinations(sources, &control);
-    let SourcePreparation::Edited(source) = bind_source(plan.sources(), 0, &control).unwrap()
+    let SourcePreparation::Edited(source) =
+        bind_source(plan.sources(), 0, &control, false).unwrap()
     else {
         panic!("expected edit")
     };

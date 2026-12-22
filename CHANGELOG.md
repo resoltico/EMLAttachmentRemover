@@ -16,7 +16,7 @@
 
 - Reports retain exact removal counts and byte totals when detail is omitted. Use `--format json --full-detail` to stream all details.
 - Only messages with an eligible edit reserve output routes. No-change messages still receive original-file protection.
-- Desktop Create and Continue require a completed Check. Changed work is shown for review before any destination writes, and Check separates new copies from existing copies to verify.
+- Desktop Create and Continue require renewed approval when source bytes or planned work change. Check counts new copies and existing copies to verify separately.
 - Start Over and adding emails prompt before discarding a complete unsaved desktop report.
 
 ### Fixed
