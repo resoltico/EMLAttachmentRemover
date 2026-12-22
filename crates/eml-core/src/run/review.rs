@@ -434,7 +434,7 @@ mod tests {
         }
     }
 
-    fn refuses_changed_cohort(before: &str, after: &str) {
+    fn refuses_changed_cohort(before: &str, after: &str, expected_filename: &[u8]) {
         let (root, request, approval) = same_length_edit(before, after);
         let control = RunControl::default();
         assert!(matches!(
@@ -449,16 +449,53 @@ mod tests {
             GuardedRun::ReviewRequired(_)
         ));
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+
+        #[derive(Default)]
+        struct RenewedSink(Vec<Vec<u8>>);
+        impl EventSink for RenewedSink {
+            fn emit(&mut self, event: Event<'_>) -> io::Result<()> {
+                if let Event::Item(item) = event
+                    && let Some(data) = item.result.metadata()
+                {
+                    self.0.extend(data.removed.iter().filter_map(|part| {
+                        part.filename.as_ref().map(|name| name.as_bytes().to_vec())
+                    }));
+                }
+                Ok(())
+            }
+        }
+        let mut check = request.clone();
+        check.mode = RunMode::DryRun;
+        let mut sink = RenewedSink::default();
+        let (_, renewed) = check_review(&check, &control, &mut sink).unwrap();
+        assert_eq!(sink.0, [b"report.pdf".to_vec(), expected_filename.to_vec()]);
+        let original = fs::read(root.path().join("02.eml")).unwrap();
+        let GuardedRun::Executed(execution) =
+            run_reviewed(&request, &renewed.unwrap(), &control, &mut sink).unwrap()
+        else {
+            panic!("A fresh Check must approve the changed bytes");
+        };
+        assert_eq!(execution.0.counts().created(), 2);
+        let golden = include_str!("../../../../tests/contract/mime/golden/01-gmail-attachment.eml");
+        assert_eq!(
+            fs::read(root.path().join("01.attachments-removed.eml")).unwrap(),
+            golden.as_bytes()
+        );
+        assert_eq!(
+            fs::read(root.path().join("02.attachments-removed.eml")).unwrap(),
+            golden.replace(before, after).as_bytes()
+        );
+        assert_eq!(fs::read(root.path().join("02.eml")).unwrap(), original);
     }
 
     #[test]
     fn equal_native_signature_cannot_approve_changed_attachment_name() {
-        refuses_changed_cohort("report.pdf", "report.zip");
+        refuses_changed_cohort("report.pdf", "report.zip", b"report.zip");
     }
 
     #[test]
     fn equal_native_signature_cannot_approve_changed_retained_body() {
-        refuses_changed_cohort("Hello Bob,", "Hello Dad,");
+        refuses_changed_cohort("Hello Bob,", "Hello Dad,", b"report.pdf");
     }
 
     #[test]
