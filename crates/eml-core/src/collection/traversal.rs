@@ -363,8 +363,6 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
         // before the depth/hidden checks. Reuse that same held child to walk.
         #[cfg(target_os = "macos")]
         let opened = self.apfs_walks.contains_key(&identity).then(open);
-        #[cfg(not(target_os = "macos"))]
-        let opened = None;
         #[cfg(target_os = "macos")]
         if opened
             .as_ref()
@@ -404,7 +402,11 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
             });
             return;
         }
-        match opened.unwrap_or_else(open) {
+        #[cfg(target_os = "macos")]
+        let opened = opened.unwrap_or_else(open);
+        #[cfg(not(target_os = "macos"))]
+        let opened = open();
+        match opened {
             Ok(child) if child.identity() == identity => {
                 self.walk(root, child, child_suffix, child_eligible, depth + 1);
             }
