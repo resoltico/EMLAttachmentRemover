@@ -475,7 +475,7 @@ fn mirrored_destinations_probe_once_per_filesystem_for_eligible_edits() {
         &mut sink,
         false,
         &PublicationChecks {
-            filesystem,
+            filesystem: |directory| crate::fs::FilesystemIdentity::Posix(filesystem(directory)),
             probe,
             ..PublicationChecks::default()
         },
@@ -657,8 +657,11 @@ fn check_requires_directory_write_access_for_the_first_probe_or_a_new_copy() {
             ..PublicationChecks::default()
         };
         if separate_filesystem {
-            checks.filesystem =
-                |directory| u64::from(directory.requested_path().ends_with("restricted"));
+            checks.filesystem = |directory| {
+                crate::fs::FilesystemIdentity::Posix(u64::from(
+                    directory.requested_path().ends_with("restricted"),
+                ))
+            };
         }
         let mut sink = Observed::default();
         let outcome =
@@ -1694,7 +1697,7 @@ fn read_only_mount_preflight_is_check_only_and_probe_cache_respects_error_scope(
     }
 
     let checks = PublicationChecks {
-        filesystem: |_| 41,
+        filesystem: |_| crate::fs::FilesystemIdentity::Posix(41),
         mount_access: |_| Ok(Capability::Supported),
         capability: observed,
         entry_creation_access: supported,

@@ -22,8 +22,10 @@ email-copy outputs and complete-copy publication within that environment.
 - A final copy name exposes complete prepared bytes. Staging bytes are independently
   verified and file-synchronized before publication. Namespace synchronization
   follows; its result is reported separately. Unix uses no-replace rename, with a
-  tested Linux EINVAL link/unlink fallback. Windows uses MoveFileExW without
-  replacement or copy fallback and FlushFileBuffers. A folder that does not
+  tested Linux EINVAL link/unlink fallback. Windows uses MoveFileExW and FlushFileBuffers.
+  Local FAT32 and exFAT use a rename through the held staging handle because
+  the native entry index can change at rename. Both paths require an atomic
+  rename without replacement or a cross-volume copy fallback. A folder that does not
   support namespace synchronization can still receive a verified, file-synchronized
   copy. The report records the limitation. After power loss, the copy name or
   newly added mirror folders may disappear. The original stays protected because
@@ -33,7 +35,14 @@ email-copy outputs and complete-copy publication within that environment.
   Destination edges beneath that root refuse links/reparse points. Unix uses held directory
   descriptors and no-follow relative operations. Windows uses reparse-aware opens,
   held file IDs and requested-directory address checks before path-based child
-  operations. Mirrored directories refuse existing non-directory edges.
+  operations. On local FAT32 and exFAT, Windows supplies a legacy file index
+  instead of a 128-bit file ID. The tool scopes that index to the local volume
+  GUID. It refuses a missing or unusable identity and checks the requested
+  directory and file against the held objects. A FAT directory-entry index
+  can change when a file is moved. After the handle-based rename, the tool
+  re-observes the held candidate and compares that identity with the final
+  entry. If the identity cannot be read, it cannot verify the final address. Mirrored directories refuse existing
+  non-directory edges.
 - Observed source identity, size or mtime changes across a read cause refusal.
   Metadata comparison detects ordinary concurrent changes; it cannot identify
   every possible rewrite that preserves all observed metadata.

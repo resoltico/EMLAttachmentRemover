@@ -67,12 +67,28 @@ pub enum Identity {
         /// File identifier.
         file: [u8; 16],
     },
+    /// A native local FAT32 or exFAT directory-entry index.
+    WindowsFat {
+        /// Local volume GUID, as returned for the held handle.
+        volume: u128,
+        /// Native index at the time of observation.
+        index: u64,
+    },
+}
+
+/// Identity domain for per-filesystem capability observations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum FilesystemIdentity {
+    Posix(u64),
+    Windows(u64),
+    WindowsFat(u128),
 }
 impl Identity {
-    pub(crate) fn filesystem(self) -> u64 {
+    pub(crate) fn filesystem(self) -> FilesystemIdentity {
         match self {
-            Self::Posix { device, .. } => device,
-            Self::Windows { volume, .. } => volume,
+            Self::Posix { device, .. } => FilesystemIdentity::Posix(device),
+            Self::Windows { volume, .. } => FilesystemIdentity::Windows(volume),
+            Self::WindowsFat { volume, .. } => FilesystemIdentity::WindowsFat(volume),
         }
     }
 }
@@ -523,11 +539,15 @@ impl BoundDirectory {
         let attempt = ready.publish(&name);
         let target = match attempt.state {
             PublicationState::Published | PublicationState::Unknown => {
-                remove_owned(self, &name, Some(attempt.candidate.identity()), false)
+                remove_owned(self, &name, attempt.candidate.identity(), false)
             }
             PublicationState::NotPublished => cleanup_state(CleanupState::NotNeeded),
         };
-        settle_probe(attempt.error, attempt.candidate.cleanup(), target)
+        settle_probe(
+            attempt.error.or(attempt.identity_error),
+            attempt.candidate.cleanup(),
+            target,
+        )
     }
 }
 // Both private names need cleanup. Keep a failure at the original name even
@@ -719,32 +739,57 @@ impl ReadyCandidate {
     fn publish_with(
         self,
         name: &OsStr,
-        publish: impl FnOnce(&backend::Directory, &OsStr, &OsStr) -> io::Result<()>,
+        publish: impl FnOnce(&backend::Directory, &File, &OsStr, &OsStr) -> io::Result<()>,
     ) -> PublishAttempt {
+        let mut identity = Ok(self.identity());
         let result = generated_component(name)
             .and_then(|()| self.check_binding())
-            .and_then(|()| publish(&self.directory.inner, &self.name, name));
+            .and_then(|()| {
+                let result = publish(&self.directory.inner, &self.file, &self.name, name);
+                // The held FAT entry can acquire another native index during rename.
+                if matches!(self.identity(), Identity::WindowsFat { .. }) {
+                    identity = backend::signature(&self.file)
+                        .map_err(BoundFileError::into_io_error)
+                        .and_then(|signature| {
+                            if signature.identity.filesystem() != self.identity().filesystem() {
+                                return Err(io::Error::other(
+                                    "Held candidate changed identity domain",
+                                ));
+                            }
+                            Ok(signature.identity)
+                        });
+                }
+                result
+            });
+        let (identity, identity_error) = match identity {
+            Ok(identity) => (Some(identity), None),
+            Err(error) => (None, Some(error)),
+        };
+        let candidate = PublicationCandidate {
+            staged: self,
+            identity,
+        };
         let error = result.err();
         let state = match error {
             None => PublicationState::Published,
-            Some(_) => match self.check_final_identity(name) {
+            Some(_) => match candidate.check_final_identity(name) {
                 Ok(true) => PublicationState::Published,
                 Ok(false) => PublicationState::NotPublished,
                 Err(_) => PublicationState::Unknown,
             },
         };
         PublishAttempt {
-            candidate: PublicationCandidate(self),
+            candidate,
             state,
             error,
+            identity_error,
         }
     }
-    /// Compare a final entry with the exact staged identity, without following links.
-    pub fn check_final_identity(&self, name: &OsStr) -> io::Result<bool> {
+    fn final_entry_matches(&self, name: &OsStr, identity: Identity) -> io::Result<bool> {
         Ok(self
             .directory
             .observe_child_if_present(name)?
-            .is_some_and(|e| e.kind == EntryKind::File && e.identity == self.identity()))
+            .is_some_and(|e| e.kind == EntryKind::File && e.identity == identity))
     }
     /// Remove only the still-owned staging name; a published final name is preserved.
     pub fn cleanup(self) -> CleanupReceipt {
@@ -764,6 +809,8 @@ pub struct PublishAttempt {
     pub state: PublicationState,
     /// Original native failure.
     pub error: Option<io::Error>,
+    /// Failure to read the candidate identity after a native publication attempt.
+    pub identity_error: Option<io::Error>,
 }
 impl PublishAttempt {
     pub(crate) fn can_reconcile_winner(&self) -> bool {
@@ -787,23 +834,29 @@ impl PublishAttempt {
     }
 }
 /// A candidate after its single publication attempt.
-pub struct PublicationCandidate(ReadyCandidate);
+pub struct PublicationCandidate {
+    staged: ReadyCandidate,
+    identity: Option<Identity>,
+}
 impl PublicationCandidate {
-    /// Exact staged object identity.
-    pub fn identity(&self) -> Identity {
-        self.0.identity()
+    /// Identity of the still-held object after the attempt, if observed.
+    pub fn identity(&self) -> Option<Identity> {
+        self.identity
     }
     /// Pre-edge synchronization receipt.
     pub fn file_sync(&self) -> SyncReceipt {
-        self.0.file_sync()
+        self.staged.file_sync()
     }
     /// Compare the requested final entry with the held file.
     pub fn check_final_identity(&self, name: &OsStr) -> io::Result<bool> {
-        self.0.check_final_identity(name)
+        let identity = self.identity.ok_or_else(|| {
+            io::Error::other("Candidate identity is unavailable after publication")
+        })?;
+        self.staged.final_entry_matches(name, identity)
     }
     /// Remove the remaining owned staging name only.
     pub fn cleanup(self) -> CleanupReceipt {
-        self.0.cleanup()
+        self.staged.cleanup()
     }
 }
 fn generated_component(name: &OsStr) -> io::Result<()> {
@@ -844,7 +897,7 @@ fn identity_gets_the_volume_from_both_platforms() {
             inode: 99
         }
         .filesystem(),
-        23
+        FilesystemIdentity::Posix(23)
     );
     assert_eq!(
         Identity::Windows {
@@ -852,7 +905,7 @@ fn identity_gets_the_volume_from_both_platforms() {
             file: [5; 16]
         }
         .filesystem(),
-        74
+        FilesystemIdentity::Windows(74)
     );
 }
 fn random_name() -> io::Result<OsString> {
@@ -941,7 +994,7 @@ mod tests {
             }
             let stage = directory.stage_bytes(b"candidate", || Ok(())).unwrap();
             let attempt =
-                stage.publish_with(name, |_, _, _| Err(io::ErrorKind::Unsupported.into()));
+                stage.publish_with(name, |_, _, _, _| Err(io::ErrorKind::Unsupported.into()));
             assert_eq!(attempt.state, PublicationState::NotPublished);
             assert!(attempt.is_unsupported());
             assert!(attempt.candidate.cleanup().succeeded());
@@ -1070,7 +1123,7 @@ mod tests {
         assert_eq!(directory.observe_child(name).unwrap().identity, identity);
         let unrelated = OsStr::new("other.eml");
         std::fs::write(root.path().join(unrelated), bytes).unwrap();
-        assert!(!ready.check_final_identity(unrelated).unwrap());
+        assert!(!ready.final_entry_matches(unrelated, identity).unwrap());
 
         let attempt = ready.publish(name);
         assert_eq!(
@@ -1078,7 +1131,7 @@ mod tests {
             Some(rustix::io::Errno::EXIST.raw_os_error())
         );
         assert_eq!(attempt.state, PublicationState::Published);
-        assert_eq!(attempt.candidate.identity(), identity);
+        assert_eq!(attempt.candidate.identity(), Some(identity));
         assert!(attempt.candidate.file_sync().succeeded());
         assert!(attempt.candidate.cleanup().succeeded());
         assert!(!staging.exists());
@@ -1160,7 +1213,11 @@ mod tests {
         let directory = BoundDirectory::open(root.path()).unwrap();
         let ready = directory.stage_bytes(b"held bytes", || Ok(())).unwrap();
         let mut attempt = PublishAttempt {
-            candidate: PublicationCandidate(ready),
+            candidate: PublicationCandidate {
+                identity: Some(ready.identity()),
+                staged: ready,
+            },
+            identity_error: None,
             state: PublicationState::Unknown,
             error: None,
         };

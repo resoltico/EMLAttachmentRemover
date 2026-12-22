@@ -33,7 +33,8 @@ struct RunContext {
     publication_directories: crate::binding::PublicationDirectories,
     admitted_removals: RemovalBudget,
     output_admission: [Option<Result<(), OperationFailure>>; 2],
-    publication_probes: HashMap<(bool, u64), Result<(), OperationFailure>>,
+    publication_probes:
+        HashMap<(bool, crate::fs::FilesystemIdentity), Result<(), OperationFailure>>,
     #[cfg(test)]
     before_binding: fn(&DestinationPlan<'_>, usize),
     #[cfg(test)]

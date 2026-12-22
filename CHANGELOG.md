@@ -24,6 +24,7 @@
 
 ### Fixed
 
+- Windows saves copies on local exFAT and FAT32 volumes, which lack named streams. Download marks remain on the originals. [Copy behavior](docs/copy-behavior.md)
 - Selected local APFS directory routes share one walk when native evidence proves case or normalization aliases.
 - Desktop preview retains attachment evidence and spelling-only copy predictions for a missing save folder. Native destination checks wait until the folder is available.
 - A selected path that does not exist fails alone. Other selected emails are still processed.
