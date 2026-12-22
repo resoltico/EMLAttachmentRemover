@@ -304,7 +304,7 @@ impl BoundDirectory {
     }
     /// Synchronize this directory's namespace.
     pub fn sync_namespace(&self) -> SyncReceipt {
-        sync_receipt(&backend::sync_directory(&self.inner))
+        backend::sync_directory(&self.inner)
     }
     /// Stream native directory names; collection owns the entry bound.
     pub fn read_entries(&self) -> io::Result<DirectoryEntries> {
@@ -456,7 +456,7 @@ impl BoundDirectory {
             operation = StageOperation::Sync;
             checkpoint()?;
             let result = file.sync_all();
-            sync = Some(sync_receipt(&result));
+            sync = Some(sync_receipt(&result, false));
             result?;
             Ok(())
         })();
@@ -602,15 +602,6 @@ impl BoundFile {
             return Err(BoundFileError::Changed);
         }
         Ok(())
-    }
-    /// Synchronize an existing destination without writing its bytes.
-    pub fn sync_file(&self) -> SyncReceipt {
-        sync_receipt(&backend::sync_existing(
-            &self.file,
-            &self.parent.inner,
-            &self.name,
-            self.initial.identity,
-        ))
     }
 }
 /// A directory created by this operation, never recursively removed.
@@ -852,11 +843,15 @@ fn random_name() -> io::Result<OsString> {
     name.push_str(".tmp");
     Ok(name.into())
 }
-fn sync_receipt(result: &io::Result<()>) -> SyncReceipt {
+fn sync_receipt(result: &io::Result<()>, namespace: bool) -> SyncReceipt {
     #[cfg(unix)]
     let method = SyncMethod::Fsync;
     #[cfg(windows)]
     let method = SyncMethod::FlushFileBuffers;
+    #[cfg(unix)]
+    let unavailable = |code| code == Some(rustix::io::Errno::INVAL.raw_os_error());
+    #[cfg(windows)]
+    let unavailable = |code| matches!(code, Some(1 | 50));
     match result {
         Ok(()) => SyncReceipt {
             method,
@@ -865,7 +860,9 @@ fn sync_receipt(result: &io::Result<()>) -> SyncReceipt {
         },
         Err(error) => SyncReceipt {
             method,
-            state: if error.kind() == io::ErrorKind::Unsupported {
+            state: if error.kind() == io::ErrorKind::Unsupported
+                || (namespace && unavailable(error.raw_os_error()))
+            {
                 SyncState::Unsupported
             } else {
                 SyncState::Failed
@@ -988,7 +985,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                sync_receipt(&result),
+                sync_receipt(&result, true),
                 SyncReceipt {
                     method,
                     state,
@@ -996,6 +993,29 @@ mod tests {
                 }
             );
         }
+        #[cfg(windows)]
+        let unavailable = [1, 50];
+        #[cfg(unix)]
+        let unavailable = [rustix::io::Errno::INVAL.raw_os_error()];
+        for code in unavailable {
+            let result = Err(io::Error::from_raw_os_error(code));
+            let receipt = sync_receipt(&result, true);
+            assert_eq!(receipt.state, SyncState::Unsupported);
+            assert_eq!(receipt.native_code, Some(i64::from(code)));
+            assert!(receipt.namespace_unsupported());
+            assert!(!sync_receipt(&result, false).succeeded());
+        }
+        #[cfg(unix)]
+        assert_eq!(
+            sync_receipt(
+                &Err(io::Error::from_raw_os_error(
+                    rustix::io::Errno::INVAL.raw_os_error()
+                )),
+                false
+            )
+            .state,
+            SyncState::Failed
+        );
     }
 
     #[cfg(unix)]

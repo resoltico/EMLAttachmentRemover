@@ -14,6 +14,10 @@ files and ordinary files ending in `.attachments-removed.eml` or
 scans also skip entries with the Hidden attribute. To include a hidden
 directory, select it directly.
 
+A selected path that does not exist or cannot name a file or folder fails
+on its own. A path whose contents cannot be determined, such as an
+inaccessible folder, stops the run and reports incomplete discovery.
+
 Folder walks compare names without regard to case and order digit runs
 numerically. The report counts excluded entries. An explicit file selection
 takes precedence over discovery, and the deepest selected folder supplies the
@@ -42,8 +46,8 @@ that would use a reserved Windows device name receive an underscore prefix.
 
 A copy uses `<stem>.attachments-removed.eml`. The tool shortens the stem as
 needed for the filesystem’s filename limit. Conflicts are refused without
-choosing alternate names. Identical existing copies are verified and
-synchronized, and differing files are left intact. The tool refuses aliases
+choosing alternate names. Identical existing copies are verified read-only,
+and differing files are left intact. The tool refuses aliases
 to source files.
 
 Check and Create refuse all contenders for the same planned copy or mirror
@@ -57,6 +61,9 @@ Where the naming rule is unknown, Check compares exact spellings and can
 miss a clash. If two routes reach the same entry during Create, the first
 copy can be saved and the second is refused. No existing copy is overwritten,
 and two selected source folders cannot merge into one mirror during the run.
+In case-folding directories on Linux, Check groups ASCII case variants.
+It can miss Unicode case aliases for names that do not exist yet. Create
+catches those clashes when the names resolve to the same entry.
 
 ## Limits
 
@@ -86,6 +93,11 @@ it, and then publishes it without replacing the destination. Check predicts
 access and publication support from read-only observations. If the destination
 filesystem cannot publish without overwriting an existing file, choose another
 save folder.
+
+Some folders, including Windows network shares, do not offer a folder flush.
+Create can still save a verified copy. The JSON report records that limitation.
+A power failure may lose its new name or newly added mirror folders. The original
+is only read.
 
 Desktop Create and Continue first compare the full current actionable batch
 with the completed Check. Changes to source bytes, native versions, routes or

@@ -240,10 +240,22 @@ fn actual_created_and_up_to_date_wire_fields_come_from_qualified_core_results() 
             &item["existing_observation"]
         };
         assert_eq!(receipt["address"], "verified");
-        assert_eq!(receipt["file_sync"]["state"], "succeeded");
-        assert_eq!(receipt["namespace_sync"]["state"], "succeeded");
-        assert_eq!(receipt["namespace_sync"]["required_edges"], 1);
-        assert_eq!(receipt["namespace_sync"]["completed_edges"], 1);
+        let attempted = status == "created";
+        let state = if attempted {
+            "succeeded"
+        } else {
+            "not_attempted"
+        };
+        assert_eq!(receipt["file_sync"]["state"], state);
+        assert_eq!(receipt["namespace_sync"]["state"], state);
+        assert_eq!(
+            receipt["namespace_sync"]["required_edges"],
+            usize::from(attempted)
+        );
+        assert_eq!(
+            receipt["namespace_sync"]["completed_edges"],
+            usize::from(attempted)
+        );
         assert_eq!(events[2]["result"], "success");
         #[cfg(unix)]
         assert_unix_result_golden(&events, status);
@@ -277,21 +289,20 @@ fn assert_unix_result_golden(events: &[serde_json::Value], status: &str) {
             .is_empty()
     );
     observation[identity_key]["value"] = "1:2".into();
-    for key in ["file_sync", "namespace_sync"] {
-        assert_eq!(observation[key]["state"], "succeeded");
-        assert!(matches!(
-            observation[key]["method"].as_str().unwrap(),
-            "fsync" | "fsync_fullfsync" | "fsync_fullfsync_unsupported"
-        ));
-        if !observation[key]["native_code"].is_null() {
-            assert_eq!(observation[key]["method"], "fsync_fullfsync_unsupported");
-        }
-        // Only native identity and actual OS receipt observations vary.
-        // Counts, fields, paths, metadata and status remain exact goldens.
-        observation[key]["method"] = "fsync".into();
-        observation[key]["native_code"] = serde_json::Value::Null;
-    }
     if status == "created" {
+        for key in ["file_sync", "namespace_sync"] {
+            assert_eq!(observation[key]["state"], "succeeded");
+            assert!(matches!(
+                observation[key]["method"].as_str().unwrap(),
+                "fsync" | "fsync_fullfsync" | "fsync_fullfsync_unsupported"
+            ));
+            if !observation[key]["native_code"].is_null() {
+                assert_eq!(observation[key]["method"], "fsync_fullfsync_unsupported");
+            }
+            // Only native identity and actual OS receipt observations vary.
+            observation[key]["method"] = "fsync".into();
+            observation[key]["native_code"] = serde_json::Value::Null;
+        }
         assert!(matches!(
             observation["cleanup"]["state"].as_str().unwrap(),
             "complete" | "not_needed"

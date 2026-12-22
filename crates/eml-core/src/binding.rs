@@ -39,12 +39,17 @@ impl PublicationDirectories {
                 ErrorCode::DestinationCollision,
                 ErrorPhase::Admission,
                 "Another selected source directory already uses this mirror",
-            ));
+            )
+            .for_shared_mirror());
         }
         Ok(())
     }
 
-    fn claim_mirror(&mut self, mirror: Identity, source: Identity) -> Result<(), OperationFailure> {
+    pub(super) fn claim_mirror(
+        &mut self,
+        mirror: Identity,
+        source: Identity,
+    ) -> Result<(), OperationFailure> {
         self.check_mirror_owner(mirror, source)?;
         self.mirror_owners.insert(mirror, source);
         Ok(())
@@ -184,25 +189,29 @@ impl NamespaceProgress {
         );
     }
     fn record(&mut self, receipt: SyncReceipt) -> Result<(), OperationFailure> {
-        if receipt.state != SyncState::Succeeded {
+        if !receipt.succeeded() && !receipt.namespace_unsupported() {
             self.0.failed_edge_index = Some(self.0.completed_edges);
             self.0.receipt = Some(receipt);
             return Err(OperationFailure::new(
                 ErrorCode::NamespaceSyncFailed,
                 ErrorPhase::Sync,
-                "A required directory synchronization failed or is unsupported",
+                "A required directory synchronization failed",
             ));
         }
-        self.0.receipt = Some(
-            self.0
-                .receipt
-                .map_or(receipt, |previous| weakest_success(previous, receipt)),
-        );
+        self.0.receipt = Some(self.0.receipt.map_or(receipt, |previous| {
+            weakest_namespace_receipt(previous, receipt)
+        }));
         self.0.completed_edges += 1;
         Ok(())
     }
 }
-fn weakest_success(previous: SyncReceipt, next: SyncReceipt) -> SyncReceipt {
+fn weakest_namespace_receipt(previous: SyncReceipt, next: SyncReceipt) -> SyncReceipt {
+    if previous.state == SyncState::Unsupported {
+        return previous;
+    }
+    if next.state == SyncState::Unsupported {
+        return next;
+    }
     use SyncMethod::*;
     match (previous.method, next.method) {
         (a, b) if a == b => previous,
@@ -707,7 +716,16 @@ mod tests {
         let inspected = plan.read_parent(0, &control).unwrap();
         assert!(!inspected.complete);
         let mut synchronized = Vec::new();
-        let binding = DestinationBinding::acquire_with(
+        let unsupported = SyncReceipt {
+            method: if cfg!(windows) {
+                SyncMethod::FlushFileBuffers
+            } else {
+                SyncMethod::Fsync
+            },
+            state: SyncState::Unsupported,
+            native_code: Some(if cfg!(windows) { 1 } else { 22 }),
+        };
+        let mut binding = DestinationBinding::acquire_with(
             &plan,
             0,
             &inspected,
@@ -716,7 +734,11 @@ mod tests {
             cfg!(windows),
             |directory| {
                 synchronized.push(directory.identity());
-                directory.sync_namespace()
+                if synchronized.len() == 1 {
+                    unsupported
+                } else {
+                    directory.sync_namespace()
+                }
             },
         )
         .ok()
@@ -735,6 +757,10 @@ mod tests {
             (ErrorCode::Interrupted, ErrorPhase::Stage)
         );
         binding.check_held(&stopped, true).unwrap();
+        binding.final_sync().unwrap();
+        assert_eq!(binding.namespace().receipt, Some(unsupported));
+        assert_eq!(binding.namespace().completed_edges, 7);
+        assert!(binding.namespace().permits_publication());
         drop(binding);
 
         // A subsequent attempt sees these directories as existing. Recovering a
@@ -781,12 +807,12 @@ mod tests {
                 synchronized.push(directory.identity());
                 if directory.identity() == first {
                     SyncReceipt {
-                        method: SyncMethod::Fsync,
                         state: SyncState::Failed,
                         native_code: Some(5),
+                        ..unsupported
                     }
                 } else {
-                    directory.sync_namespace()
+                    unsupported
                 }
             },
         )
@@ -800,6 +826,7 @@ mod tests {
         assert_eq!(failure.namespace.required_edges, 3);
         assert_eq!(failure.namespace.completed_edges, 1);
         assert_eq!(failure.namespace.failed_edge_index, Some(1));
+        assert_eq!(failure.namespace.receipt.unwrap().state, SyncState::Failed);
         assert_eq!(failure.namespace.receipt.unwrap().native_code, Some(5));
         assert_eq!(failure.cleanup.state, CleanupState::NotNeeded);
         assert!(pending.known.contains(&(first, second)));
@@ -952,8 +979,8 @@ mod tests {
         assert_eq!(progress.0.completed_edges, 2);
         let failed = SyncReceipt {
             method: SyncMethod::Fsync,
-            state: SyncState::Unsupported,
-            native_code: Some(95),
+            state: SyncState::Failed,
+            native_code: Some(5),
         };
         let error = progress.record(failed).unwrap_err();
         assert_eq!(error.code(), ErrorCode::NamespaceSyncFailed);
@@ -962,17 +989,23 @@ mod tests {
         assert_eq!(progress.0.receipt, Some(failed));
     }
     #[test]
-    fn namespace_receipt_uses_the_weakest_success_in_either_order() {
+    fn namespace_receipt_uses_the_weakest_result_in_either_order() {
         use SyncMethod::{Fsync, FsyncFullfsync, FsyncFullfsyncUnsupported};
         let limited = SyncReceipt {
             method: FsyncFullfsyncUnsupported,
             state: SyncState::Succeeded,
             native_code: Some(22),
         };
+        let unsupported = SyncReceipt {
+            method: Fsync,
+            state: SyncState::Unsupported,
+            native_code: Some(95),
+        };
         for (left, right, expected) in [
             (receipt(FsyncFullfsync), receipt(Fsync), receipt(Fsync)),
             (receipt(FsyncFullfsync), limited, limited),
             (receipt(Fsync), limited, limited),
+            (receipt(Fsync), unsupported, unsupported),
         ] {
             for (first, second) in [(left, right), (right, left)] {
                 let mut progress = NamespaceProgress::new();

@@ -142,21 +142,37 @@ fn ordered_dfs_skips_only_walked_names_and_explicit_occurrences_own_entries() {
 }
 
 #[test]
-fn explicit_root_failure_materializes_known_files_without_expanding_folders() {
+fn definite_path_refusals_allow_discovery_but_an_unknown_root_blocks_it() {
     let root = scratch();
     fs::write(root.path().join("first.eml"), b"first").unwrap();
     fs::write(root.path().join("last.eml"), b"last").unwrap();
     fs::create_dir(root.path().join("folder")).unwrap();
     fs::write(root.path().join("folder/unexpanded.eml"), b"unexpanded").unwrap();
-    let req = request(root.path(), &["first.eml", "missing", "folder", "last.eml"]);
+    let req = request(
+        root.path(),
+        &[
+            "first.eml",
+            "missing",
+            "first.eml/child.eml",
+            "folder",
+            "last.eml",
+        ],
+    );
     let found = collect_sources(&req, &RunControl::default()).unwrap();
-    assert_eq!(found.state(), CollectionState::InputAdmissionFailed);
-    assert!(!found.collection_complete());
+    assert_eq!(found.state(), CollectionState::Collected);
+    assert!(found.collection_complete());
     assert_eq!(
         displays(&found),
-        ["first.eml", "missing", "last.eml"].map(PathBuf::from)
+        [
+            "first.eml",
+            "missing",
+            "first.eml/child.eml",
+            &format!("folder{}unexpanded.eml", std::path::MAIN_SEPARATOR),
+            "last.eml",
+        ]
+        .map(PathBuf::from)
     );
-    assert_eq!(found.request_index(2), Some(3));
+    assert_eq!(found.request_index(4), Some(4));
     let CollectedObservation::Failed(error) = found.items()[1].observation() else {
         panic!("missing root must be retained as failure");
     };
@@ -165,12 +181,38 @@ fn explicit_root_failure_materializes_known_files_without_expanding_folders() {
     assert_eq!(error.native_error().unwrap().raw_os_error(), Some(2));
     assert!(error.source().is_some());
     assert_eq!(found.items()[1].origin(), SourceOrigin::Explicit);
-    assert_eq!(
-        found.run_error().unwrap().code(),
-        ErrorCode::InputAdmissionFailed
+    assert!(
+        matches!(found.items()[2].observation(), CollectedObservation::Failed(error)
+        if error.code() == ErrorCode::ReadFailed && error.phase() == ErrorPhase::Admission)
     );
-    assert_eq!(found.examined_entries(), 0);
+    assert!(found.run_error().is_none());
+    assert!(found.examined_entries() > 0);
     drop(found);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("loop", root.path().join("loop")).unwrap();
+        let req = request(root.path(), &["first.eml", "loop", "folder", "last.eml"]);
+        let found = collect_sources(&req, &RunControl::default()).unwrap();
+        assert_eq!(found.state(), CollectionState::InputAdmissionFailed);
+        assert!(!found.collection_complete());
+        assert_eq!(
+            displays(&found),
+            ["first.eml", "loop", "last.eml"].map(PathBuf::from)
+        );
+        assert_eq!(found.request_index(2), Some(3));
+        let CollectedObservation::Failed(error) = found.items()[1].observation() else {
+            panic!("unknown root must be retained as failure");
+        };
+        assert_eq!(
+            error.native_error().unwrap().raw_os_error(),
+            Some(rustix::io::Errno::LOOP.raw_os_error())
+        );
+        assert_eq!(
+            found.run_error().unwrap().code(),
+            ErrorCode::InputAdmissionFailed
+        );
+        assert_eq!(found.examined_entries(), 0);
+    }
     root.close().unwrap();
 }
 
@@ -282,7 +324,9 @@ fn largest_admitted_source_spelling_keeps_the_native_refusal() {
     let req = request(root.path(), &[&spelling]);
     let found = collect_sources(&req, &RunControl::default()).unwrap();
 
-    assert_eq!(found.state(), CollectionState::InputAdmissionFailed);
+    assert_eq!(found.state(), CollectionState::Collected);
+    assert!(found.collection_complete());
+    assert!(found.run_error().is_none());
     assert_eq!(found.items().len(), 1);
     assert_eq!(found.items()[0].native_path(), Path::new(&spelling));
     let CollectedObservation::Failed(error) = found.items()[0].observation() else {
@@ -293,6 +337,13 @@ fn largest_admitted_source_spelling_keeps_the_native_refusal() {
         error.native_error().unwrap().raw_os_error(),
         Some(rustix::io::Errno::NAMETOOLONG.raw_os_error())
     );
+
+    std::os::unix::fs::symlink("loop", root.path().join("loop")).unwrap();
+    let req = request(root.path(), &[&spelling, "loop"]);
+    let found = collect_sources(&req, &RunControl::default()).unwrap();
+    assert_eq!(found.state(), CollectionState::InputAdmissionFailed);
+    assert_eq!(found.items()[0].native_path(), Path::new(&spelling));
+    assert!(!found.collection_complete());
 }
 
 #[test]
@@ -654,7 +705,8 @@ fn explicit_reserved_name_suffix_does_not_skip_missing_operands() {
     let missing = "missing.attachments-removed.eml";
     let req = request(root.path(), &["mail.eml", missing, missing]);
     let found = collect_sources(&req, &RunControl::default()).unwrap();
-    assert_eq!(found.state(), CollectionState::InputAdmissionFailed);
+    assert_eq!(found.state(), CollectionState::Collected);
+    assert!(found.collection_complete());
     assert_eq!(displays(&found), ["mail.eml", missing].map(PathBuf::from));
     assert_eq!(found.skipped().reserved_name, 0);
     let CollectedObservation::Failed(error) = found.items()[1].observation() else {
@@ -666,6 +718,18 @@ fn explicit_reserved_name_suffix_does_not_skip_missing_operands() {
         error.native_error().unwrap().kind(),
         std::io::ErrorKind::NotFound
     );
+
+    #[cfg(unix)]
+    {
+        let looping = "loop.attachments-removed.eml";
+        std::os::unix::fs::symlink(looping, root.path().join(looping)).unwrap();
+        let req = request(root.path(), &["mail.eml", looping, looping]);
+        let found = collect_sources(&req, &RunControl::default()).unwrap();
+        assert_eq!(found.state(), CollectionState::InputAdmissionFailed);
+        assert!(!found.collection_complete());
+        assert_eq!(displays(&found), ["mail.eml", looping].map(PathBuf::from));
+        assert_eq!(found.skipped().reserved_name, 0);
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -797,11 +861,25 @@ fn explicit_alias_includes_reserved_name_and_followed_kind() {
     symlink("missing.eml", path.join(dangling)).unwrap();
     let req = request(path, &[dangling]);
     let found = collect_sources(&req, &RunControl::default()).unwrap();
-    assert_eq!(found.state(), CollectionState::InputAdmissionFailed);
+    assert_eq!(found.state(), CollectionState::Collected);
+    assert!(found.collection_complete());
     assert_eq!(found.skipped().reserved_name, 0);
     assert_eq!(displays(&found), [PathBuf::from(dangling)]);
     assert!(matches!(found.items()[0].observation(),
         CollectedObservation::Failed(error) if error.code() == ErrorCode::ReadFailed));
+
+    let looping = "loop.attachments-removed.eml";
+    symlink(looping, path.join(looping)).unwrap();
+    let req = request(path, &[looping, looping, folder]);
+    let found = collect_sources(&req, &RunControl::default()).unwrap();
+    assert_eq!(found.state(), CollectionState::InputAdmissionFailed);
+    assert!(!found.collection_complete());
+    assert_eq!(found.skipped().reserved_name, 0);
+    assert_eq!(displays(&found), [PathBuf::from(looping)]);
+    assert!(
+        matches!(found.items()[0].observation(), CollectedObservation::Failed(error)
+        if error.native_error().unwrap().raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()))
+    );
 }
 
 #[test]

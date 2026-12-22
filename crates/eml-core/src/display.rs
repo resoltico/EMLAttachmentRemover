@@ -8,7 +8,7 @@ use std::{
 /// invalid native units: Unix bytes as `<0xFF>`, unpaired UTF-16 as `<U+D800>`.
 /// Literal `<` is doubled, distinguishing native-unit markers from filename text.
 /// Controls use the same escapes as [`DisplayText`]. Native-unit distinctions are
-/// preserved. The result is intended for human display. Protocol-2 serialization is separate.
+/// preserved. Windows displays path separators as backslashes. Wire serialization is separate.
 pub struct DisplayPath<'a>(&'a Path);
 impl<'a> DisplayPath<'a> {
     /// Borrow the native path without resolving or changing its spelling.
@@ -28,6 +28,7 @@ impl fmt::Display for DisplayPath<'_> {
             use std::os::windows::ffi::OsStrExt;
             for character in char::decode_utf16(self.0.as_os_str().encode_wide()) {
                 match character {
+                    Ok('/') => formatter.write_char('\\')?,
                     Ok(character) => display_character(character, formatter)?,
                     Err(error) => write!(formatter, "<U+{:04X}>", error.unpaired_surrogate())?,
                 }

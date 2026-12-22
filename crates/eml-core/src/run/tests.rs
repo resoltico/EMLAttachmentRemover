@@ -340,15 +340,6 @@ fn existing_copy_address_is_checked_again_after_comparison() {
         &control,
     );
     let frame = plan.read_parent(0, &control).unwrap();
-    let binding = crate::binding::DestinationBinding::acquire(
-        &plan,
-        0,
-        &frame,
-        &control,
-        &mut crate::binding::PublicationDirectories::default(),
-    )
-    .ok()
-    .unwrap();
     let SourcePreparation::Edited(source) = bind_source(plan.sources(), 0, &control, false)
         .ok()
         .unwrap()
@@ -356,15 +347,15 @@ fn existing_copy_address_is_checked_again_after_comparison() {
         panic!("expected edit")
     };
     let info = plan.records()[0].destination().unwrap();
-    let file = open_existing(binding.directory(), info).unwrap();
+    let file = open_existing(&frame.directory, info).unwrap();
     let compared = crate::compare_existing(&source, file, &control).unwrap();
     assert!(compared.bytes_equal());
     let identity = compared.signature().identity;
     let mut observed = observation(identity, Some(true), true);
-    qualify_existing_address(
+    qualify_inspected_existing(
         &plan,
         0,
-        &binding,
+        &frame,
         &compared,
         &source,
         &control,
@@ -374,17 +365,17 @@ fn existing_copy_address_is_checked_again_after_comparison() {
     fs::rename(&output, &moved).unwrap();
     fs::write(&output, EDIT_COPY).unwrap();
     assert_ne!(
-        binding
-            .directory()
+        frame
+            .directory
             .observe_child(info.basename())
             .unwrap()
             .identity,
         identity
     );
-    let error = qualify_existing_address(
+    let error = qualify_inspected_existing(
         &plan,
         0,
-        &binding,
+        &frame,
         &compared,
         &source,
         &control,
@@ -647,9 +638,7 @@ fn check_requires_directory_write_access_for_the_first_probe_or_a_new_copy() {
     )
     .unwrap();
     let denied = Err((ErrorCode::StageFailed, ErrorPhase::Admission));
-    for (separate_filesystem, existing_verdict) in
-        [(false, Ok(PlanAction::VerifyExisting)), (true, denied)]
-    {
+    for separate_filesystem in [false, true] {
         let mut checks = PublicationChecks {
             entry_creation_access: |directory, entry| {
                 if directory.requested_path().ends_with("restricted") {
@@ -678,7 +667,7 @@ fn check_requires_directory_write_access_for_the_first_probe_or_a_new_copy() {
         assert_eq!(
             sink.0,
             [
-                ("a.eml".into(), existing_verdict),
+                ("a.eml".into(), Ok(PlanAction::VerifyExisting)),
                 ("b.eml".into(), denied),
                 ("c.eml".into(), Ok(PlanAction::Create)),
             ]
@@ -1136,8 +1125,8 @@ fn save_folder_loss_after_qualification_preserves_final_create_receipts() {
                     ItemResult::UpToDate(copy, _) => {
                         let observed = copy.observation();
                         assert_eq!(observed.address, AddressState::Verified);
-                        assert!(observed.file_sync.unwrap().succeeded());
-                        assert!(observed.namespace_sync.succeeded());
+                        assert!(observed.file_sync.is_none());
+                        assert!(observed.namespace_sync.is_unattempted());
                     }
                     unexpected => panic!("Expected a qualified result: {unexpected:?}"),
                 }
@@ -1248,10 +1237,10 @@ fn a_failed_winner_qualification_preserves_losing_candidate_cleanup() {
                 };
                 assert_eq!(cleanup.state, CleanupState::Complete);
                 assert!(cleanup.residual_name.is_none());
-                let winner = item.existing().expect("The matching copy was synchronized");
+                let winner = item.existing().expect("The matching bytes were observed");
                 assert_eq!(winner.bytes_equal, Some(true));
-                assert!(winner.file_sync.unwrap().succeeded());
-                assert!(winner.namespace_sync.succeeded());
+                assert!(winner.file_sync.is_none());
+                assert!(winner.namespace_sync.is_unattempted());
                 assert_ne!(winner.address, AddressState::Verified);
             }
             Ok(())
@@ -1285,14 +1274,16 @@ fn a_failed_winner_qualification_preserves_losing_candidate_cleanup() {
                 assert!(!output.join(COPY).exists());
                 fs::write(output.join(COPY), EDIT_COPY).unwrap();
             },
-            after_destination_sync: |plan, _| {
+            after_inspection: |plan, _| {
                 let crate::OutputLocation::Directory(output) = &plan.sources().request.output
                 else {
                     panic!("Expected a chosen save folder");
                 };
-                assert_eq!(fs::read_dir(output).unwrap().count(), 1);
-                assert_eq!(fs::read(output.join(COPY)).unwrap(), EDIT_COPY);
-                fs::rename(output, output.with_file_name("moved")).unwrap();
+                if let Ok(bytes) = fs::read(output.join(COPY)) {
+                    assert_eq!(fs::read_dir(output).unwrap().count(), 1);
+                    assert_eq!(bytes, EDIT_COPY);
+                    fs::rename(output, output.with_file_name("moved")).unwrap();
+                }
             },
             ..PublicationChecks::default()
         },
@@ -1342,15 +1333,16 @@ fn check_destination_receipts_after_folder_move(existing: bool) {
                 ItemResult::UpToDate(copy, _) if self.address_verified && self.existing => {
                     let copy = copy.observation();
                     assert_eq!(copy.address, AddressState::Verified);
-                    assert!(copy.file_sync.unwrap().succeeded());
-                    assert!(copy.namespace_sync.succeeded());
+                    assert!(copy.file_sync.is_none());
+                    assert!(copy.namespace_sync.is_unattempted());
                 }
                 ItemResult::Failed(item) if !self.address_verified => {
                     if self.existing {
                         let copy = item.existing().unwrap();
+                        assert_eq!(copy.bytes_equal, Some(true));
                         assert_ne!(copy.address, AddressState::Verified);
-                        assert!(copy.file_sync.unwrap().succeeded());
-                        assert!(copy.namespace_sync.succeeded());
+                        assert!(copy.file_sync.is_none());
+                        assert!(copy.namespace_sync.is_unattempted());
                     } else {
                         let FailureEffect::Published(copy) = item.effect() else {
                             panic!("The effect must record the published copy");
@@ -1405,27 +1397,30 @@ fn check_destination_receipts_after_folder_move(existing: bool) {
             RunMode::Create,
         )
         .unwrap();
-        let address_verified = !beside_source && phase == ErrorPhase::Read;
+        let address_verified = !existing && !beside_source && phase == ErrorPhase::Read;
         let mut sink = Receipts {
             address_verified,
             existing,
             saw_item: false,
         };
-        let result = run_inner(
-            &request,
-            &RunControl::default(),
-            &mut sink,
-            false,
-            &PublicationChecks {
-                after_destination_sync: if move_destination {
-                    move_output
-                } else {
-                    move_selected_source
-                },
+        let move_folder = if move_destination {
+            move_output
+        } else {
+            move_selected_source
+        };
+        let checks = if existing {
+            PublicationChecks {
+                after_inspection: move_folder,
                 ..PublicationChecks::default()
-            },
-        )
-        .unwrap();
+            }
+        } else {
+            PublicationChecks {
+                after_destination_sync: move_folder,
+                ..PublicationChecks::default()
+            }
+        };
+        let result =
+            run_inner(&request, &RunControl::default(), &mut sink, false, &checks).unwrap();
         let diagnostic = result
             .run_error()
             .expect("The moved folder must stop the run");
@@ -1444,7 +1439,15 @@ fn check_destination_receipts_after_folder_move(existing: bool) {
             result.counts().up_to_date(),
             usize::from(address_verified && existing)
         );
-        assert_eq!(result.counts().failed(), usize::from(!address_verified));
+        let source_lost_before_matching_qualification = existing && phase == ErrorPhase::Read;
+        assert_eq!(
+            result.counts().uncertain(),
+            usize::from(source_lost_before_matching_qualification)
+        );
+        assert_eq!(
+            result.counts().failed(),
+            usize::from(!address_verified && !source_lost_before_matching_qualification)
+        );
         let actual_copy = match (beside_source, phase) {
             (true, _) => root.path().join("moved/a.attachments-removed.eml"),
             (false, ErrorPhase::Existing) => {
@@ -1468,107 +1471,53 @@ fn existing_copy_folder_loss_preserves_proven_destination_receipts() {
     check_destination_receipts_after_folder_move(true);
 }
 
-#[cfg(unix)]
 #[test]
-fn existing_file_sync_failure_stops_the_run_only_when_the_save_folder_is_lost() {
-    use crate::fs::{SyncMethod, SyncReceipt, SyncState};
-
-    const FAILED_SYNC: SyncReceipt = SyncReceipt {
-        method: SyncMethod::Fsync,
-        state: SyncState::Failed,
-        native_code: Some(5),
-    };
-
-    struct ReceiptSink(bool);
-
-    impl EventSink for ReceiptSink {
-        fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
-            if let Event::Item(event) = event {
-                assert_eq!(event.index, 0);
-                assert!(!std::mem::replace(&mut self.0, true));
-                let ItemResult::Failed(item) = &event.result else {
-                    panic!("Expected an existing-copy synchronization failure");
-                };
-                assert_eq!(
-                    (item.error().code(), item.error().phase()),
-                    (ErrorCode::ExistingSyncFailed, ErrorPhase::Existing)
-                );
-                let observed = item.existing().expect("The existing copy was compared");
-                assert_eq!(observed.bytes_equal, Some(true));
-                assert_eq!(observed.file_sync, Some(FAILED_SYNC));
-                assert!(observed.namespace_sync.receipt.is_none());
-            }
+fn matching_copy_never_requires_dry_run_capability_or_publication_probe() {
+    struct Sink;
+    impl EventSink for Sink {
+        fn emit(&mut self, _: Event<'_>) -> std::io::Result<()> {
             Ok(())
         }
     }
 
-    for lose_output in [false, true] {
-        let root = tempfile::tempdir().unwrap();
-        let source = root.path().join("a.eml");
-        let output = root.path().join("out");
-        fs::create_dir(&output).unwrap();
-        let bytes = EDIT_INPUT;
-        fs::write(&source, bytes).unwrap();
-        fs::write(output.join("a.attachments-removed.eml"), EDIT_COPY).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("a.eml");
+    let output = root.path().join("out");
+    fs::create_dir(&output).unwrap();
+    fs::write(&source, EDIT_INPUT).unwrap();
+    let copy = output.join("a.attachments-removed.eml");
+    fs::write(&copy, EDIT_COPY).unwrap();
+    let modified = fs::metadata(&copy).unwrap().modified().unwrap();
+    let checks = PublicationChecks {
+        probe: |_, _| panic!("A matching copy must never trigger a write probe"),
+        mount_access: |_| panic!("A matching copy does not require writable storage"),
+        capability: |_| panic!("No publication capability needed for a matching copy"),
+        entry_creation_access: |_, _| panic!("No new entry needed for a matching copy"),
+        before_binding: |_, _| panic!("A matching copy uses only a read-only binding"),
+        ..PublicationChecks::default()
+    };
+    for mode in [RunMode::DryRun, RunMode::Create] {
         let request = RunRequest::from_absolute(
-            vec![source],
+            vec![source.clone()],
             crate::OutputLocation::Directory(output.clone()),
-            RunMode::Create,
+            mode,
         )
         .unwrap();
-        let mut sink = ReceiptSink(false);
-        let result = run_inner(
-            &request,
-            &RunControl::default(),
-            &mut sink,
-            false,
-            &PublicationChecks {
-                existing_file_sync: if lose_output {
-                    |plan, _| {
-                        let crate::OutputLocation::Directory(path) = &plan.sources().request.output
-                        else {
-                            panic!("Expected a chosen save folder");
-                        };
-                        fs::rename(path, path.with_file_name("moved")).unwrap();
-                        fs::create_dir(path).unwrap();
-                        FAILED_SYNC
-                    }
-                } else {
-                    |_, _| FAILED_SYNC
-                },
-                ..PublicationChecks::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(result.counts().failed(), 1);
-        assert!(sink.0);
-        if lose_output {
-            let error = result
-                .run_error()
-                .expect("A lost save folder must stop the run");
-            assert_eq!(
-                (error.code(), error.phase()),
-                (ErrorCode::BindFailed, ErrorPhase::Existing)
-            );
-            assert_eq!(error.label(), "Save folder unavailable");
-            assert!(error.cleanup().is_none());
-            assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
-            assert_eq!(
-                fs::read(
-                    output
-                        .with_file_name("moved")
-                        .join("a.attachments-removed.eml")
-                )
-                .unwrap(),
-                EDIT_COPY
-            );
-        } else {
-            assert!(result.run_error().is_none());
-            assert_eq!(
-                fs::read(output.join("a.attachments-removed.eml")).unwrap(),
-                EDIT_COPY
-            );
-        }
+        let outcome =
+            run_inner(&request, &RunControl::default(), &mut Sink, false, &checks).unwrap();
+        assert_eq!(outcome.result(), crate::RunResult::Success);
+        assert_eq!(
+            outcome.counts().planned(),
+            usize::from(mode == RunMode::DryRun)
+        );
+        assert_eq!(
+            outcome.counts().up_to_date(),
+            usize::from(mode == RunMode::Create)
+        );
+        assert_eq!(fs::read(&source).unwrap(), EDIT_INPUT);
+        assert_eq!(fs::read(&copy).unwrap(), EDIT_COPY);
+        assert_eq!(fs::metadata(&copy).unwrap().modified().unwrap(), modified);
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 1);
     }
 }
 
@@ -1862,34 +1811,6 @@ fn item_terminal_observations_keep_interruption_and_prior_source_folder_loss() {
 }
 
 #[test]
-fn either_existing_copy_sync_receipt_counts_as_destination_work() {
-    let receipt = crate::fs::SyncReceipt {
-        method: crate::SyncMethod::Fsync,
-        state: crate::SyncState::Succeeded,
-        native_code: None,
-    };
-    for (file, namespace) in [(false, false), (true, false), (false, true)] {
-        let mut item = failure(OperationFailure::new(
-            ErrorCode::ReadFailed,
-            ErrorPhase::Existing,
-            "Synthetic existing copy failure",
-        ));
-        item.existing = Some(crate::ExistingObservation {
-            identity: None,
-            bytes_equal: Some(true),
-            stable: true,
-            address: AddressState::Unknown,
-            file_sync: file.then_some(receipt),
-            namespace_sync: NamespaceObservation {
-                receipt: namespace.then_some(receipt),
-                ..NamespaceObservation::unattempted()
-            },
-        });
-        assert_eq!(item_touched_destination(&item), file || namespace);
-    }
-}
-
-#[test]
 fn no_change_never_reaches_destination_admission_inspection_or_writes() {
     struct NoDestination(usize);
     impl EventSink for NoDestination {
@@ -1924,7 +1845,6 @@ fn no_change_never_reaches_destination_admission_inspection_or_writes() {
         after_inspection: |_, _| panic!("destination inspection"),
         after_destination_sync: |_, _| panic!("destination synchronization"),
         read_existing: |_, _, _, _| panic!("existing copy read"),
-        existing_file_sync: |_, _| panic!("existing copy synchronization"),
         filesystem: |_| panic!("publication filesystem lookup"),
         probe: |_, _| panic!("publication probe"),
         mount_access: |_| panic!("mount access probe"),
@@ -2151,12 +2071,11 @@ fn approved(request: &RunRequest) -> ReviewedPlan {
 }
 
 #[test]
-fn guarded_cohort_rejects_late_edits_before_probe_binding_or_sync() {
+fn guarded_cohort_rejects_late_edits_before_probe_or_binding() {
     use std::cell::Cell;
     thread_local! {
         static PROBES: Cell<usize> = const { Cell::new(0) };
         static BINDINGS: Cell<usize> = const { Cell::new(0) };
-        static RESYNCS: Cell<usize> = const { Cell::new(0) };
     }
     let control = RunControl::default();
     let checks = PublicationChecks {
@@ -2165,10 +2084,6 @@ fn guarded_cohort_rejects_late_edits_before_probe_binding_or_sync() {
             (PublicationChecks::default().probe)(directory, control)
         },
         before_binding: |_, _| BINDINGS.set(BINDINGS.get() + 1),
-        existing_file_sync: |_, compared| {
-            RESYNCS.set(RESYNCS.get() + 1);
-            compared.sync_file()
-        },
         ..PublicationChecks::default()
     };
     for change in [
@@ -2239,11 +2154,7 @@ fn guarded_cohort_rejects_late_edits_before_probe_binding_or_sync() {
             "{change}"
         );
         assert_eq!(sink.events, 0, "{change}");
-        assert_eq!(
-            (PROBES.replace(0), BINDINGS.replace(0), RESYNCS.replace(0)),
-            (0, 0, 0),
-            "{change}"
-        );
+        assert_eq!((PROBES.replace(0), BINDINGS.replace(0)), (0, 0), "{change}");
         assert_eq!(fs::read_dir(&output).unwrap().count(), 0, "{change}");
         assert_eq!(fs::read(&a).unwrap(), original);
         if change == "late" {
@@ -2270,7 +2181,6 @@ fn guarded_cohort_rejects_late_edits_before_probe_binding_or_sync() {
             };
             let (outcome, _) = *execution;
             assert_eq!(outcome.counts().up_to_date(), 2);
-            assert_eq!(RESYNCS.replace(0), 2);
             PROBES.set(0);
             BINDINGS.set(0);
         }

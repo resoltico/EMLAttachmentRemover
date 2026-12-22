@@ -342,21 +342,28 @@ pub(super) fn plan_edits<'a>(
     for contenders in existing.values().filter(|group| group.len() > 1) {
         conflicts.extend(contenders.iter().copied());
     }
+    let mut shared_mirrors = HashSet::new();
     for claims in reservations.claims {
         if claims.merged
             || claims.files.len() > 1
             || (!claims.files.is_empty() && !claims.mirrors.is_empty())
         {
             conflicts.extend(claims.files);
+            if claims.merged {
+                shared_mirrors.extend(claims.mirrors.iter().copied());
+            }
             conflicts.extend(claims.mirrors);
         }
     }
     for index in conflicts {
-        let error = OperationFailure::new(
+        let mut error = OperationFailure::new(
             ErrorCode::DestinationCollision,
             ErrorPhase::Admission,
             "Distinct sources may share a destination name, mirror or identity",
         );
+        if shared_mirrors.contains(&index) {
+            error = error.for_shared_mirror();
+        }
         match &mut result.records[index].0 {
             Row::Known { failure, .. } => *failure = Some(error),
             Row::Failed(previous) => *previous = error,

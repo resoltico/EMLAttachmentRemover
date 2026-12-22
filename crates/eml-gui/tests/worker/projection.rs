@@ -131,26 +131,17 @@ fn observation(outcome: Outcome, root: &std::path::Path, name: &str) -> SettledI
                 identity_known: true,
                 bytes_equal: Some(true),
                 stable: true,
-                address: AddressState::Verified,
-                file_sync: if outcome == Outcome::AlreadyExists {
-                    Some(synced)
+                address: if outcome == Outcome::AlreadyExists {
+                    AddressState::Verified
                 } else {
-                    None
+                    AddressState::NotChecked
                 },
-                namespace_sync: if outcome == Outcome::AlreadyExists {
-                    NamespaceObservation {
-                        receipt: Some(synced),
-                        required_edges: 1,
-                        completed_edges: 1,
-                        failed_edge_index: None,
-                    }
-                } else {
-                    NamespaceObservation {
-                        receipt: None,
-                        required_edges: 0,
-                        completed_edges: 0,
-                        failed_edge_index: None,
-                    }
+                file_sync: None,
+                namespace_sync: NamespaceObservation {
+                    receipt: None,
+                    required_edges: 0,
+                    completed_edges: 0,
+                    failed_edge_index: None,
                 },
             });
         }
@@ -278,7 +269,7 @@ fn every_core_outcome_and_error_label_reaches_the_view() {
         assert_eq!(c.window().get_rows().row_count(), outcomes.len());
         for (index, outcome) in outcomes.into_iter().enumerate() {
             let row = c.window().get_rows().row_data(index).unwrap();
-            assert_eq!(row.status, outcome.label());
+            assert_eq!(row.status, outcome.short_label_for(None));
             let tone = match outcome {
                 Outcome::Ready | Outcome::WillVerify => crate::Tone::Accent,
                 Outcome::NoChange | Outcome::Canceled | Outcome::NotProcessed => crate::Tone::Muted,

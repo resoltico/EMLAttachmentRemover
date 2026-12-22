@@ -144,7 +144,7 @@ impl Sink {
                     failure.existing(),
                 )
             }
-            _ => panic!("Dry run cannot create or resynchronize a copy"),
+            _ => panic!("Dry run cannot create or settle an existing copy"),
         };
         if let Some(observed) = existing {
             assert!(observed.file_sync.is_none());
@@ -251,33 +251,61 @@ fn differing_existing_bytes_keep_the_comparison_and_fail_without_overwrite() {
     root.close().unwrap();
 }
 #[test]
-fn failed_explicit_roots_emit_all_and_only_their_gapped_known_positions() {
+fn definite_path_refusals_do_not_hide_plans_but_unknown_roots_leave_gaps() {
     let root = root();
     fs::write(root.path().join("a.eml"), INPUT).unwrap();
     fs::write(root.path().join("b.eml"), INPUT).unwrap();
-    let mut sink = Sink::default();
-    let outcome = dry_run(
-        &request(
-            root.path(),
-            &["a.eml", "missing.eml", "b.eml", "absent"],
-            None,
-        ),
-        &RunControl::default(),
-        &mut sink,
-    )
-    .unwrap();
-    assert_eq!(outcome.total(), 4);
-    assert!(!outcome.collection_complete());
-    assert_eq!(
-        outcome.run_error().unwrap().code(),
-        ErrorCode::InputAdmissionFailed
-    );
-    assert_eq!(outcome.counts().failed(), 2);
-    assert_eq!(outcome.counts().not_processed(), 2);
-    assert_eq!(sink.items.len(), 2);
-    assert_eq!(sink.items[0].index, 1);
-    assert_eq!(sink.items[1].index, 3);
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("absent-loop.eml", root.path().join("absent-loop.eml")).unwrap();
+    let before = fs::read_dir(root.path()).unwrap().count();
+    for (second, complete) in [
+        ("absent", true),
+        #[cfg(unix)]
+        ("absent-loop.eml", false),
+    ] {
+        let mut sink = Sink::default();
+        let outcome = dry_run(
+            &request(
+                root.path(),
+                &["a.eml", "missing.eml", "b.eml", second],
+                None,
+            ),
+            &RunControl::default(),
+            &mut sink,
+        )
+        .unwrap();
+        assert_eq!(outcome.result(), RunResult::Failure);
+        assert_eq!(outcome.total(), 4);
+        assert_eq!(outcome.collection_complete(), complete);
+        assert_eq!(
+            outcome.run_error().map(|error| error.code()),
+            (!complete).then_some(ErrorCode::InputAdmissionFailed)
+        );
+        assert_eq!(outcome.counts().failed(), 2);
+        assert_eq!(outcome.counts().planned(), if complete { 2 } else { 0 });
+        assert_eq!(
+            outcome.counts().not_processed(),
+            if complete { 0 } else { 2 }
+        );
+        assert_eq!(
+            sink.items.iter().map(|item| item.index).collect::<Vec<_>>(),
+            if complete { &[0, 1, 2, 3][..] } else { &[1, 3] }
+        );
+        for item in &sink.items {
+            if matches!(item.index, 1 | 3) {
+                assert_eq!(
+                    item.error,
+                    Some((ErrorCode::ReadFailed, ErrorPhase::Admission))
+                );
+                assert!(item.destination.is_none());
+            } else {
+                assert!(item.action.is_some());
+                assert!(item.destination.is_some());
+            }
+        }
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), before);
+    }
     root.close().unwrap();
 }
 #[test]

@@ -24,8 +24,8 @@ fn every_code_and_allowed_or_disallowed_phase_matches_the_contract_table() {
     }
     assert_eq!(
         expected.len(),
-        29,
-        "Protocol 4 has exactly 29 semantic codes"
+        28,
+        "Protocol 4 has exactly 28 semantic codes"
     );
     assert_eq!(ErrorCode::ALL.len(), expected.len());
     assert_eq!(ErrorPhase::ALL.len(), 12);
@@ -103,7 +103,7 @@ fn wire_names_are_unique_exact_and_do_not_invent_unknown_codes() {
     assert!(
         eml_core::vocabulary::Outcome::Failed(ErrorCode::Malformed)
             .explanation()
-            .contains("MIME")
+            .contains("No copy was made.")
     );
 }
 

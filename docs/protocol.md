@@ -156,6 +156,11 @@ can accompany a published copy. Existing-byte comparison, requested address,
 publication, file sync, namespace sync and cleanup are independent facts. Null
 comparison means unknown; unattempted synchronization means no attempt occurred.
 Native numeric codes retain their `errno` or Win32 domain, without parsing OS prose.
+Namespace `completed_edges` counts both successful and unsupported requests.
+A published copy can report `created` with `namespace_sync.state = "unsupported"`
+when the file flush succeeded and the address was verified. The namespace receipt
+retains the native code and leaves `failed_edge_index` null. An actual namespace
+failure records the failed edge and prevents a successful result.
 
 ## Exit and termination
 
@@ -219,7 +224,6 @@ validating diagnostic pairs can use the core code and phase declarations.
 | ADDRESS_CHANGED | address |
 | ADDRESS_UNVERIFIED | address |
 | CLEANUP_FAILED | admission/cleanup |
-| EXISTING_SYNC_FAILED | existing |
 | INTERRUPTED | admission/read/prepare/existing/stage/write/sync/address/publish |
 | OUTPUT_FAILED | delivery |
 <!-- error-vocabulary:end -->

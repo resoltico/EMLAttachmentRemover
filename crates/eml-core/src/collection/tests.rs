@@ -1,4 +1,23 @@
 use super::*;
+
+#[cfg(windows)]
+#[test]
+fn native_path_refusal_preserves_unknown_windows_roots() {
+    for (codes, refused) in [([2, 3, 123, 267], true), ([5, 53, 67, 1921], false)] {
+        for code in codes {
+            let root =
+                RootKind::path_failure("Selected path failed", io::Error::from_raw_os_error(code));
+            let failure = match (root, refused) {
+                (RootKind::RefusedItem(failure), true) | (RootKind::Failed(failure), false) => {
+                    failure
+                }
+                _ => panic!("Wrong root classification for Windows error {code}"),
+            };
+            assert_eq!(failure.native_error().unwrap().raw_os_error(), Some(code));
+        }
+    }
+}
+
 fn request(root: &Path, output: OutputLocation) -> RunRequest {
     RunRequest {
         paths: vec![PathBuf::from("source")],

@@ -1,7 +1,7 @@
 //! Descriptor-relative Unix operations.
 use super::{
     BoundFileError, EntryKind, EntryObservation, EntryToCreate, FileSignature, Identity,
-    PublicationCapability,
+    PublicationCapability, SyncReceipt, sync_receipt,
 };
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, RenameFlags};
 use std::{
@@ -386,8 +386,8 @@ fn entry_creation_requires_both_write_and_search_permissions() {
     }
 }
 
-pub(super) fn sync_directory(directory: &Directory) -> io::Result<()> {
-    Ok(fs::fsync(&directory.0)?)
+pub(super) fn sync_directory(directory: &Directory) -> SyncReceipt {
+    sync_receipt(&fs::fsync(&directory.0).map_err(io::Error::from), true)
 }
 pub(super) fn entries(directory: &Directory) -> io::Result<Entries> {
     Ok(Entries(fs::Dir::read_from(&directory.0)?))
@@ -477,9 +477,6 @@ pub(super) fn open_file(directory: &Directory, name: &OsStr, follow: bool) -> io
 pub(super) fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
     Ok(rustix::io::pread(file, buffer, offset)?)
 }
-pub(super) fn sync_existing(file: &File, _: &Directory, _: &OsStr, _: Identity) -> io::Result<()> {
-    file.sync_all()
-}
 pub(super) fn create_directory(directory: &Directory, name: &OsStr) -> io::Result<()> {
     Ok(fs::mkdirat(&directory.0, name, Mode::from_raw_mode(0o777))?)
 }
@@ -546,20 +543,22 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn directory_sync_preserves_native_procfs_failure() {
+    fn directory_sync_reports_procfs_einval_as_unsupported() {
         let proc_self = open_directory(None, Path::new("/proc/self"), true).unwrap();
         assert_eq!(
             fs::fstatfs(&proc_self.0).unwrap().f_type,
             fs::PROC_SUPER_MAGIC
         );
+        let receipt = sync_directory(&proc_self);
+        assert!(receipt.namespace_unsupported());
         assert_eq!(
-            sync_directory(&proc_self).unwrap_err().raw_os_error(),
-            Some(rustix::io::Errno::INVAL.raw_os_error())
+            receipt.native_code,
+            Some(i64::from(rustix::io::Errno::INVAL.raw_os_error()))
         );
 
         let root = tempfile::tempdir().unwrap();
         let ordinary = open_directory(None, root.path(), true).unwrap();
-        sync_directory(&ordinary).unwrap();
+        assert!(sync_directory(&ordinary).succeeded());
     }
 
     #[test]

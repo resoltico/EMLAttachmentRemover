@@ -35,6 +35,18 @@ pub struct SyncReceipt {
     pub native_code: Option<i64>,
 }
 impl SyncReceipt {
+    /// Whether the native result identifies an unavailable folder flush.
+    pub(crate) fn namespace_unsupported(self) -> bool {
+        self.state == SyncState::Unsupported
+            && match self.method {
+                SyncMethod::FlushFileBuffers => matches!(self.native_code, Some(1 | 50)),
+                // Linux and macOS fsync can report EINVAL or a native
+                // ENOTSUP/EOPNOTSUPP. Reports are read across platforms.
+                SyncMethod::Fsync => matches!(self.native_code, Some(22 | 45 | 95 | 102)),
+                _ => false,
+            }
+    }
+
     /// Whether the complete receipt consistently records successful synchronization.
     /// This fact alone grants no publication or existing-copy qualification.
     pub fn succeeded(self) -> bool {

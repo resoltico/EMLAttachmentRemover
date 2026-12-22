@@ -38,7 +38,7 @@ fn settlement_without_busy_work_is_rendered_on_next_tick() {
     assert_eq!(c.window().get_view().title, "1 email");
     assert_eq!(
         c.window().get_rows().row_data(0).unwrap().status,
-        "No removable attachments"
+        "Nothing to remove"
     );
 }
 

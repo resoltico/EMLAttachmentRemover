@@ -2,28 +2,27 @@ $ --dry-run -- one.eml plain.eml
 emlattachmentremover @VERSION@ — 2 emails · check only, nothing is written
 Ready                    one.eml → one.attachments-removed.eml · 1 attachment · 1.0 kB → 513 B
                          report.pdf · 507 B
-                         Net size reduction: 515 B
-                         Compound entities were kept intact. Their contents were not inspected.
+                         Some parts contain other parts, such as a forwarded email. They were kept whole without searching them for attachments.
 No removable attachments plain.eml · 24 B
-                         Only direct children of an outer multipart/mixed can be removed. This message’s body was preserved as supplied.
+                         This email has no separately removable attachments. It was left as it is.
 2 emails · 1 ready · 1 with no removable attachments · 1 attachment. Exit 0
 $ -- one.eml plain.eml
 emlattachmentremover @VERSION@ — 2 emails
 Copy saved               one.eml → one.attachments-removed.eml · 1 attachment · 1.0 kB → 513 B
                          report.pdf · 507 B
                          Net size reduction: 515 B
-                         Compound entities were kept intact. Their contents were not inspected.
+                         Some parts contain other parts, such as a forwarded email. They were kept whole without searching them for attachments.
 No removable attachments plain.eml · 24 B
-                         Only direct children of an outer multipart/mixed can be removed. This message’s body was preserved as supplied.
+                         This email has no separately removable attachments. It was left as it is.
 Finished · 1 copy saved · 1 with no removable attachments · 1 attachment. Exit 0
 $ -- one.eml plain.eml
 emlattachmentremover @VERSION@ — 2 emails
 Copy already exists      one.eml → one.attachments-removed.eml · 1 attachment · 1.0 kB → 513 B
                          report.pdf · 507 B
                          Net size reduction: 515 B
-                         Compound entities were kept intact. Their contents were not inspected.
+                         Some parts contain other parts, such as a forwarded email. They were kept whole without searching them for attachments.
 No removable attachments plain.eml · 24 B
-                         Only direct children of an outer multipart/mixed can be removed. This message’s body was preserved as supplied.
+                         This email has no separately removable attachments. It was left as it is.
 Finished · 1 already existed · 1 with no removable attachments. Exit 0
 $ --dry-run -- empty.eml garbage.eml notes.txt
 emlattachmentremover @VERSION@ — 3 emails · check only, nothing is written
@@ -40,8 +39,6 @@ Not an email             notes.txt
 $ -- missing.eml
 emlattachmentremover @VERSION@ — 1 email
 Can’t be read            missing.eml
-                         The file couldn’t be read. Check that it still exists and that you have permission to open it.
+                         The file or folder could not be found.
                          [Code: READ_FAILED · Phase: admission · Detail: Selected path could not be inspected or opened (OS error 2)]
-No copies saved · 1 can’t be copied. Discovery stopped at missing.eml. The total is incomplete. Check that the path is accessible and try again.
-                         [Code: INPUT_ADMISSION_FAILED · Phase: admission · Detail: At least one explicit source root could not bind]
-Exit 1
+No copies saved · 1 can’t be copied. Exit 1

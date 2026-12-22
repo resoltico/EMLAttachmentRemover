@@ -419,17 +419,31 @@ fn malformed_and_oversize_request_errors_are_pre_stream_and_do_not_echo_document
     root.close().unwrap();
 }
 #[test]
-fn missing_source_is_streamed_admission_failure_while_invalid_output_is_exit_two() {
+fn missing_source_fails_alone_while_invalid_output_is_exit_two() {
     let root = root();
+    fs::write(root.path().join("a.eml"), INPUT).unwrap();
     let output = invoke(
         root.path(),
-        &["--format", "json", "--", "missing.eml"],
+        &["--format", "json", "--", "missing.eml", "a.eml"],
         None,
     );
     assert_eq!(output.status.code(), Some(1));
     let values = events(&output.stdout);
-    assert_eq!(values[2]["run_error"]["code"], "INPUT_ADMISSION_FAILED");
-    assert_eq!(values[1]["status"], "failed");
+    let failed = values[1..3]
+        .iter()
+        .find(|item| item["status"] == "failed")
+        .unwrap();
+    assert_eq!(failed["error"]["code"], "READ_FAILED");
+    let display = Path::new(failed["source"]["display"].as_str().unwrap());
+    assert_eq!(display.file_name().unwrap(), "missing.eml");
+    assert_eq!(values[3]["counts"]["created"], 1);
+    assert!(values[3]["run_error"].is_null());
+    assert_eq!(values[3]["collection_complete"], true);
+    assert_eq!(fs::read(root.path().join("a.eml")).unwrap(), INPUT);
+    assert_eq!(
+        fs::read(root.path().join("a.attachments-removed.eml")).unwrap(),
+        GOLDEN
+    );
     let output = invoke(
         root.path(),
         &["--format", "json", "--output-dir", "missing", "--", "a.eml"],
@@ -440,6 +454,30 @@ fn missing_source_is_streamed_admission_failure_while_invalid_output_is_exit_two
     assert!(!output.stderr.is_empty());
     root.close().unwrap();
 }
+#[cfg(unix)]
+#[test]
+fn an_unresolvable_source_still_stops_other_selected_emails() {
+    let dir = root();
+    fs::write(dir.path().join("good.eml"), INPUT).unwrap();
+    std::os::unix::fs::symlink("loop", dir.path().join("loop")).unwrap();
+    let output = invoke(
+        dir.path(),
+        &["--format", "json", "--", "loop", "good.eml"],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let records = events(&output.stdout);
+    let summary = records.last().unwrap();
+    assert_eq!(summary["run_error"]["code"], "INPUT_ADMISSION_FAILED");
+    assert_eq!(summary["collection_complete"], false);
+    assert_eq!(summary["counts"]["not_processed"], 1);
+    assert!(!dir.path().join("good.attachments-removed.eml").exists());
+
+    let human = invoke(dir.path(), &["--", "loop", "good.eml"], None);
+    assert_eq!(human.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&human.stdout).contains("The total is incomplete"));
+}
+
 #[test]
 fn request_pipe_requires_eof_before_any_stream_or_copy() {
     let root = root();
@@ -954,7 +992,7 @@ fn human_preview_reports_only_observed_resource_conflicts() {
         text.contains("Possible embedded resources were kept"),
         "{text}"
     );
-    assert!(text.contains("Net size reduction"), "{text}");
+    assert!(!text.contains("Net size reduction"), "{text}");
     assert!(!dir.path().join("one.attachments-removed.eml").exists());
 }
 
@@ -1171,7 +1209,7 @@ fn unavailable_save_folder_has_one_plain_core_explanation() {
     );
     assert!(String::from_utf8(output.stderr).unwrap().contains(&format!(
         "The save folder isn’t available: {}. Check that it exists and is connected, or use another folder.",
-        missing.display()
+        expected_display_path(&missing)
     )));
     assert!(!root.path().join("a.attachments-removed.eml").exists());
 }
@@ -1186,9 +1224,7 @@ fn damaged_mail_has_different_guidance_from_non_mail() {
     fs::write(root.path().join("empty.eml"), b"").unwrap();
     let output = invoke(root.path(), &["--", "damaged.eml", "empty.eml"], None);
     let text = String::from_utf8(output.stdout).unwrap();
-    assert!(text.contains(
-        "This email’s MIME structure is damaged or incomplete, so it can’t be copied safely."
-    ));
+    assert!(text.contains("This email’s structure is damaged or incomplete. No copy was made."));
     assert!(
         text.contains("This file isn’t an email. It may be empty or a different kind of file.")
     );
@@ -1269,8 +1305,17 @@ fn cli_failure_labels_and_file_destination_are_truthful() {
     );
     assert!(String::from_utf8(output.stderr).unwrap().contains(&format!(
         "{} isn’t a folder. Use a folder for the copies.",
-        target.display()
+        expected_display_path(&target)
     )));
+}
+
+fn expected_display_path(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    if cfg!(windows) {
+        path.replace('/', "\\")
+    } else {
+        path.into_owned()
+    }
 }
 
 #[test]

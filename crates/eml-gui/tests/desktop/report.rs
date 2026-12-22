@@ -146,6 +146,12 @@ fn report_uses_current_protocol_from_real_core() {
                         namespace.native_code.value(),
                     ),
                 ] {
+                    if existing {
+                        assert_eq!(state, records::Synchronization::NotAttempted);
+                        assert_eq!(method, records::SynchronizationMethod::NotRequested);
+                        assert!(code.is_none());
+                        continue;
+                    }
                     assert_eq!(state, records::Synchronization::Succeeded);
                     match method {
                         records::SynchronizationMethod::NotRequested => {
@@ -157,7 +163,11 @@ fn report_uses_current_protocol_from_real_core() {
                         _ => assert!(code.is_none()),
                     }
                 }
-                assert!(namespace.required_edges > 0 && namespace.required_edges <= 513);
+                if existing {
+                    assert_eq!(namespace.required_edges, 0);
+                } else {
+                    assert!(namespace.required_edges > 0 && namespace.required_edges <= 513);
+                }
                 assert_eq!(namespace.completed_edges, namespace.required_edges);
                 assert!(namespace.failed_edge_index.value().is_none());
                 assert!(
@@ -293,7 +303,7 @@ fn all_no_change_preview_finishes_without_offering_create_and_can_save_report() 
     pump(&c, || !c.is_busy());
     assert_eq!(c.window().get_rows().row_count(), 1);
     let row = c.window().get_rows().row_data(0).unwrap();
-    assert_eq!(row.status, "No removable attachments");
+    assert_eq!(row.status, "Nothing to remove");
     assert!(!c.window().get_view().can_start);
     assert!(c.window().get_view().can_export);
     let bytes = exported(&c, dir.path(), "clean.jsonl");
