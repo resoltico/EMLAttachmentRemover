@@ -1157,3 +1157,142 @@ fn active_projection_work_is_bounded_by_changed_rows() {
         }
     }
 }
+
+#[test]
+fn stopped_report_survives_destination_recovery_until_a_new_create() {
+    use crate::{BatchState, DesktopController, preferences::Preferences};
+    use eml_core::{GuardedRun, ItemResult};
+    use std::{
+        fs,
+        time::{Duration, Instant},
+    };
+
+    struct StopAfterCopy<'a>(&'a mut RunSink, &'a RunControl);
+    impl EventSink for StopAfterCopy<'_> {
+        fn emit(&mut self, event: Event<'_>) -> io::Result<()> {
+            if let Event::Item(item) = &event
+                && matches!(item.result, ItemResult::Created(..))
+            {
+                self.1.request_stop();
+            }
+            self.0.emit(event)
+        }
+    }
+
+    i_slint_backend_testing::init_no_event_loop();
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let sources = root.join("inputs");
+    let output = root.join("output");
+    let alternate = root.join("alternate");
+    let offline = root.join("offline");
+    for folder in [&sources, &output, &alternate] {
+        fs::create_dir(folder).unwrap();
+    }
+    let input = include_bytes!("../../../../tests/contract/mime/inputs/01-gmail-attachment.eml");
+    let golden = include_bytes!("../../../../tests/contract/mime/golden/01-gmail-attachment.eml");
+    for name in ["01.eml", "02.eml"] {
+        fs::write(sources.join(name), input).unwrap();
+    }
+    let c = DesktopController::new_reviewed(root.to_owned(), Preferences::load(root.join("prefs")))
+        .unwrap();
+    let ui = c.window();
+    let settle = || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while c.is_busy() {
+            assert!(Instant::now() < deadline);
+            c.tick();
+            thread::yield_now();
+        }
+    };
+    c.stage(vec![sources]).unwrap();
+    c.set_destination(Some(output.clone()));
+    settle();
+
+    let approval = c.runtime.borrow().batch.approval().unwrap();
+    c.runtime.borrow_mut().batch.remove();
+    c.start_pending_with(|request| {
+        WorkerRun::spawn(request, move |request, control, sink| {
+            let GuardedRun::Executed(execution) = eml_core::run_reviewed(
+                request,
+                &approval,
+                control,
+                &mut StopAfterCopy(sink, control),
+            )?
+            else {
+                panic!("The first Create must reach real execution");
+            };
+            let (outcome, approval) = *execution;
+            assert_eq!(outcome.published(), 1);
+            Ok(NativeResult::Ran(
+                Box::new(outcome),
+                Some(Arc::new(approval)),
+            ))
+        })
+    });
+    settle();
+    assert_eq!(ui.get_view().state, BatchState::Stopped);
+    let stopped = c.capture_export().unwrap();
+    c.cancel_export(&stopped);
+    assert_eq!(
+        fs::read(output.join("inputs/01.attachments-removed.eml")).unwrap(),
+        golden
+    );
+    assert!(!output.join("inputs/02.attachments-removed.eml").exists());
+
+    fs::rename(&output, &offline).unwrap();
+    c.start_selection();
+    settle();
+    assert!(!ui.get_view().can_start);
+    assert!(ui.get_view().footer_notice.contains("stopped"));
+    assert_eq!(
+        c.settled_report(),
+        Some((stopped.generation, stopped.jsonl.clone()))
+    );
+
+    fs::rename(&offline, &output).unwrap();
+    for folder in [output, alternate.clone()] {
+        c.set_destination(Some(folder));
+        assert!(!ui.get_view().can_start);
+        c.start_over();
+        assert!(ui.get_view().confirm_ingress);
+        ui.invoke_cancel_ingress();
+        settle();
+        assert!(ui.get_view().can_start);
+        assert!(ui.get_view().footer_notice.contains("stopped"));
+        assert_eq!(
+            c.settled_report(),
+            Some((stopped.generation, stopped.jsonl.clone()))
+        );
+    }
+    assert_eq!(fs::read_dir(&alternate).unwrap().count(), 0);
+
+    c.start_over();
+    assert!(ui.get_view().confirm_ingress);
+    ui.invoke_cancel_ingress();
+    let exported = root.join("stopped.jsonl");
+    c.start_export(exported.clone());
+    settle();
+    assert_eq!(
+        fs::read(exported).unwrap().as_slice(),
+        stopped.jsonl.as_ref()
+    );
+
+    c.set_destination(Some(alternate.clone()));
+    settle();
+    assert_eq!(c.unsaved_report_generation(), None);
+
+    c.start_selection();
+    settle();
+    assert_eq!(ui.get_view().state, BatchState::Done);
+    assert!(!ui.get_view().footer_notice.contains("stopped"));
+    let (generation, complete) = c.settled_report().unwrap();
+    assert!(generation > stopped.generation);
+    assert_ne!(complete, stopped.jsonl);
+    for name in ["01.attachments-removed.eml", "02.attachments-removed.eml"] {
+        assert_eq!(
+            fs::read(alternate.join("inputs").join(name)).unwrap(),
+            golden
+        );
+    }
+}

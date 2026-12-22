@@ -10,22 +10,18 @@ impl DesktopController {
     pub(super) fn settled_report(&self) -> Option<(u64, Arc<[u8]>)> {
         let runtime = self.runtime.borrow();
         let batch = &runtime.batch;
-        let capture = |slot: &state::Slot| match &slot.completion.as_ref()?.capture {
-            worker::ReportCapture::Complete(bytes) => Some((slot.generation, bytes.clone())),
-            worker::ReportCapture::Failed | worker::ReportCapture::Unavailable => None,
+        let report = if let Some(stopped) = batch.retained_stopped_report() {
+            Some(stopped)
+        } else if let Some(create) = &batch.create {
+            create.capture()
+        } else {
+            batch
+                .check
+                .as_ref()
+                .and_then(state::Slot::capture)
+                .or_else(|| batch.previous_check.as_ref().and_then(state::Slot::capture))
         };
-        if let Some(create) = &batch.create {
-            return capture(create);
-        }
-        let stopped = batch.previous_create.as_ref().and_then(capture);
-        if stopped.is_some() {
-            return stopped;
-        }
-        batch
-            .check
-            .as_ref()
-            .and_then(capture)
-            .or_else(|| batch.previous_check.as_ref().and_then(capture))
+        report.map(|(generation, bytes)| (generation, bytes.clone()))
     }
 
     pub(super) fn unsaved_report_generation(&self) -> Option<u64> {

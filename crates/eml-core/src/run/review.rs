@@ -295,7 +295,7 @@ pub(super) fn require_reviewed_inspection(
 fn review_drift() -> OperationFailure {
     OperationFailure::new(
         ErrorCode::AddressChanged,
-        ErrorPhase::Admission,
+        ErrorPhase::Address,
         "Source or destination differs from the admitted review",
     )
 }

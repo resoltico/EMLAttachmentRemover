@@ -26,7 +26,7 @@
 - APFS can save edits with unrelated ASCII and Unicode names in one folder. Plausible aliases still require separate names or qualified native evidence.
 - Selections of the same directory through proved relative and absolute routes share discovery. A stop during classification reports the active attempt and preserves completed observations.
 - A save folder lost before settlement now fails the run even when the last emails need no copy. Earlier verified copies remain in the report.
-- A desktop Create that cannot open the save folder keeps the Check details and the last complete report. Reselect the folder after reconnecting to run a fresh Check.
+- Desktop keeps Check details and the last complete report when Create cannot open the save folder. Changing folders runs a fresh Check and retains any stopped report.
 - Recent save folders and multiple output locations activate the selected path. Their popup rows fit at minimum width and keep the path suffix visible.
 - Desktop list selection and keyboard navigation update only the affected rows.
 - The no-safe-copy explanation says why the message body could not be kept and that no copy was made.

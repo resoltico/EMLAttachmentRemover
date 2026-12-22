@@ -1936,11 +1936,6 @@ pub fn accessible_email_label(name: &str, status: &str, removals: Option<Removal
     }
 }
 
-/// Describes the count of emails to copy after checking completes.
-pub fn emails_to_copy(count: usize) -> String {
-    format!("{} will be copied", email_count(count))
-}
-
 pub(super) const DELIVERY_DETAIL: &str = "Result delivery did not complete";
 
 pub(super) fn report_cleanup_explanation(

@@ -1,6 +1,6 @@
 //! One batch's pure transitions. Worker ownership lives in the controller.
-use crate::worker::{ReportHandle, WorkerCompletion, WorkerState};
-use std::path::PathBuf;
+use crate::worker::{ReportCapture, ReportHandle, WorkerCompletion, WorkerState};
+use std::{path::PathBuf, sync::Arc};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
     Check,
@@ -37,6 +37,12 @@ pub(super) struct Slot {
 impl Slot {
     pub(super) fn settled(&self) -> bool {
         self.completion.is_some() || self.launch_error
+    }
+    pub(super) fn capture(&self) -> Option<(u64, &Arc<[u8]>)> {
+        match &self.completion.as_ref()?.capture {
+            ReportCapture::Complete(bytes) => Some((self.generation, bytes)),
+            ReportCapture::Failed | ReportCapture::Unavailable => None,
+        }
     }
 }
 #[derive(Default)]
@@ -123,6 +129,21 @@ impl Batch {
             None => self.check.as_ref()?,
         };
         slot.completion.as_ref()?.approval.clone()
+    }
+
+    pub(super) fn retained_stopped_report(&self) -> Option<(u64, &Arc<[u8]>)> {
+        let started = self
+            .create
+            .as_ref()
+            .and_then(|slot| slot.report.as_ref())
+            .is_some_and(|handle| handle.with_report(|report| report.start().is_some()));
+        if started {
+            return None;
+        }
+        self.previous_create
+            .as_ref()
+            .filter(|slot| slot.stopped)?
+            .capture()
     }
 
     pub(super) fn displayed_check(&self) -> Option<&Slot> {
@@ -220,10 +241,17 @@ impl Batch {
         self.changed()
     }
     pub(super) fn changed(&mut self) -> Option<Effect> {
+        self.previous_create = None;
+        self.recheck()
+    }
+    pub(super) fn change_destination(&mut self, destination: Option<PathBuf>) -> Option<Effect> {
+        self.destination = destination;
+        self.recheck()
+    }
+    fn recheck(&mut self) -> Option<Effect> {
         self.touch();
         self.check = None;
         self.create = None;
-        self.previous_create = None;
         self.previous_check = None;
         self.review_changed = false;
         self.rejection = None;
@@ -295,10 +323,10 @@ impl Batch {
         }
         self.touch();
         self.active = None;
+        let before_inventory = completion
+            .report
+            .with_report(|report| report.start().is_none());
         if kind == Kind::Create && self.guarded {
-            let before_inventory = completion
-                .report
-                .with_report(|report| report.start().is_none());
             if completion.state == WorkerState::ReviewInterrupted {
                 self.create = if self.continuing {
                     self.previous_create.take()
@@ -322,7 +350,7 @@ impl Batch {
                 return;
             }
         }
-        if kind == Kind::Create {
+        if kind == Kind::Create && (!self.guarded || !before_inventory) {
             self.previous_create = None;
             self.previous_check = None;
         }

@@ -2323,11 +2323,23 @@ fn reviewed_continue_reuses_qualified_copies_and_accepts_unrelated_clean_input()
 
 #[test]
 fn verification_target_lost_after_review_admission_cannot_be_recreated() {
-    struct LoseTarget<'a>(&'a Path);
+    struct LoseTarget<'a> {
+        path: &'a Path,
+        error: Option<(ErrorCode, ErrorPhase)>,
+    }
     impl EventSink for LoseTarget<'_> {
         fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
-            if matches!(event, Event::Start(_)) {
-                fs::remove_file(self.0)?;
+            match event {
+                Event::Start(_) => fs::remove_file(self.path)?,
+                Event::Item(item) => {
+                    let ItemResult::Failed(failure) = &item.result else {
+                        panic!("Missing verification target must produce a refusal");
+                    };
+                    let error = failure.error();
+                    self.error = Some((error.code(), error.phase()));
+                    assert!(!item_touched_destination(failure));
+                }
+                _ => {}
             }
             Ok(())
         }
@@ -2344,11 +2356,15 @@ fn verification_target_lost_after_review_admission_cannot_be_recreated() {
         RunMode::Create,
     )
     .unwrap();
+    let mut sink = LoseTarget {
+        path: &copy,
+        error: None,
+    };
     let GuardedRun::Executed(execution) = run_guarded(
         &request,
         &approved(&request),
         &RunControl::default(),
-        &mut LoseTarget(&copy),
+        &mut sink,
         &PublicationChecks {
             probe: |_, _| panic!("A missing verification target must not reach a probe"),
             before_binding: |_, _| {
@@ -2361,6 +2377,10 @@ fn verification_target_lost_after_review_admission_cannot_be_recreated() {
         panic!("Read-only admission should see the existing copy");
     };
     let (outcome, _) = *execution;
+    assert_eq!(
+        sink.error,
+        Some((ErrorCode::AddressChanged, ErrorPhase::Address))
+    );
     assert_eq!(outcome.counts().failed(), 1);
     assert_eq!(outcome.published(), 0);
     assert!(!copy.exists());

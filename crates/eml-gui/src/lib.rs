@@ -294,16 +294,18 @@ impl DesktopController {
         )?;
         let effect = runtime.batch.replace_inputs(request.paths);
         drop(runtime);
-        self.changed();
+        self.changed(None);
         self.effect(effect);
         self.start_pending();
         self.refresh();
         Ok(())
     }
-    fn changed(&self) {
+    fn changed(&self, retained_report: Option<u64>) {
         self.invalidate_open_feedback();
         self.notice.borrow_mut().take();
-        self.saved_report.borrow_mut().take();
+        self.saved_report
+            .borrow_mut()
+            .take_if(|saved| Some(saved.generation) != retained_report);
     }
     fn effect(&self, effect: Option<Effect>) {
         match effect {
@@ -333,10 +335,13 @@ impl DesktopController {
         }
         let mut runtime = self.runtime.borrow_mut();
         let result = runtime.preferences.set_destination(destination.clone());
-        runtime.batch.destination = destination;
-        let effect = runtime.batch.changed();
+        let effect = runtime.batch.change_destination(destination);
+        let retained_report = runtime
+            .batch
+            .retained_stopped_report()
+            .map(|(generation, _)| generation);
         drop(runtime);
-        self.changed();
+        self.changed(retained_report);
         self.effect(effect);
         if let Err(e) = result {
             self.message(&eml_core::vocabulary::interface_io_error(
@@ -357,7 +362,7 @@ impl DesktopController {
 
     fn reset_batch(&self) {
         let effect = self.runtime.borrow_mut().batch.reset();
-        self.changed();
+        self.changed(None);
         self.effect(effect);
         self.refresh();
     }
@@ -416,7 +421,7 @@ impl DesktopController {
                 });
             }
             Err(error) => {
-                if kind == Kind::Create {
+                if kind == Kind::Create && !runtime.batch.guarded {
                     runtime.batch.previous_create = None;
                 }
                 let completion = worker::WorkerCompletion::rejected(error);
@@ -611,11 +616,14 @@ impl DesktopController {
     }
 
     fn request_batch_intent(&self, intent: BatchIntent) {
-        let settled = matches!(
-            self.runtime.borrow().batch.state(),
-            State::Ready | State::Done | State::Stopped
-        );
-        if settled && let Some(generation) = self.unsaved_report_generation() {
+        let has_report_to_protect = {
+            let runtime = self.runtime.borrow();
+            matches!(
+                runtime.batch.state(),
+                State::Ready | State::Done | State::Stopped
+            ) || runtime.batch.retained_stopped_report().is_some()
+        };
+        if has_report_to_protect && let Some(generation) = self.unsaved_report_generation() {
             *self.pending_batch.borrow_mut() = Some(PendingBatch {
                 intent,
                 generation,

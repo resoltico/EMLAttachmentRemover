@@ -213,7 +213,9 @@ stream and leaves typed delivery running. A worker panic retains observations
 already delivered. Save Report exports an exact complete capture. Create owns
 the report once its execution settles. A pre-inventory save-folder rejection
 keeps the previous observations identified as Check and retains the latest
-applicable complete Check or stopped report during recovery.
+applicable complete Check or stopped report during recovery. The stopped
+report remains available across save-folder choices until a new Create reaches
+inventory or the user confirms a batch change.
 
 A pending reset or ingress decision pins the report generation. Only a
 successful write captured for the same decision can accept it automatically.

@@ -971,15 +971,7 @@ impl crate::DesktopController {
             .into(),
             footer_notice: {
                 let unavailable = folder_notice(&r.batch);
-                let stopped_report = r.batch.review_changed
-                    && r.batch
-                        .previous_create
-                        .as_ref()
-                        .and_then(|slot| slot.completion.as_ref())
-                        .is_some_and(|c| {
-                            matches!(c.capture, crate::worker::ReportCapture::Complete(_))
-                        });
-                if stopped_report {
+                if r.batch.retained_stopped_report().is_some() {
                     [unavailable.as_str(), wording::STOPPED_REPORT_AVAILABLE]
                         .into_iter()
                         .filter(|text| !text.is_empty())
