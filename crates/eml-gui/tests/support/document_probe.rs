@@ -36,7 +36,7 @@ fn record_core(
     result
 }
 fn main() {
-    if let Err(error) = eml_gui::run_desktop(record_core) {
+    if let Err(error) = eml_gui::run_desktop_with_runner(record_core) {
         eprintln!("Native document probe: {error}");
         std::process::exit(1);
     }

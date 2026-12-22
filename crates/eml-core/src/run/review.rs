@@ -1,0 +1,352 @@
+//! Native approval of a bounded actionable cohort. No authority enters the wire format.
+use super::*;
+use std::path::PathBuf;
+
+pub(super) type Cohort = HashMap<PathBuf, ReviewedEdit>;
+pub(super) type MirrorEdges = HashSet<(Identity, Identity)>;
+
+/// A complete Check's actionable work, tied to native source versions and routes.
+#[derive(Clone)]
+pub struct ReviewedPlan {
+    request: RunRequest,
+    cohort: Cohort,
+    pub(super) mirrors: MirrorEdges,
+}
+
+/// Admission of a desktop Create or Continue.
+pub enum GuardedRun {
+    /// Execution started. The approval can be used to Continue after a stop.
+    Executed(Box<(RunOutcome, ReviewedPlan)>),
+    /// The batch requires a fresh Check. This attempt had no destination effects.
+    ReviewRequired(Option<OperationFailure>),
+    /// The read-only admission was stopped before execution.
+    Interrupted,
+}
+
+pub(super) enum Review<'a> {
+    None,
+    Check(&'a mut Option<Cohort>),
+    Guard {
+        approved: &'a ReviewedPlan,
+        state: &'a mut GuardState,
+    },
+}
+pub(super) enum GuardState {
+    Comparing,
+    Interrupted,
+    Executing,
+    Executed(MirrorEdges),
+}
+
+/// Check using the ordinary typed stream and additionally return native approval
+/// when all actionable work was observed and the save folder was available.
+pub fn check_review(
+    request: &RunRequest,
+    control: &RunControl,
+    sink: &mut impl EventSink,
+) -> Result<(RunOutcome, Option<ReviewedPlan>), InvalidRequest> {
+    if request.mode != RunMode::DryRun {
+        return Err(InvalidRequest::DryRunModeRequired);
+    }
+    let mut cohort = None;
+    let outcome = run_with_review(
+        request,
+        control,
+        sink,
+        true,
+        &PublicationChecks::default(),
+        &mut Review::Check(&mut cohort),
+    )?;
+    Ok((
+        outcome,
+        cohort.filter(|c| !c.is_empty()).map(|cohort| ReviewedPlan {
+            request: request.clone(),
+            cohort,
+            mirrors: HashSet::new(),
+        }),
+    ))
+}
+
+/// Compare the entire current cohort before probing, staging or synchronizing.
+/// The same bounded destination plan is retained for use after admission.
+pub fn run_reviewed(
+    request: &RunRequest,
+    approved: &ReviewedPlan,
+    control: &RunControl,
+    sink: &mut impl EventSink,
+) -> Result<GuardedRun, InvalidRequest> {
+    run_guarded(
+        request,
+        approved,
+        control,
+        sink,
+        &PublicationChecks::default(),
+    )
+}
+
+pub(super) fn run_guarded(
+    request: &RunRequest,
+    approved: &ReviewedPlan,
+    control: &RunControl,
+    sink: &mut impl EventSink,
+    checks: &PublicationChecks,
+) -> Result<GuardedRun, InvalidRequest> {
+    if request.mode != RunMode::Create
+        || request.paths != approved.request.paths
+        || request.working_directory != approved.request.working_directory
+        || request.output != approved.request.output
+    {
+        return Ok(GuardedRun::ReviewRequired(None));
+    }
+    let mut state = GuardState::Comparing;
+    let outcome = run_with_review(
+        request,
+        control,
+        sink,
+        false,
+        checks,
+        &mut Review::Guard {
+            approved,
+            state: &mut state,
+        },
+    )?;
+    Ok(match state {
+        GuardState::Comparing => GuardedRun::ReviewRequired(outcome.run_error().cloned()),
+        GuardState::Interrupted => GuardedRun::Interrupted,
+        GuardState::Executing => GuardedRun::Executed(Box::new((outcome, approved.clone()))),
+        GuardState::Executed(mirrors) => {
+            let mut approval = approved.clone();
+            approval.mirrors = mirrors;
+            GuardedRun::Executed(Box::new((outcome, approval)))
+        }
+    })
+}
+
+pub(super) fn complete_review(plan: &DestinationPlan<'_>, outcome: &RunOutcome) -> bool {
+    plan.state() == DestinationPlanState::Complete
+        && outcome.collection_complete
+        && !outcome.interrupted
+        && outcome.run_error.is_none()
+        && outcome.delivery_failure.is_none()
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct ReviewedEdit {
+    source: FileSignature,
+    source_route: Vec<Identity>,
+    destination: PathBuf,
+    destination_route: Vec<Identity>,
+    action: PlanAction,
+}
+impl ReviewedEdit {
+    pub(super) fn observe(
+        plan: &DestinationPlan<'_>,
+        index: usize,
+        inspection: &Inspection,
+        control: &RunControl,
+    ) -> Result<Self, OperationFailure> {
+        let CollectedObservation::File { signature, .. } =
+            plan.sources().items()[index].observation()
+        else {
+            unreachable!("inspection requires an admitted source");
+        };
+        let (frame, action) = match inspection {
+            Inspection::Missing(frame) => (frame, PlanAction::Create),
+            Inspection::Matching(matched) => (&matched.frame, PlanAction::VerifyExisting),
+        };
+        Ok(Self {
+            source: *signature,
+            source_route: crate::destination::source_route(plan.sources(), index, control)?,
+            destination: plan.records()[index]
+                .destination()
+                .expect("inspected route")
+                .native_path()
+                .to_owned(),
+            destination_route: frame.prefix.clone(),
+            action,
+        })
+    }
+
+    fn admits(&self, current: &Self, mirrors: &MirrorEdges) -> bool {
+        self.source == current.source
+            && self.source_route == current.source_route
+            && self.destination == current.destination
+            && current
+                .destination_route
+                .starts_with(&self.destination_route)
+            && current
+                .destination_route
+                .windows(2)
+                .skip(self.destination_route.len() - 1)
+                .all(|edge| mirrors.contains(&(edge[0], edge[1])))
+            && (self.action == current.action || current.action == PlanAction::VerifyExisting)
+    }
+}
+impl ReviewedPlan {
+    pub(super) fn admits(
+        &self,
+        current: &Cohort,
+        plan: &DestinationPlan<'_>,
+        outcome: &RunOutcome,
+    ) -> bool {
+        complete_review(plan, outcome)
+            && self.cohort.len() == current.len()
+            && self.cohort.iter().all(|(path, approved)| {
+                current
+                    .get(path)
+                    .is_some_and(|candidate| approved.admits(candidate, &self.mirrors))
+            })
+    }
+}
+
+/// Reserve the full structural cohort first, then inspect one prepared candidate
+/// at a time. Execution re-prepares only the current item against that inventory.
+pub(super) fn review_candidate(
+    plan: &DestinationPlan<'_>,
+    classified: &[Option<Classification>],
+    control: &RunControl,
+    checks: &PublicationChecks,
+) -> Cohort {
+    let mut context = RunContext::new(plan.sources());
+    context.reviewed = Some(HashMap::new());
+    if plan.state() != DestinationPlanState::Complete {
+        return HashMap::new();
+    }
+    for (index, classification) in classified.iter().enumerate() {
+        if control.is_stopped() {
+            break;
+        }
+        if !matches!(classification, Some(Classification::Edit))
+            || plan.records()[index].failure().is_some()
+        {
+            continue;
+        }
+        if let Ok(SourcePreparation::Edited(source)) = bind_source(plan.sources(), index, control)
+            && admit_destination_for(plan, index, &mut context, control, checks, RunMode::DryRun)
+                .is_ok()
+        {
+            plan_prepared(
+                plan,
+                index,
+                &source,
+                &mut context,
+                control,
+                checks,
+                metadata(&source),
+            );
+        }
+    }
+    context.reviewed.take().unwrap()
+}
+
+fn changed_item(data: MessageMetadata<'_>) -> ItemResult<'_> {
+    let mut item = failure(review_drift());
+    item.metadata = Some(data);
+    ItemResult::Failed(item)
+}
+
+fn unapproved_item<'a>(
+    plan: &DestinationPlan<'_>,
+    index: usize,
+    source: &'a PreparedSource,
+    context: &mut RunContext,
+    control: &RunControl,
+    checks: &PublicationChecks,
+    data: MessageMetadata<'a>,
+) -> ItemResult<'a> {
+    let result = match admit_destination_for(plan, index, context, control, checks, RunMode::DryRun)
+    {
+        Ok(()) => plan_prepared(plan, index, source, context, control, checks, data),
+        Err(error) => {
+            let mut item = publication_admission_failure(error);
+            item.metadata = Some(data);
+            ItemResult::Failed(item)
+        }
+    };
+    match result {
+        failure @ ItemResult::Failed(_) => failure,
+        _ => changed_item(data),
+    }
+}
+
+pub(super) fn require_reviewed_inspection(
+    plan: &DestinationPlan<'_>,
+    index: usize,
+    inspection: &Inspection,
+    context: &RunContext,
+    control: &RunControl,
+) -> Result<(), OperationFailure> {
+    let Some(cohort) = &context.admitted else {
+        return Ok(());
+    };
+    let current = ReviewedEdit::observe(plan, index, inspection, control)?;
+    if cohort
+        .get(plan.sources().items()[index].native_path())
+        .is_some_and(|approved| {
+            approved.admits(&current, context.publication_directories.approved_mirrors())
+        })
+    {
+        Ok(())
+    } else {
+        Err(review_drift())
+    }
+}
+
+fn review_drift() -> OperationFailure {
+    OperationFailure::new(
+        ErrorCode::AddressChanged,
+        ErrorPhase::Admission,
+        "Source or destination differs from the admitted review",
+    )
+}
+
+pub(super) fn execute_reviewed_item<'a>(
+    plan: &DestinationPlan<'_>,
+    index: usize,
+    source: &'a PreparedSource,
+    context: &mut RunContext,
+    control: &RunControl,
+    checks: &PublicationChecks,
+    data: MessageMetadata<'a>,
+) -> ItemResult<'a> {
+    if context
+        .admitted
+        .as_ref()
+        .is_none_or(|cohort| !cohort.contains_key(plan.sources().items()[index].native_path()))
+    {
+        return unapproved_item(plan, index, source, context, control, checks, data);
+    }
+    let inspection = match inspect_existing(plan, index, source, context, control, data) {
+        Ok(value) => value,
+        Err(error) => return ItemResult::Failed(error),
+    };
+    #[cfg(test)]
+    (checks.after_inspection)(plan, index);
+    if let Err(error) = require_reviewed_inspection(plan, index, &inspection, context, control)
+        .and_then(|()| source_before_publication(source))
+    {
+        let mut item = failure(error);
+        item.metadata = Some(data);
+        item.existing = inspection.existing();
+        return ItemResult::Failed(item);
+    }
+    let frame = match &inspection {
+        Inspection::Missing(frame) => frame,
+        Inspection::Matching(matched) => &matched.frame,
+    };
+    let admission = admit_output_root(plan, context, control, checks, RunMode::Create)
+        .and_then(|()| checks.admit(&frame.directory, RunMode::Create, context, control));
+    if let Err(error) = admission {
+        let mut item = publication_admission_failure(error);
+        item.metadata = Some(data);
+        return ItemResult::Failed(item);
+    }
+    match inspection {
+        Inspection::Missing(frame) => {
+            publish_item(plan, index, source, frame, context, control, data)
+        }
+        Inspection::Matching(matched) => {
+            resynchronize_item(plan, index, source, *matched, context, control, data)
+        }
+    }
+}

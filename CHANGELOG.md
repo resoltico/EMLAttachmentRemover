@@ -16,6 +16,8 @@
 
 - Reports retain exact removal counts and byte totals when detail is omitted. Use `--format json --full-detail` to stream all details.
 - Only messages with an eligible edit reserve output routes. No-change messages still receive original-file protection.
+- Desktop Create and Continue require a completed Check. Changed work is shown for review before any destination writes, and Check separates new copies from existing copies to verify.
+- Start Over and adding emails prompt before discarding a complete unsaved desktop report.
 
 ### Fixed
 
@@ -24,7 +26,10 @@
 - APFS can save edits with unrelated ASCII and Unicode names in one folder. Plausible aliases still require separate names or qualified native evidence.
 - Selections of the same directory through proved relative and absolute routes share discovery. A stop during classification reports the active attempt and preserves completed observations.
 - A save folder lost before settlement now fails the run even when the last emails need no copy. Earlier verified copies remain in the report.
-- Desktop Create displays current results without carrying forward stale Check estimates. Continue labels qualified copies observed in an earlier attempt.
+- A desktop Create that cannot open the save folder keeps the Check details and the last complete report. Reselect the folder after reconnecting to run a fresh Check.
+- Recent save folders and multiple output locations activate the selected path. Their popup rows fit at minimum width and keep the path suffix visible.
+- Desktop list selection and keyboard navigation update only the affected rows.
+- The no-safe-copy explanation says why the message body could not be kept and that no copy was made.
 
 - Folder scans walk directories with reserved copy suffixes and accept explicitly selected ordinary suffixed files. Only automatic scans skip ordinary files with those names.
 

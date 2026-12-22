@@ -5,6 +5,8 @@ pub(super) struct PublicationChecks {
     #[cfg(test)]
     pub(super) classification_progress: fn(usize, ErrorPhase, &RunControl),
     #[cfg(test)]
+    pub(super) before_binding: fn(&DestinationPlan<'_>, usize),
+    #[cfg(test)]
     pub(super) after_staging: fn(&DestinationPlan<'_>, usize),
     #[cfg(test)]
     pub(super) after_inspection: fn(&DestinationPlan<'_>, usize),
@@ -30,6 +32,8 @@ impl Default for PublicationChecks {
         Self {
             #[cfg(test)]
             classification_progress: |_, _, _| {},
+            #[cfg(test)]
+            before_binding: |_, _| {},
             #[cfg(test)]
             after_staging: |_, _| {},
             #[cfg(test)]
@@ -64,7 +68,7 @@ impl PublicationChecks {
         context
             .publication_directories
             .require_resolved_cleanup(identity)?;
-        let key = (self.filesystem)(directory);
+        let key = (mode == RunMode::Create, (self.filesystem)(directory));
         if let Some(result) = context.publication_probes.get(&key) {
             return result.clone();
         }
@@ -541,7 +545,19 @@ fn reconcile_winner<'a>(
             cleanup,
         ));
     }
-    let mut result = match inspect_existing(plan, index, source, context, control, data) {
+    let inspected =
+        inspect_existing(plan, index, source, context, control, data).and_then(|inspection| {
+            require_reviewed_inspection(plan, index, &inspection, context, control).map_err(
+                |error| {
+                    let mut item = failure(error);
+                    item.metadata = Some(data);
+                    item.existing = inspection.existing();
+                    item
+                },
+            )?;
+            Ok(inspection)
+        });
+    let mut result = match inspected {
         Ok(Inspection::Matching(matched)) => {
             resynchronize_item(plan, index, source, *matched, context, control, data)
         }
@@ -656,6 +672,8 @@ fn prepare_candidate<'a>(
     ),
     Box<ItemFailure<'a>>,
 > {
+    #[cfg(test)]
+    (context.before_binding)(plan, index);
     let binding = match crate::binding::DestinationBinding::acquire(
         plan,
         index,

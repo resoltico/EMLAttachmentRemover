@@ -9,25 +9,34 @@ impl ReportExport {
 impl DesktopController {
     pub(super) fn settled_report(&self) -> Option<(u64, Arc<[u8]>)> {
         let runtime = self.runtime.borrow();
-        let slot = runtime
-            .batch
-            .create
-            .as_ref()
-            .or(runtime.batch.check.as_ref())?;
-        match &slot.completion.as_ref()?.capture {
+        let batch = &runtime.batch;
+        let capture = |slot: &state::Slot| match &slot.completion.as_ref()?.capture {
             worker::ReportCapture::Complete(bytes) => Some((slot.generation, bytes.clone())),
             worker::ReportCapture::Failed | worker::ReportCapture::Unavailable => None,
+        };
+        if let Some(create) = &batch.create {
+            return capture(create);
         }
+        let stopped = batch.previous_create.as_ref().and_then(capture);
+        if stopped.is_some() {
+            return stopped;
+        }
+        batch
+            .check
+            .as_ref()
+            .and_then(capture)
+            .or_else(|| batch.previous_check.as_ref().and_then(capture))
     }
 
-    pub(super) fn has_unsaved_report(&self) -> bool {
-        self.settled_report().is_some_and(|(generation, _)| {
-            !self
-                .saved_report
-                .borrow()
-                .as_ref()
-                .is_some_and(|saved| saved.generation == generation)
-        })
+    pub(super) fn unsaved_report_generation(&self) -> Option<u64> {
+        self.settled_report()
+            .map(|(generation, _)| generation)
+            .filter(|generation| {
+                self.saved_report
+                    .borrow()
+                    .as_ref()
+                    .is_none_or(|saved| saved.generation != *generation)
+            })
     }
 
     /// Most recently selected report folder, separate from the copy location.
@@ -49,6 +58,12 @@ impl DesktopController {
             generation,
             jsonl,
             token: Rc::new(()),
+            decision: self
+                .pending_batch
+                .borrow()
+                .as_ref()
+                .filter(|pending| pending.generation == generation)
+                .map(|pending| pending.token.clone()),
         };
         *self.pending_save.borrow_mut() = Some(source.clone());
         self.refresh();
@@ -96,6 +111,7 @@ impl DesktopController {
         }
         let target = path.clone();
         let generation = source.generation;
+        let decision = source.decision;
         match std::thread::Builder::new()
             .name("report-export".into())
             .spawn(move || export_report(&path, &source.jsonl))
@@ -105,6 +121,7 @@ impl DesktopController {
                     path: target,
                     task,
                     generation,
+                    decision,
                 })
             }
             Err(error) => self.message(&eml_core::vocabulary::interface_io_error(
@@ -132,7 +149,12 @@ impl DesktopController {
                     generation: job.generation,
                 });
                 self.set_notice(Notice::ReportSaved);
-                if current {
+                let matches_intent = job.decision.as_ref().is_some_and(|token| {
+                    self.pending_batch.borrow().as_ref().is_some_and(|pending| {
+                        pending.generation == job.generation && Rc::ptr_eq(token, &pending.token)
+                    })
+                });
+                if current && matches_intent && !self.quit_pending() {
                     self.accept_ingress();
                 }
             }

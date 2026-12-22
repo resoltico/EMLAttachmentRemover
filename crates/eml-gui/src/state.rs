@@ -1,5 +1,5 @@
 //! One batch's pure transitions. Worker ownership lives in the controller.
-use crate::worker::{ReportHandle, WorkerCompletion};
+use crate::worker::{ReportHandle, WorkerCompletion, WorkerState};
 use std::path::PathBuf;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -45,7 +45,12 @@ pub(super) struct Batch {
     pub destination: Option<PathBuf>,
     pub check: Option<Slot>,
     pub create: Option<Slot>,
-    pub previous_create: Option<ReportHandle>,
+    pub previous_create: Option<Slot>,
+    pub previous_check: Option<Slot>,
+    continuing: bool,
+    pub guarded: bool,
+    pub review_changed: bool,
+    pub rejection: Option<eml_core::OperationFailure>,
     pub active: Option<(Kind, u64)>,
     pub pending: Option<Kind>,
     pub problems_only: bool,
@@ -108,8 +113,44 @@ impl Batch {
             State::Ready
         }
     }
+    pub(super) fn approval(&self) -> Option<std::sync::Arc<eml_core::ReviewedPlan>> {
+        if self.active.is_some() || self.pending == Some(Kind::Check) {
+            return None;
+        }
+        let slot = match &self.create {
+            Some(create) if create.stopped => create,
+            Some(_) => return None,
+            None => self.check.as_ref()?,
+        };
+        slot.completion.as_ref()?.approval.clone()
+    }
+
+    pub(super) fn displayed_check(&self) -> Option<&Slot> {
+        self.check
+            .as_ref()
+            .filter(|slot| {
+                self.previous_check.is_none()
+                    || slot
+                        .report
+                        .as_ref()
+                        .is_some_and(|handle| handle.with_report(|r| r.start().is_some()))
+            })
+            .or(self.previous_check.as_ref())
+    }
+
+    pub(super) fn displayed_run(&self) -> Option<&Slot> {
+        self.create.as_ref().or_else(|| self.displayed_check())
+    }
+
     pub(super) fn copy_availability(&self) -> eml_core::CopyAvailability {
-        use eml_core::CopyPreview;
+        use eml_core::{CopyAvailability, CopyPreview};
+        if self.guarded {
+            return if self.approval().is_some() {
+                CopyAvailability::Available
+            } else {
+                CopyAvailability::Inactive
+            };
+        }
         let decide = |preview: CopyPreview<'_>| {
             self.with_copy_observations(|start, failure| {
                 preview.availability(
@@ -142,10 +183,11 @@ impl Batch {
         &self,
         observe: impl FnOnce(Option<&eml_core::RunStart>, Option<&eml_core::OperationFailure>) -> T,
     ) -> T {
-        let slot = self.create.as_ref().or(self.check.as_ref());
+        let slot = self.displayed_run();
         let failure = slot
             .and_then(|slot| slot.completion.as_ref())
-            .and_then(|completion| completion.failure.as_ref());
+            .and_then(|completion| completion.failure.as_ref())
+            .or(self.rejection.as_ref());
         match slot.and_then(|slot| slot.report.as_ref()) {
             Some(handle) => handle.with_report(|report| {
                 observe(
@@ -158,12 +200,6 @@ impl Batch {
                 )
             }),
             None => observe(None, failure),
-        }
-    }
-    pub(super) fn slot(&self, kind: Kind) -> Option<&Slot> {
-        match kind {
-            Kind::Check => self.check.as_ref(),
-            Kind::Create => self.create.as_ref(),
         }
     }
     pub(super) fn slot_mut(&mut self, kind: Kind) -> Option<&mut Slot> {
@@ -188,6 +224,9 @@ impl Batch {
         self.check = None;
         self.create = None;
         self.previous_create = None;
+        self.previous_check = None;
+        self.review_changed = false;
+        self.rejection = None;
         self.problems_only = false;
         self.selected = None;
         self.pending = (!self.inputs.is_empty()).then_some(Kind::Check);
@@ -225,9 +264,19 @@ impl Batch {
             stopped: false,
         });
         match kind {
-            Kind::Check => self.check = slot,
+            Kind::Check => {
+                if self.review_changed && self.check.is_some() {
+                    self.previous_check = self.check.take();
+                }
+                self.check = slot;
+            }
             Kind::Create => {
-                self.previous_create = self.create.take().and_then(|s| s.report);
+                self.continuing = self.create.as_ref().is_some_and(|slot| slot.stopped);
+                if self.create.is_some() {
+                    self.previous_create = self.create.take();
+                }
+                self.review_changed = false;
+                self.rejection = None;
                 self.create = slot;
             }
         }
@@ -245,10 +294,38 @@ impl Batch {
             return;
         }
         self.touch();
+        self.active = None;
+        if kind == Kind::Create && self.guarded {
+            let before_inventory = completion
+                .report
+                .with_report(|report| report.start().is_none());
+            if completion.state == WorkerState::ReviewInterrupted {
+                self.create = if self.continuing {
+                    self.previous_create.take()
+                } else {
+                    None
+                };
+                return;
+            }
+            if completion.state == WorkerState::ReviewRequired
+                || (before_inventory
+                    && completion
+                        .failure
+                        .as_ref()
+                        .is_some_and(|failure| failure.is_save_folder_unavailable()))
+            {
+                self.create = None;
+                self.review_changed = true;
+                self.rejection = completion.failure;
+                self.problems_only = false;
+                self.pending = Some(Kind::Check);
+                return;
+            }
+        }
         if kind == Kind::Create {
             self.previous_create = None;
+            self.previous_check = None;
         }
-        self.active = None;
         if let Some(slot) = self
             .slot_mut(kind)
             .filter(|slot| slot.generation == generation)
@@ -275,6 +352,7 @@ mod tests {
                 failure: None,
                 report: ReportHandle::default(),
                 capture: crate::worker::ReportCapture::Unavailable,
+                approval: None,
             },
             false,
         );
@@ -295,6 +373,7 @@ mod tests {
             failure: None,
             report: ReportHandle::default(),
             capture: crate::worker::ReportCapture::Unavailable,
+            approval: None,
         };
         let mut batch = Batch::default();
         batch.replace_inputs(vec!["/mail.eml".into()]);
@@ -320,6 +399,7 @@ mod tests {
             failure: None,
             report: ReportHandle::default(),
             capture: crate::worker::ReportCapture::Unavailable,
+            approval: None,
         };
         let mut batch = Batch::default();
         batch.replace_inputs(vec!["/mail.eml".into()]);

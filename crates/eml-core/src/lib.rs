@@ -29,7 +29,10 @@ pub use outcome::{
     PlannedCopy, PublishedCopy, ReportPath, RunOutcome, RunResult, RunStart, UnknownPublication,
 };
 #[cfg(any(unix, windows))]
-pub use run::{MAX_REMOVAL_ENTRIES, MAX_REMOVAL_METADATA_BYTES, dry_run, preview, run};
+pub use run::{
+    GuardedRun, MAX_REMOVAL_ENTRIES, MAX_REMOVAL_METADATA_BYTES, ReviewedPlan, check_review,
+    dry_run, preview, run, run_reviewed,
+};
 #[cfg(any(unix, windows))]
 mod failure;
 #[cfg(any(unix, windows))]

@@ -156,22 +156,47 @@ fn incomplete_counts_and_invalid_admission_keep_typed_causes() {
 }
 
 #[test]
-fn create_scope_counts_unsettled_items_and_excludes_established_failures() {
-    let outcomes = [
-        Outcome::Ready,
-        Outcome::Failed(eml_core::ErrorCode::Malformed),
-    ];
-    assert_eq!(vocabulary::create_scope(3, outcomes, None), Some(2));
-    let unavailable = eml_core::InvalidRequest::OutputDirectory {
-        link: false,
-        path: std::path::PathBuf::from("/unavailable"),
-        error: io::ErrorKind::NotFound.into(),
+fn check_counts_only_observed_plan_actions() {
+    use eml_core::PlanAction::*;
+    use vocabulary::{BatchTotals, PlanCounts};
+
+    for (actions, expected, labels) in [
+        (
+            vec![Create, Create],
+            (2, 0, 0),
+            vec!["2 new copies planned"],
+        ),
+        (
+            vec![VerifyExisting],
+            (0, 1, 0),
+            vec!["1 existing copy to verify"],
+        ),
+        (
+            vec![Create, VerifyExisting],
+            (1, 1, 0),
+            vec!["1 new copy planned", "1 existing copy to verify"],
+        ),
+        (
+            vec![DeferredDestination],
+            (0, 0, 1),
+            vec!["1 edit awaiting save folder"],
+        ),
+        (vec![], (0, 0, 0), vec![]),
+    ] {
+        let mut totals = BatchTotals::from([], 3);
+        for action in actions {
+            totals.plans.observe(action);
+        }
+        let PlanCounts {
+            create,
+            verify,
+            deferred,
+        } = totals.plans;
+        assert_eq!((create, verify, deferred), expected);
+        let mut parts = totals.check_headline(None, None).parts;
+        assert_eq!(parts.pop().as_deref(), Some("3 not processed"));
+        assert_eq!(parts, labels);
     }
-    .into_failure();
-    assert_eq!(
-        vocabulary::create_scope(3, outcomes, Some(&unavailable)),
-        None
-    );
 }
 
 #[test]

@@ -6,6 +6,7 @@ export component TextButton inherits Rectangle {
     in property <string> text;
     in property <TextHorizontalAlignment> text-alignment: left;
     in property <bool> enabled: true;
+    in property <bool> trailing-caption;
     in property <bool> expanded;
     in property <bool> expandable;
     in property <color> foreground: Theme.text;
@@ -13,6 +14,7 @@ export component TextButton inherits Rectangle {
     out property <bool> hovered: pointer.has-hover;
     out property <bool> pressed: pointer.pressed;
     callback clicked();
+    public function focus-button() { keys.focus(); }
     min-width: caption.preferred-width + Theme.space-2 * 2;
     min-height: max(Theme.control-height, caption.preferred-height + Theme.space-2);
     preferred-width: self.min-width;
@@ -39,14 +41,18 @@ export component TextButton inherits Rectangle {
             return reject;
         }
     }
-    caption := Text {
-        text: root.text; overflow: elide; color: root.foreground;
-        opacity: root.enabled ? 1 : 0.5;
-        x: Theme.space-2;
-        width: max(0px, parent.width - Theme.space-2 * 2); height: parent.height;
-        horizontal-alignment: root.text-alignment;
-        vertical-alignment: center;
-        accessible-role: none;
+    caption-frame := Rectangle {
+        x: Theme.space-2; width: max(0px, parent.width - Theme.space-2 * 2); height: parent.height;
+        clip: root.trailing-caption;
+        caption := Text {
+            text: root.text; overflow: elide; color: root.foreground;
+            opacity: root.enabled ? 1 : 0.5;
+            x: root.trailing-caption ? min(0px, parent.width - self.preferred-width) : 0px;
+            width: root.trailing-caption ? max(parent.width, self.preferred-width) : parent.width; height: parent.height;
+            horizontal-alignment: root.text-alignment;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
     }
     pointer := TouchArea { enabled: root.enabled; clicked => { keys.focus(); root.clicked(); } }
 }

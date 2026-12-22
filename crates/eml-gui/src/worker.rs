@@ -28,7 +28,7 @@ enum Observation {
     Start(RunStart),
     Item(Box<SettledItem>),
     Copying(usize),
-    Summary(RunOutcome),
+    Summary(Box<RunOutcome>),
 }
 impl EventSink for RunSink {
     fn emit(&mut self, event: Event<'_>) -> io::Result<()> {
@@ -37,7 +37,7 @@ impl EventSink for RunSink {
         let observation = match &event {
             Event::Start(s) => Observation::Start((**s).clone()),
             Event::Item(i) => Observation::Item(Box::new(SettledItem::from(*i))),
-            Event::Summary(s) => Observation::Summary((**s).clone()),
+            Event::Summary(s) => Observation::Summary(Box::new((**s).clone())),
         };
         self.sender
             .send(observation)
@@ -63,6 +63,8 @@ pub(super) enum WorkerState {
     Stopped,
     Rejected,
     Incomplete,
+    ReviewRequired,
+    ReviewInterrupted,
     Panicked,
 }
 #[derive(Default)]
@@ -130,6 +132,7 @@ pub(super) struct WorkerCompletion {
     pub failure: Option<OperationFailure>,
     pub report: ReportHandle,
     pub capture: ReportCapture,
+    pub approval: Option<Arc<eml_core::ReviewedPlan>>,
 }
 impl WorkerCompletion {
     pub(super) fn rejected(failure: OperationFailure) -> Self {
@@ -140,14 +143,22 @@ impl WorkerCompletion {
             failure: Some(failure),
             report,
             capture: ReportCapture::Unavailable,
+            approval: None,
         }
     }
 }
+enum NativeResult {
+    Ran(Box<RunOutcome>, Option<Arc<eml_core::ReviewedPlan>>),
+    ReviewRequired(Option<OperationFailure>),
+    ReviewInterrupted,
+}
+
 struct Finished {
     outcome: Option<RunOutcome>,
     failure: Option<OperationFailure>,
     state: WorkerState,
     capture: ReportCapture,
+    approval: Option<Arc<eml_core::ReviewedPlan>>,
 }
 pub(super) struct WorkerRun {
     control: RunControl,
@@ -158,6 +169,48 @@ pub(super) struct WorkerRun {
 }
 impl WorkerRun {
     pub(super) fn start(runner: Arc<Runner>, request: RunRequest) -> io::Result<Self> {
+        Self::spawn(request, move |request, control, sink| {
+            runner(request, control, sink).map(|outcome| NativeResult::Ran(Box::new(outcome), None))
+        })
+    }
+
+    pub(super) fn start_reviewed(
+        request: RunRequest,
+        approval: Option<Arc<eml_core::ReviewedPlan>>,
+    ) -> io::Result<Self> {
+        Self::spawn(request, move |request, control, sink| {
+            if request.mode == eml_core::RunMode::DryRun {
+                let (outcome, review) = eml_core::check_review(request, control, sink)?;
+                return Ok(NativeResult::Ran(Box::new(outcome), review.map(Arc::new)));
+            }
+            let Some(approval) = approval else {
+                return Ok(NativeResult::ReviewRequired(None));
+            };
+            Ok(
+                match eml_core::run_reviewed(request, &approval, control, sink)? {
+                    eml_core::GuardedRun::Executed(execution) => {
+                        let (outcome, approval) = *execution;
+                        NativeResult::Ran(Box::new(outcome), Some(Arc::new(approval)))
+                    }
+                    eml_core::GuardedRun::ReviewRequired(failure) => {
+                        NativeResult::ReviewRequired(failure)
+                    }
+                    eml_core::GuardedRun::Interrupted => NativeResult::ReviewInterrupted,
+                },
+            )
+        })
+    }
+
+    fn spawn(
+        request: RunRequest,
+        runner: impl FnOnce(
+            &RunRequest,
+            &RunControl,
+            &mut RunSink,
+        ) -> Result<NativeResult, InvalidRequest>
+        + Send
+        + 'static,
+    ) -> io::Result<Self> {
         let control = RunControl::default();
         let run_control = control.clone();
         let (sender, receiver) = mpsc::channel();
@@ -176,8 +229,8 @@ impl WorkerRun {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 runner(&request, &run_control, &mut sink)
             }));
-            let (outcome, failure, state) = match result {
-                Ok(Ok(outcome)) => {
+            let (outcome, failure, state, approval) = match result {
+                Ok(Ok(NativeResult::Ran(outcome, approval))) => {
                     let failure = outcome
                         .delivery_failure()
                         .map(eml_core::DeliveryFailure::operation_failure);
@@ -189,10 +242,21 @@ impl WorkerRun {
                         } else {
                             WorkerState::Completed
                         };
-                    (Some(outcome), failure, state)
+                    (Some(*outcome), failure, state, approval)
                 }
-                Ok(Err(error)) => (None, Some(error.into_failure()), WorkerState::Rejected),
-                Err(_) => (None, None, WorkerState::Panicked),
+                Ok(Ok(NativeResult::ReviewRequired(failure))) => {
+                    (None, failure, WorkerState::ReviewRequired, None)
+                }
+                Ok(Ok(NativeResult::ReviewInterrupted)) => {
+                    (None, None, WorkerState::ReviewInterrupted, None)
+                }
+                Ok(Err(error)) => (
+                    None,
+                    Some(error.into_failure()),
+                    WorkerState::Rejected,
+                    None,
+                ),
+                Err(_) => (None, None, WorkerState::Panicked, None),
             };
             let capture = match (sink.json, state) {
                 (Err(()), _) => ReportCapture::Failed,
@@ -206,6 +270,7 @@ impl WorkerRun {
                 failure,
                 state,
                 capture,
+                approval,
             }
         })?;
         Ok(Self {
@@ -236,6 +301,7 @@ impl WorkerRun {
                 failure: None,
                 state: WorkerState::Panicked,
                 capture: ReportCapture::Unavailable,
+                approval: None,
             });
         self.drain();
         let mut report = self.report.0.borrow_mut();
@@ -249,6 +315,7 @@ impl WorkerRun {
             failure: finished.failure,
             report: self.report.clone(),
             capture: finished.capture,
+            approval: finished.approval,
         })
     }
     fn drain(&self) {
@@ -263,7 +330,7 @@ impl WorkerRun {
                 }
                 Observation::Summary(s) => {
                     report.copying = None;
-                    report.summary = Some(s);
+                    report.summary = Some(*s);
                 }
             }
         }

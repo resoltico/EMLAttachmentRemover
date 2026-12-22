@@ -890,7 +890,7 @@ fn failure(code: crate::ErrorCode) -> (&'static str, &'static str) {
         ),
         NoSafeCopy => (
             "No safe copy",
-            "A copy needs a surviving direct child with an absent or inline disposition.",
+            "The message body could not be kept safely after removing the attachments. No copy was made.",
         ),
         TrailingContent => (
             "Trailing content",
@@ -1184,6 +1184,51 @@ impl Removals {
         }
     }
 }
+/// Observed Check actions, independent of how many sources were discovered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlanCounts {
+    /// New copies planned at observed destinations.
+    pub create: usize,
+    /// Existing matching copies planned for verification.
+    pub verify: usize,
+    /// Prepared edits whose save destination could not yet be checked.
+    pub deferred: usize,
+}
+impl PlanCounts {
+    /// Add one observed action. Unprocessed and refused rows have no action.
+    pub fn observe(&mut self, action: crate::PlanAction) {
+        match action {
+            crate::PlanAction::Create => self.create += 1,
+            crate::PlanAction::VerifyExisting => self.verify += 1,
+            crate::PlanAction::DeferredDestination => self.deferred += 1,
+        }
+    }
+
+    fn labels(self) -> impl Iterator<Item = String> {
+        [
+            (self.create, "new copy planned", "new copies planned"),
+            (
+                self.verify,
+                "existing copy to verify",
+                "existing copies to verify",
+            ),
+            (
+                self.deferred,
+                "edit awaiting save folder",
+                "edits awaiting save folder",
+            ),
+        ]
+        .into_iter()
+        .filter(|(count, _, _)| *count != 0)
+        .map(|(count, singular, plural)| {
+            format!(
+                "{} {}",
+                format_count(count),
+                if count == 1 { singular } else { plural }
+            )
+        })
+    }
+}
 /// Aggregate of human outcomes; no report or UI dependency.
 #[derive(Clone, Debug, Default)]
 pub struct BatchTotals {
@@ -1191,6 +1236,8 @@ pub struct BatchTotals {
     pub emails: usize,
     /// Counts by the single user outcome.
     pub counts: std::collections::BTreeMap<Outcome, usize>,
+    /// Exact actions observed in a Check.
+    pub plans: PlanCounts,
     /// Sections selected for removal or removed in qualified copies.
     pub removals: Removals,
     /// Represented positions without an outcome because their interface failed.
@@ -1280,6 +1327,19 @@ impl BatchTotals {
         {
             headline.verdict = error.label().into();
         }
+        headline
+    }
+    /// Desktop Check headline with distinct observed actions.
+    pub fn check_headline(
+        &self,
+        total: Option<usize>,
+        error: Option<&crate::OperationFailure>,
+    ) -> Headline {
+        let mut totals = self.clone();
+        totals.counts.remove(&Outcome::Ready);
+        totals.counts.remove(&Outcome::WillVerify);
+        let mut headline = totals.run_headline(HeadlineMode::Check { total }, error);
+        headline.parts.splice(0..0, self.plans.labels());
         headline
     }
     /// Shared verdict and nonzero supporting facts for a settled batch.
@@ -1698,24 +1758,9 @@ pub(crate) fn blocks_copy(error: Option<crate::ErrorCode>) -> bool {
             )
         )
 }
-/// Emails a create can act on, excluding established failures and no-change items without pretending to predict success.
-pub fn create_scope(
-    total: usize,
-    outcomes: impl IntoIterator<Item = Outcome>,
-    error: Option<&crate::OperationFailure>,
-) -> Option<usize> {
-    if blocks_copy(error.map(crate::OperationFailure::code)) {
-        return None;
-    }
-    Some(
-        total.saturating_sub(
-            outcomes
-                .into_iter()
-                .filter(|o| matches!(o, Outcome::Failed(_) | Outcome::NoChange))
-                .count(),
-        ),
-    )
-}
+/// Explain why a guarded attempt needs another explicit decision.
+pub const REVIEW_CHANGED: &str = "The inputs or save folder changed. This attempt wrote no copies. Review the current Check before removing attachments.";
+
 /// Repeat an interrupted removal for the same selection.
 pub const CONTINUE_COPY: &str = "Continue";
 /// Capability action label shared with counts and eligibility meaning.

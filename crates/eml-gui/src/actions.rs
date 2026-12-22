@@ -2,7 +2,7 @@
 use super::*;
 impl DesktopController {
     pub(super) fn locked(&self) -> bool {
-        self.quit_pending() || self.pending_ingress.borrow().is_some()
+        self.quit_pending() || self.pending_batch.borrow().is_some()
     }
     pub(super) fn quit_pending(&self) -> bool {
         let r = self.runtime.borrow();
@@ -87,7 +87,7 @@ impl DesktopController {
 
 impl DesktopController {
     pub(super) fn can_filter(&self) -> bool {
-        !self.locked() && self.rows.borrow().iter().any(present::Row::problem)
+        !self.locked() && self.problem_rows.get() > 0
     }
     pub(super) fn can_copy_details(&self) -> bool {
         !self.locked() && self.selected_original().is_some()

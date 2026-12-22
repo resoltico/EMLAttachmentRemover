@@ -5,6 +5,7 @@ import { Theme } from "theme.slint";
 import { BatchState, Tone, EmailRow, EmailDetail, BatchView, AppWords } from "models.slint";
 import { ActionButton, PrimaryButton, TextButton, Label, Chip, ToneDot, AttachmentChip } from "controls.slint";
 export component BatchPane inherits Rectangle {
+    public function focus-list() { list-focus.focus(); }
     min-height: 0px; preferred-height: 0px; vertical-stretch: 1;
     out property <length> destination-anchor-x: destination-content.absolute-position.x;
     out property <length> destination-anchor-y: destination-content.absolute-position.y;

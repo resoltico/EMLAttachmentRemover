@@ -217,6 +217,7 @@ fn view(items: Vec<SettledItem>, kind: Kind) -> Rc<crate::DesktopController> {
         failure: None,
         report: report.clone(),
         capture: ReportCapture::Unavailable,
+        approval: None,
     };
     let slot = Some(Slot {
         generation: 1,
@@ -769,35 +770,35 @@ fn row_attachment_evidence_controls_chips_size_and_accessible_count() {
     assert_eq!(part.size, "500 B");
 }
 
+use i_slint_core::model::{ModelChangeListener, ModelChangeListenerContainer};
+use std::{cell::RefCell, pin::Pin};
+
+#[derive(Debug, PartialEq, Eq)]
+enum Change {
+    Updated(usize),
+    Added,
+    Removed,
+    Reset,
+}
+#[derive(Default)]
+struct Observed(RefCell<Vec<Change>>);
+impl ModelChangeListener for Observed {
+    fn row_changed(self: Pin<&Self>, row: usize) {
+        self.0.borrow_mut().push(Change::Updated(row));
+    }
+    fn row_added(self: Pin<&Self>, _: usize, _: usize) {
+        self.0.borrow_mut().push(Change::Added);
+    }
+    fn row_removed(self: Pin<&Self>, _: usize, _: usize) {
+        self.0.borrow_mut().push(Change::Removed);
+    }
+    fn reset(self: Pin<&Self>) {
+        self.0.borrow_mut().push(Change::Reset);
+    }
+}
+
 #[test]
 fn refresh_updates_a_matching_row_without_structural_notifications() {
-    use i_slint_core::model::{ModelChangeListener, ModelChangeListenerContainer};
-    use std::{cell::RefCell, pin::Pin};
-
-    #[derive(Debug, PartialEq, Eq)]
-    enum Change {
-        Updated(usize),
-        Added,
-        Removed,
-        Reset,
-    }
-    #[derive(Default)]
-    struct Observed(RefCell<Vec<Change>>);
-    impl ModelChangeListener for Observed {
-        fn row_changed(self: Pin<&Self>, row: usize) {
-            self.0.borrow_mut().push(Change::Updated(row));
-        }
-        fn row_added(self: Pin<&Self>, _: usize, _: usize) {
-            self.0.borrow_mut().push(Change::Added);
-        }
-        fn row_removed(self: Pin<&Self>, _: usize, _: usize) {
-            self.0.borrow_mut().push(Change::Removed);
-        }
-        fn reset(self: Pin<&Self>) {
-            self.0.borrow_mut().push(Change::Reset);
-        }
-    }
-
     i_slint_backend_testing::init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let item = observation(Outcome::Ready, root.path(), "sample.eml");
@@ -903,7 +904,7 @@ fn preview_headline_distinguishes_partial_known_count_from_no_observation() {
 }
 
 #[test]
-fn document_ingress_confirms_only_an_admissible_replacement_of_an_unsaved_create() {
+fn document_ingress_confirms_an_admissible_replacement_of_an_unsaved_report() {
     i_slint_backend_testing::init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let incoming = root.path().join("new.eml");
@@ -947,7 +948,9 @@ fn document_ingress_confirms_only_an_admissible_replacement_of_an_unsaved_create
         .unwrap()
         .capture = ReportCapture::Complete(Arc::from(b"synthetic check\n".as_slice()));
     checked.open_documents(vec![incoming.clone()]);
-    assert!(!checked.ui.get_view().confirm_ingress);
+    assert!(checked.ui.get_view().confirm_ingress);
+    assert!(!checked.runtime.borrow().batch.inputs.contains(&incoming));
+    checked.ui.invoke_accept_ingress();
     assert!(checked.runtime.borrow().batch.inputs.contains(&incoming));
 }
 
@@ -1027,6 +1030,7 @@ fn active_create_projects_current_facts_without_inheriting_preview_metadata() {
         failure: None,
         report: handle,
         capture: ReportCapture::Unavailable,
+        approval: None,
     });
     let rows = crate::present::rows(batch);
     assert_eq!(rows[2].status, RowStatus::Settled(Outcome::NotProcessed));
@@ -1104,5 +1108,52 @@ fn active_projection_work_is_bounded_by_changed_rows() {
         c.tick();
         assert_eq!(c.row_projections.get(), 1);
         assert_eq!(c.model.row_data(0).unwrap().status, "Ready");
+        if size == 4096 {
+            for index in [1, size - 1] {
+                let mut item = observation(
+                    Outcome::Failed(ErrorCode::Malformed),
+                    scratch.path(),
+                    &format!("{index}.eml"),
+                );
+                item.index = index;
+                handle.0.borrow_mut().items.push(item);
+            }
+            c.tick();
+            let listener = Box::pin(ModelChangeListenerContainer::<Observed>::default());
+            c.model
+                .model_tracker()
+                .attach_peer(listener.as_ref().model_peer());
+            let ui = c.window();
+            let verify = |move_selection: &dyn Fn(), bound| {
+                listener.as_ref().get().0.borrow_mut().clear();
+                c.row_projections.set(0);
+                move_selection();
+                assert!(c.row_projections.get() <= bound);
+                assert!(
+                    listener
+                        .as_ref()
+                        .get()
+                        .0
+                        .borrow()
+                        .iter()
+                        .all(|change| matches!(change, Change::Updated(_)))
+                );
+            };
+            verify(
+                &|| ui.invoke_select_email(c.model.row_data(0).unwrap().key),
+                1,
+            );
+            verify(&|| ui.invoke_navigate_email(1, 0), 2);
+            assert_eq!(c.selected_original(), Some(scratch.path().join("1.eml")));
+            ui.invoke_toggle_problems();
+            assert_eq!(c.model.row_count(), 2);
+            verify(&|| ui.invoke_navigate_email(0, 1), 2);
+            assert_eq!(
+                c.selected_original(),
+                Some(scratch.path().join(format!("{}.eml", size - 1)))
+            );
+            verify(&|| ui.invoke_clear_selected(), 1);
+            assert!(c.selected_original().is_none());
+        }
     }
 }

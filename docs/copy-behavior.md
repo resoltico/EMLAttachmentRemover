@@ -50,7 +50,9 @@ Missing copy names must be distinguishable under the destination filesystem’s
 rules. On case-insensitive APFS, conservative checking can group compatibility
 spellings such as `alpha.eml` and `ᴬlpha.eml` even where both names could coexist.
 Check and Create can refuse those absent names together. Existing entries can be
-compared by native identity.
+compared by native identity. On Windows, an absent non-ASCII copy name
+can make competing names in the same folder unverified. Run that email
+separately or choose a separate destination for it.
 
 ## Limits
 
@@ -80,6 +82,14 @@ it, and then publishes it without replacing the destination. Check predicts
 access and publication support from read-only observations. If the destination
 filesystem cannot publish without overwriting an existing file, choose another
 save folder.
+
+Desktop Create and Continue first compare the full current actionable batch
+with the completed Check. Changes to source versions, routes or planned work
+require another explicit approval before any destination effect. A creation
+can become verification when the current output matches. A missing output that
+was approved only for verification requires another Check. The preview
+counts new copies, existing copies to verify and edits awaiting a save folder
+separately. CLI runs operate on the inputs they discover at invocation.
 
 When a run observes that a selected source folder or the save folder is
 unavailable or has been replaced, it stops. Reconnect the unavailable folder or

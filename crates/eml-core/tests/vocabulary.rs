@@ -598,7 +598,7 @@ fn failure_wording_preserves_the_specific_cause() {
     use eml_core::ErrorCode::*;
     for (code, label, guidance) in [
         (MailboxFile, "Several emails in a file", "mailbox export"),
-        (NoSafeCopy, "No safe copy", "a surviving direct child"),
+        (NoSafeCopy, "No safe copy", "No copy was made"),
         (
             TrailingContent,
             "Trailing content",
