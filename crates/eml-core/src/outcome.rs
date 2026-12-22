@@ -87,7 +87,7 @@ pub struct ExistingObservation {
 /// This is independent of CreatedCopy's complete successful qualification.
 #[derive(Debug)]
 pub struct PublishedCopy {
-    identity: Identity,
+    identity: Option<Identity>,
     address: AddressState,
     file_sync: Option<SyncReceipt>,
     namespace_sync: NamespaceObservation,
@@ -95,7 +95,7 @@ pub struct PublishedCopy {
 }
 impl PublishedCopy {
     pub(super) fn observed(
-        identity: Identity,
+        identity: Option<Identity>,
         address: AddressState,
         file_sync: Option<SyncReceipt>,
         namespace_sync: NamespaceObservation,
@@ -109,8 +109,8 @@ impl PublishedCopy {
             cleanup,
         }
     }
-    /// Identity retained through the actual publication edge.
-    pub fn identity(&self) -> Identity {
+    /// Held candidate identity, when observed after publication.
+    pub fn identity(&self) -> Option<Identity> {
         self.identity
     }
     /// Actual requested-address observation.
@@ -138,7 +138,7 @@ impl CreatedCopy {
     pub(super) fn qualify(publication: PublishedCopy) -> Result<Self, Box<PublishedCopy>> {
         if crate::qualification::publication(
             crate::vocabulary::Publication::Published,
-            true,
+            publication.identity.is_some(),
             publication.address,
             publication.file_sync,
             publication.namespace_sync,
@@ -683,10 +683,10 @@ mod tests {
     }
     fn published() -> PublishedCopy {
         PublishedCopy::observed(
-            Identity::Posix {
+            Some(Identity::Posix {
                 device: 1,
                 inode: 2,
-            },
+            }),
             AddressState::Verified,
             Some(success()),
             complete_namespace(),
@@ -696,6 +696,9 @@ mod tests {
     #[test]
     fn publication_evidence_cannot_qualify_created_with_missing_or_failed_requirements() {
         assert!(CreatedCopy::qualify(published()).is_ok());
+        let mut missing_identity = published();
+        missing_identity.identity = None;
+        assert!(CreatedCopy::qualify(missing_identity).is_err());
         let mut zero_edges = published();
         zero_edges.namespace_sync.required_edges = 0;
         zero_edges.namespace_sync.completed_edges = 0;
@@ -809,7 +812,7 @@ mod tests {
             }
             assert!(CreatedCopy::qualify(publication).is_err());
             let mut existing = ExistingObservation {
-                identity: Some(published().identity()),
+                identity: published().identity(),
                 bytes_equal: Some(true),
                 stable: true,
                 address: AddressState::Verified,

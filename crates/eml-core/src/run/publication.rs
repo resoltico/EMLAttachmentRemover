@@ -15,7 +15,7 @@ pub(super) struct PublicationChecks {
     #[cfg(test)]
     pub(super) read_existing:
         fn(&DestinationPlan<'_>, &BoundFile, &mut [u8], u64) -> std::io::Result<usize>,
-    pub(super) filesystem: fn(&BoundDirectory) -> u64,
+    pub(super) filesystem: fn(&BoundDirectory) -> crate::fs::FilesystemIdentity,
     pub(super) probe: fn(&BoundDirectory, &RunControl) -> Result<(), OperationFailure>,
     pub(super) mount_access:
         fn(&BoundDirectory) -> std::io::Result<crate::fs::PublicationCapability>,
@@ -788,7 +788,7 @@ struct PublicationEvidence {
     confirmed: bool,
     error: Option<OperationFailure>,
     address: AddressState,
-    identity: Identity,
+    identity: Option<Identity>,
     file_sync: crate::fs::SyncReceipt,
 }
 impl PublicationEvidence {
@@ -801,7 +801,9 @@ impl PublicationEvidence {
         let unsupported = attempt.is_unsupported();
         let (state, candidate, native_error) = (attempt.state, attempt.candidate, attempt.error);
         let identity = candidate.identity();
-        let state = reconcile_held_effect(state, binding, identity, info.basename());
+        let state = identity.map_or(state, |identity| {
+            reconcile_held_effect(state, binding, identity, info.basename())
+        });
         let confirmed = state == crate::fs::PublicationState::Published;
         let error = native_error.map(|error| {
             OperationFailure::io(
@@ -816,6 +818,16 @@ impl PublicationEvidence {
                 "Atomic no-replace publication returned a native failure",
                 error,
             )
+        });
+        let error = error.or_else(|| {
+            attempt.identity_error.map(|cause| {
+                OperationFailure::io(
+                    ErrorCode::AddressUnverified,
+                    ErrorPhase::Address,
+                    "Held candidate identity could not be read after publication",
+                    cause,
+                )
+            })
         });
         let file_sync = candidate.file_sync();
         (
@@ -837,7 +849,9 @@ impl PublicationEvidence {
         context: &mut RunContext,
     ) {
         if self.state != crate::fs::PublicationState::NotPublished {
-            context.reserved_outputs.insert(self.identity);
+            if let Some(identity) = self.identity {
+                context.reserved_outputs.insert(identity);
+            }
             if let Err(failure) = binding.final_sync()
                 && self.error.is_none()
             {
@@ -857,15 +871,11 @@ impl PublicationEvidence {
         binding: &crate::binding::DestinationBinding,
         source: &PreparedSource,
     ) {
+        let Some(identity) = self.identity else {
+            return;
+        };
         self.address = record_publication_address(
-            verify_published_address(
-                plan,
-                index,
-                binding,
-                self.identity,
-                source,
-                &mut self.confirmed,
-            ),
+            verify_published_address(plan, index, binding, identity, source, &mut self.confirmed),
             &mut self.state,
             &mut self.error,
         );
@@ -930,7 +940,7 @@ impl PublicationEvidence {
             }));
             item.metadata = Some(data);
             item.effect = FailureEffect::Unknown(crate::UnknownPublication::observed(
-                Some(self.identity),
+                self.identity,
                 self.address,
                 Some(self.file_sync),
                 namespace,
@@ -1159,7 +1169,7 @@ mod tests {
                 evidence.error.as_ref().map(OperationFailure::code),
                 expected
             );
-            assert_eq!(evidence.identity, identity);
+            assert_eq!(evidence.identity, Some(identity));
             assert!(candidate.cleanup().succeeded());
             assert_eq!(std::fs::read(info.native_path()).unwrap(), b"published");
         }
@@ -1195,10 +1205,10 @@ mod tests {
                     OperationFailure::new(code, ErrorPhase::Publish, "Prior write failure")
                 }),
                 address: AddressState::Verified,
-                identity: Identity::Posix {
+                identity: Some(Identity::Posix {
                     device: 1,
                     inode: 2,
-                },
+                }),
                 file_sync: crate::fs::SyncReceipt {
                     method: crate::fs::SyncMethod::Fsync,
                     state: crate::fs::SyncState::Succeeded,

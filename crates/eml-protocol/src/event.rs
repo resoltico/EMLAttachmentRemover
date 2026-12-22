@@ -127,6 +127,10 @@ fn identity(value: Identity) -> IdentityFields {
                 value,
             }
         }
+        Identity::WindowsFat { volume, index } => IdentityFields {
+            kind: "windows-fat",
+            value: format!("{volume:032X}:{index:016X}"),
+        },
     }
 }
 #[derive(Serialize)]
@@ -244,7 +248,7 @@ fn unattempted_publication() -> PublicationFields {
 fn published(value: &PublishedCopy) -> PublicationFields {
     PublicationFields {
         state: "published",
-        candidate_identity: Some(identity(value.identity())),
+        candidate_identity: value.identity().map(identity),
         address: address(value.address()),
         file_sync: sync(value.file_sync()),
         namespace_sync: namespace(value.namespace_sync()),
@@ -766,6 +770,15 @@ mod tests {
             "FFFFFFFFFFFFFFFF:FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
         );
         assert!(windows.value.len() <= 128);
+        let fat = identity(Identity::WindowsFat {
+            volume: 0x04e07369_0000_0000_0000_010000000000,
+            index: 23,
+        });
+        assert_eq!(fat.kind, "windows-fat");
+        assert_eq!(
+            fat.value,
+            "04E07369000000000000010000000000:0000000000000017"
+        );
         let long = "🦀".repeat(1000);
         let suffix = " (OS error -2147483648)";
         let detail = bounded_detail(&long, suffix);

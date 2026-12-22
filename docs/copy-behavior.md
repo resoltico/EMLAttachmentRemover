@@ -111,8 +111,10 @@ A power failure may lose its new name or newly added mirror folders. The origina
 is only read.
 
 On Windows, new copies keep the original’s Windows download mark
-(`Zone.Identifier`). A volume without named streams receives the copy without
-the mark. On supported volumes, a mark over 64 KiB or a read or write failure
+(`Zone.Identifier`). A bindable volume without named streams receives the copy without the
+mark. On local FAT32 and exFAT the tool checks the held objects using the
+volume GUID and native directory-entry index. It verifies the copy's final
+identity after the rename. On supported volumes, a mark over 64 KiB or a read or write failure
 stops that email’s copy before publication. Check can plan a new copy that
 Create later refuses because it checks the mark while staging the copy.
 Existing copies are only read.

@@ -499,7 +499,7 @@ pub(super) fn remove(directory: &Directory, name: &OsStr, is_directory: bool) ->
         },
     )?)
 }
-pub(super) fn publish(directory: &Directory, from: &OsStr, to: &OsStr) -> io::Result<()> {
+pub(super) fn publish(directory: &Directory, _: &File, from: &OsStr, to: &OsStr) -> io::Result<()> {
     let rename = || fs::renameat_with(&directory.0, from, &directory.0, to, RenameFlags::NOREPLACE);
     #[cfg(target_os = "linux")]
     {

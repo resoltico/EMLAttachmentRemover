@@ -69,7 +69,12 @@ counted. Opaque interiors are preserved without inspection. `removed[].bytes`
 counts the original entity bytes alone. `net_reduction_bytes` is the source size
 minus the verified candidate size, including removed framing and stale root
 fields. A plan or failure can carry these measurements. Publication is recorded
-separately.
+separately. Windows identity receipts use `windows` for a hexadecimal
+volume serial and 128-bit file ID. Local FAT32 and exFAT use `windows-fat`
+for a 32-digit hexadecimal volume GUID followed by `:` and the 16-digit
+hexadecimal directory-entry index. This index can change at rename. A
+publication receipt reports the identity observed from the held object
+after the attempt, or null if unavailable.
 
 Check reports filesystem capability and creation-access refusals in phase
 `admission`. Create reports probe refusals in `admission`. A per-item refusal

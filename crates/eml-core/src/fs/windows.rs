@@ -8,7 +8,7 @@ use std::{
     ffi::{OsStr, OsString},
     fs::File,
     io::{self, Read, Write},
-    mem::{size_of, zeroed},
+    mem::{offset_of, size_of, zeroed},
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
         fs::FileExt,
@@ -17,7 +17,10 @@ use std::{
     path::{Path, PathBuf},
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_FILE_NOT_FOUND, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE},
+    Foundation::{
+        ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, GENERIC_READ, GENERIC_WRITE,
+        INVALID_HANDLE_VALUE,
+    },
     Storage::FileSystem::*,
 };
 pub(super) struct Directory {
@@ -116,7 +119,16 @@ fn information<T>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Result<T
     Ok(info)
 }
 fn identity(file: &File) -> io::Result<Identity> {
-    let info: FILE_ID_INFO = information(file, FileIdInfo)?;
+    let info: FILE_ID_INFO = match information(file, FileIdInfo) {
+        Ok(info) => info,
+        Err(error) if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => {
+            if is_fat_volume(file)? {
+                return fat_identity(file);
+            }
+            return Err(error);
+        }
+        Err(error) => return Err(error),
+    };
     if info.FileId.Identifier == [0; 16] {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -128,6 +140,78 @@ fn identity(file: &File) -> io::Result<Identity> {
         file: info.FileId.Identifier,
     })
 }
+fn is_fat_volume(file: &File) -> io::Result<bool> {
+    use std::ptr::null_mut;
+
+    let mut name = [0; 32];
+    // SAFETY: the live file handle and filesystem-name output buffer are valid.
+    if unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let end = name
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(name.len());
+    Ok(String::from_utf16(&name[..end])
+        .is_ok_and(|name| matches!(name.as_str(), "FAT32" | "exFAT")))
+}
+
+fn fat_identity(file: &File) -> io::Result<Identity> {
+    // SAFETY: this native information structure admits zero initialization.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { zeroed() };
+    // SAFETY: live file handle and writable native information buffer.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    if index == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "FAT volume did not supply a usable file index",
+        ));
+    }
+    // A legacy serial alone is not a unique volume identifier. Require a local
+    // volume GUID for the same handle. This also excludes SMB filesystem labels.
+    let name = final_path(file, VOLUME_NAME_GUID | FILE_NAME_OPENED)?;
+    let volume = volume_guid(&name).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "FAT volume GUID could not be established",
+        )
+    })?;
+    Ok(Identity::WindowsFat { volume, index })
+}
+
+fn volume_guid(name: &[u16]) -> Option<u128> {
+    const PREFIX: &str = r"\\?\Volume{";
+    let header = String::from_utf16(name.get(..PREFIX.len() + 38)?).ok()?;
+    let text = header.strip_prefix(PREFIX)?.strip_suffix("}\\")?;
+    if !text.bytes().enumerate().all(|(offset, byte)| {
+        if matches!(offset, 8 | 13 | 18 | 23) {
+            byte == b'-'
+        } else {
+            byte.is_ascii_hexdigit()
+        }
+    }) {
+        return None;
+    }
+    u128::from_str_radix(&text.replace('-', ""), 16)
+        .ok()
+        .filter(|&value| value != 0)
+}
+
 fn basic(file: &File) -> io::Result<FILE_BASIC_INFO> {
     information(file, FileBasicInfo)
 }
@@ -172,20 +256,21 @@ pub(super) fn open_directory(
     Ok(Directory { file, path, follow })
 }
 // Path-based Win32 calls must still address the directory whose handle we hold.
-fn current_address(directory: &Directory) -> io::Result<()> {
+fn current_address(directory: &Directory) -> io::Result<Identity> {
     let current = open(
         &directory.path,
         FILE_READ_ATTRIBUTES,
         OPEN_EXISTING,
         directory.follow,
     )?;
-    if identity(&current)? != identity(&directory.file)? {
+    let held = identity(&directory.file)?;
+    if identity(&current)? != held {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "Directory address changed",
         ));
     }
-    Ok(())
+    Ok(held)
 }
 pub(super) fn directory_identity(directory: &Directory) -> io::Result<Identity> {
     if basic(&directory.file)?.FileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
@@ -266,32 +351,36 @@ pub(super) fn publication_capability(directory: &Directory) -> io::Result<Public
 const ZONE_STREAM: &str = ":Zone.Identifier";
 const MAX_ZONE_BYTES: usize = 64 * 1024;
 
-fn zone_path(file: &File) -> io::Result<PathBuf> {
-    const FLAGS: u32 = FILE_NAME_OPENED | VOLUME_NAME_DOS;
+fn final_path(file: &File, flags: u32) -> io::Result<Vec<u16>> {
     // SAFETY: the held file handle is valid. A zero-capacity query supplies no buffer.
     let needed =
-        unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), std::ptr::null_mut(), 0, FLAGS) };
+        unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), std::ptr::null_mut(), 0, flags) };
     if needed == 0 {
         return Err(io::Error::last_os_error());
     }
     if needed as usize > crate::MAX_PATH_UNITS + 1 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Download mark path is too long",
+            "Held file path is too long",
         ));
     }
     let mut name = vec![0; needed as usize];
     // SAFETY: name has storage for exactly needed UTF-16 units.
     let length = unsafe {
-        GetFinalPathNameByHandleW(file.as_raw_handle(), name.as_mut_ptr(), needed, FLAGS)
+        GetFinalPathNameByHandleW(file.as_raw_handle(), name.as_mut_ptr(), needed, flags)
     };
     if length == 0 {
         return Err(io::Error::last_os_error());
     }
     if length >= needed {
-        return Err(io::Error::other("Download mark path changed"));
+        return Err(io::Error::other("Held file path changed"));
     }
     name.truncate(length as usize);
+    Ok(name)
+}
+
+fn zone_path(file: &File) -> io::Result<PathBuf> {
+    let mut name = final_path(file, FILE_NAME_OPENED | VOLUME_NAME_DOS)?;
     name.extend(ZONE_STREAM.encode_utf16());
     Ok(PathBuf::from(OsString::from_wide(&name)))
 }
@@ -462,13 +551,12 @@ pub(super) fn create_directory(directory: &Directory, name: &OsStr) -> io::Resul
     std::fs::create_dir(directory.path.join(name))
 }
 pub(super) fn create_file(directory: &Directory, name: &OsStr) -> io::Result<File> {
-    current_address(directory)?;
-    open(
-        &directory.path.join(name),
-        GENERIC_READ | GENERIC_WRITE,
-        CREATE_NEW,
-        false,
-    )
+    let identity = current_address(directory)?;
+    let mut access = GENERIC_READ | GENERIC_WRITE;
+    if matches!(identity, Identity::WindowsFat { .. }) {
+        access |= DELETE;
+    }
+    open(&directory.path.join(name), access, CREATE_NEW, false)
 }
 pub(super) fn remove(directory: &Directory, name: &OsStr, is_directory: bool) -> io::Result<()> {
     current_address(directory)?;
@@ -478,15 +566,70 @@ pub(super) fn remove(directory: &Directory, name: &OsStr, is_directory: bool) ->
         std::fs::remove_file(directory.path.join(name))
     }
 }
-pub(super) fn publish(directory: &Directory, from: &OsStr, to: &OsStr) -> io::Result<()> {
-    current_address(directory)?;
-    let from = path::openable(&directory.path.join(from))?;
+pub(super) fn publish(
+    directory: &Directory,
+    file: &File,
+    from: &OsStr,
+    to: &OsStr,
+) -> io::Result<()> {
+    let identity = current_address(directory)?;
     let to = path::openable(&directory.path.join(to))?;
+    if matches!(identity, Identity::WindowsFat { .. }) {
+        return rename_held(file, &to);
+    }
+    let from = path::openable(&directory.path.join(from))?;
     // SAFETY: two NUL-terminated native paths. Flags deliberately omit
     // MOVEFILE_REPLACE_EXISTING and MOVEFILE_COPY_ALLOWED: no overwrite/copy fallback.
     if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
         Err(io::Error::last_os_error())
     } else {
         Ok(())
+    }
+}
+
+fn rename_held(file: &File, to: &[u16]) -> io::Result<()> {
+    // A FAT file's directory-entry index may change even for a shorter name.
+    // Rename the owned file handle, then let the publisher re-observe its
+    // identity and independently check the final address.
+    let offset = offset_of!(FILE_RENAME_INFO, FileName);
+    let bytes = offset + size_of_val(to);
+    let mut buffer = vec![0usize; bytes.div_ceil(size_of::<usize>())];
+    let request = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    // SAFETY: the aligned zeroed buffer covers the header and NUL-terminated
+    // filename. Zero keeps ReplaceIfExists false and RootDirectory null.
+    let ok = unsafe {
+        (*request).FileNameLength = (size_of_val(to) - size_of::<u16>()) as u32;
+        std::ptr::copy_nonoverlapping(
+            to.as_ptr(),
+            buffer.as_mut_ptr().cast::<u8>().add(offset).cast(),
+            to.len(),
+        );
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileRenameInfo,
+            request.cast(),
+            bytes as u32,
+        )
+    };
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[test]
+fn volume_guid_requires_a_local_guid_prefix_and_ignores_path_units() {
+    let parse = |text: &str| volume_guid(&text.encode_utf16().collect::<Vec<_>>());
+    assert_eq!(
+        parse(r"\\?\Volume{04e07369-0000-0000-0000-010000000000}\file"),
+        Some(0x04e07369_0000_0000_0000_010000000000),
+    );
+    for path in [
+        r"\\?\UNC\server\folder\file",
+        r"\\?\Volume{00000000-0000-0000-0000-000000000000}\file",
+        r"\\?\Volume{04e07369_0000-0000-0000-010000000000}\file",
+    ] {
+        assert_eq!(parse(path), None, "{path}");
     }
 }
