@@ -81,6 +81,7 @@ with tempfile.TemporaryDirectory(prefix="eml-document-event-") as temporary:
         try:
             # LaunchServices owns registration; this check proves that our
             # adapter installed and records the original GUI's process identity.
+            # The probe keeps the warmup Check active until this document supersedes it.
             owner = observe([warmup])
             if not args.omit_delivery:
                 subprocess.run(["open", "-a", str(app), str(delivered)], check=True)

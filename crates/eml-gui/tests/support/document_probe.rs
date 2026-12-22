@@ -33,6 +33,13 @@ fn record_core(
         .expect("native probe arrival pipe")
         .write_all(b"1")
         .expect("notify native observer");
+    // The second native open supersedes the warmup while its Check is active.
+    // The rendered controller tests exercise the separate settled-report decision.
+    if request.paths.len() == 1 {
+        while !control.is_stopped() {
+            std::thread::park_timeout(std::time::Duration::from_millis(10));
+        }
+    }
     result
 }
 fn main() {
