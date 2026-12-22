@@ -17,13 +17,15 @@ pub(super) fn existing_error(error: ExistingComparisonError) -> OperationFailure
                 "Existing copy binding cannot be inspected",
                 error,
             )
+            .for_existing_copy()
         }
         ExistingComparisonError::Read(error) => OperationFailure::io(
             ErrorCode::ReadFailed,
             ErrorPhase::Existing,
             "Existing copy data cannot be read",
             error,
-        ),
+        )
+        .for_existing_copy(),
         ExistingComparisonError::Existing(_) => OperationFailure::new(
             ErrorCode::DestinationExists,
             ErrorPhase::Existing,
@@ -110,7 +112,8 @@ pub(super) fn inspect_existing<'a>(
                         ErrorPhase::Existing,
                         "Existing output cannot be inspected",
                         error,
-                    ),
+                    )
+                    .for_existing_copy(),
                     None,
                 )
             })?

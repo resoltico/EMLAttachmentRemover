@@ -16,7 +16,7 @@ path for `-File` in the saved-installer examples.
 These commands download and run the release installer. Use the saved-script
 method below to inspect it first or to pass installer options.
 
-On macOS or Linux:
+#### macOS and Linux
 
 ```sh
 sh -c '
@@ -25,7 +25,7 @@ sh -c '
 ' sh https://github.com/resoltico/EMLAttachmentRemover/releases/latest/download/install.sh
 ```
 
-On Windows, use PowerShell:
+#### Windows (PowerShell)
 
 ```powershell
 & {

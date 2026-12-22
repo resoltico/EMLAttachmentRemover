@@ -57,6 +57,8 @@ pub use collection::{
 mod naming;
 #[cfg(any(unix, windows))]
 mod request;
+#[cfg(windows)]
+pub use run::run_command_paths;
 #[cfg(any(unix, windows))]
 mod source;
 pub use diagnostic::{ErrorCode, ErrorPhase};

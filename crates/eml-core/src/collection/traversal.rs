@@ -468,7 +468,7 @@ fn descent_refuses_a_directory_reopened_with_a_different_identity() {
         apfs_walks: HashMap::new(),
         separation: Separation::default(),
     };
-    assert!(collector.bind_roots());
+    assert!(collector.bind_roots(false));
     let parent = collector
         .context()
         .directory(&source)

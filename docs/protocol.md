@@ -1,6 +1,7 @@
 # Protocol 4
 
-The `emlattachmentremover` CLI emits LF-delimited UTF-8 JSON with `--format json`.
+The `emlattachmentremover` CLI emits LF-delimited ASCII JSON with `--format json`.
+Non-ASCII characters use JSON Unicode escapes and decode to the original values.
 A complete stream consists of a start record, item records, any requested
 removal detail records, and a summary. Supply inputs as command-line paths or
 with `--request`. Desktop Save Report uses the same encoder over typed core
@@ -10,6 +11,9 @@ observations.
 
 `--request FILE|-` accepts one complete EOF-terminated JSON document, at most 8 MiB.
 It cannot be combined with positional paths, `--output-dir` or `--dry-run`.
+The document must be UTF-8. One leading UTF-8 byte order mark is accepted.
+UTF-16 and UTF-32 requests are refused with UTF-8 guidance when a byte order
+mark or encoded JSON object identifies the encoding.
 All four top-level fields are required. The request must use protocol 4.
 Unknown or duplicate fields are rejected. A protocol mismatch fails before
 native path admission or stream start.
@@ -24,6 +28,7 @@ path object like those in `paths`. Path objects contain exactly `encoding` and
 `base64`. Base64 must be canonical and padded. Unix uses `unix-bytes`; Windows
 uses `windows-utf16le` over the original little-endian UTF-16 units. Foreign-host
 encodings are refused. Display strings never supply operational paths.
+Request paths are literal on every platform.
 
 Core validates native path bounds before I/O. The CLI checks prerequisites
 before starting a stream. A request requires at least one nonempty path. It
@@ -43,10 +48,12 @@ expression is bounded by 32,768 native units and 256 components. See
 `program` is `emlattachmentremover`. `version` is the workspace release version;
 human headers and CLI/GUI `--version` also include the full source revision when supplied.
 Counts contain `created`, `up_to_date`, `planned`, `no_change`, `failed`,
-`canceled`, `uncertain`, and `not_processed`. `start.skipped` contains `hidden`, `link`, `reserved_name`, and
-`other_extension`. Only observed ordinary files with a reserved suffix are
-counted under `reserved_name`, and only on automatic scans. Explicit ordinary
-files are accepted and directories with either suffix are traversed.
+`canceled`, `uncertain`, and `not_processed`. `start.skipped` contains
+`hidden`, `link`, `reserved_name`, and `other_extension`. The counters cover
+walks of directory operands. Explicit file selections and Windows wildcard
+exclusions and nonmatches do not contribute, including in mixed selections.
+`reserved_name` counts only observed ordinary files with a reserved suffix.
+Directories with either suffix are traversed.
 
 A `no_change` item is successful, including in an all-no-change request. Its
 `source_bytes` and `retention` are present. Its `destination`, `copy_bytes`,
@@ -91,7 +98,9 @@ when admission prevents known inputs from starting. A collection-limit refusal
 or collection stop can have no item events. The shared path budget charges
 discovered sources and verified-edit destinations. An admission refusal can
 leave all known items `not_processed`. Unknown folder contents are never
-invented as work items. `collection_complete` separately records discovery.
+invented as work items. A definitely missing or invalid selected operand is an
+item failure. It does not prevent other roots from being processed or make
+`collection_complete` false when the other roots are known.
 
 When discovery cannot establish a selected root or exclude an unknown subtree,
 `summary.run_error.path` can identify the affected expression or entry. This
@@ -138,9 +147,7 @@ bounds each record and streams to the supplied writer without the capture byte
 ceiling. A write or flush failure stops further work or output and can leave
 an incomplete stream. Desktop capture continues to use the default mode.
 
-Only byte
-0x0A delimits records. U+0085/U+2028/U+2029 can occur
-inside JSON strings. Native output paths carry both lossy display text and
+Only byte 0x0A delimits records. Native output paths carry both lossy display text and
 lossless native encoding. Retain the native value for operations. Human output
 escapes Unicode Cc, Cf, Zl and Zp scalars as `<U+XXXX>`. Shared human path rendering exposes
 invalid Unix bytes as `<0xFF>` and unpaired UTF-16 units as `<U+D800>`; literal
@@ -149,6 +156,8 @@ shell quoting. The JSON path display field remains lossy; its native encoding is
 lossless. A removal’s `filename` is the decoded name and may contain any Unicode
 scalar value, including controls. Undecodable bytes, including bytes rejected by a declared filename charset,
 use Unicode replacement in JSON and retain their byte values in human output.
+For readable human output in Windows PowerShell, set
+`[Console]::OutputEncoding = [Text.Encoding]::UTF8` before invoking the CLI.
 
 A missing summary, partial final line or malformed record leaves an incomplete
 stream. Retain accepted earlier records and publication observations. A failure
@@ -218,6 +227,7 @@ validating diagnostic pairs can use the core code and phase declarations.
 | DESTINATION_UNSUPPORTED | admission/stage/publish |
 | BIND_FAILED | admission/read/existing/stage/address |
 | STAGE_FAILED | admission/stage |
+| DOWNLOAD_MARK_TOO_LARGE | stage |
 | WRITE_FAILED | write/publish |
 | FILE_SYNC_FAILED | sync |
 | NAMESPACE_SYNC_FAILED | sync |

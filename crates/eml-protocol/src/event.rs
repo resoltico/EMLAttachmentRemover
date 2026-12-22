@@ -489,9 +489,9 @@ pub(super) fn write_json(
     full_detail: bool,
 ) -> serde_json::Result<()> {
     match event {
-        Event::Start(value) => serde_json::to_writer(writer, &start(value, full_detail)),
-        Event::Item(value) => serde_json::to_writer(writer, &item(value, full_detail)),
-        Event::Summary(value) => serde_json::to_writer(writer, &summary(value)),
+        Event::Start(value) => write_ascii(writer, &start(value, full_detail)),
+        Event::Item(value) => write_ascii(writer, &item(value, full_detail)),
+        Event::Summary(value) => write_ascii(writer, &summary(value)),
     }
 }
 
@@ -510,7 +510,7 @@ pub(super) fn write_detail(
     offset: usize,
     part: &RemovedPart,
 ) -> serde_json::Result<()> {
-    serde_json::to_writer(
+    write_ascii(
         writer,
         &RemovalDetail {
             kind: "removal_detail",
@@ -521,10 +521,52 @@ pub(super) fn write_detail(
     )
 }
 
+struct AsciiJson;
+
+impl serde_json::ser::Formatter for AsciiJson {
+    fn write_string_fragment<W: std::io::Write + ?Sized>(
+        &mut self,
+        writer: &mut W,
+        mut fragment: &str,
+    ) -> std::io::Result<()> {
+        while let Some(index) = fragment.bytes().position(|byte| !byte.is_ascii()) {
+            writer.write_all(&fragment.as_bytes()[..index])?;
+            let character = fragment[index..].chars().next().unwrap();
+            for unit in character.encode_utf16(&mut [0; 2]) {
+                write!(writer, "\\u{unit:04x}")?;
+            }
+            fragment = &fragment[index + character.len_utf8()..];
+        }
+        writer.write_all(fragment.as_bytes())
+    }
+}
+
+fn write_ascii(writer: &mut impl std::io::Write, value: &impl Serialize) -> serde_json::Result<()> {
+    value.serialize(&mut serde_json::Serializer::with_formatter(
+        writer, AsciiJson,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
+    fn encode(value: &impl Serialize) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        write_ascii(&mut bytes, value).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn ascii_record_preserves_unicode_values_and_json_escaping() {
+        let value = serde_json::json!({"ē": "ē🦀\u{2028}\n\"\\"});
+        let bytes = encode(&value);
+        assert!(bytes.is_ascii());
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+            value
+        );
+    }
     fn metadata() -> (String, String, String) {
         (
             "9999".into(),
@@ -668,7 +710,7 @@ mod tests {
             &detail,
             &stripped,
         );
-        let bytes = serde_json::to_vec(&item).unwrap();
+        let bytes = encode(&item);
         assert!(
             bytes.len() + 1 < super::super::MAX_LINE_BYTES,
             "{} encoded bytes",
@@ -693,8 +735,8 @@ mod tests {
         let stripped = stripped();
         let base = worst_item((path, path), "9999", "", "", 0, &detail, &stripped);
         let one = worst_item((path, path), "9999", "", "", 1, &detail, &stripped);
-        let base_bytes = serde_json::to_vec(&base).unwrap().len() + 1;
-        let removal_bytes = serde_json::to_vec(&one).unwrap().len() + 1 - base_bytes;
+        let base_bytes = encode(&base).len() + 1;
+        let removal_bytes = encode(&one).len() + 1 - base_bytes;
         // Eight bytes per native byte cover JSON display escaping and base64.
         // Six bytes per retained metadata byte cover JSON string escaping.
         let total = 2 * 512 * 1024

@@ -185,7 +185,7 @@ fn open_source(
     let file = parent
         .open_file(
             row.native_path().file_name().expect("collected filename"),
-            row.origin() == SourceOrigin::Explicit,
+            sources.follows_source_leaf(row),
         )
         .map_err(|error| failure(source_error(error, ErrorPhase::Read)))?;
     // Keep the read-only parent live through initial file admission on both hosts.
@@ -564,7 +564,36 @@ fn run_with_review(
     publication_checks: &PublicationChecks,
     review: &mut Review<'_>,
 ) -> Result<RunOutcome, InvalidRequest> {
-    let mut sources = crate::collection::collect(request, control, preview_missing_output)?;
+    let sources = crate::collection::collect(request, control, preview_missing_output)?;
+    run_collected(request, control, sink, publication_checks, review, sources)
+}
+
+/// Run native command-line selections with final-component wildcards on Windows.
+#[cfg(windows)]
+pub fn run_command_paths(
+    request: &RunRequest,
+    control: &RunControl,
+    sink: &mut impl EventSink,
+) -> Result<RunOutcome, InvalidRequest> {
+    let sources = crate::collection::collect_patterns(request, control)?;
+    run_collected(
+        request,
+        control,
+        sink,
+        &PublicationChecks::default(),
+        &mut Review::None,
+        sources,
+    )
+}
+
+fn run_collected(
+    request: &RunRequest,
+    control: &RunControl,
+    sink: &mut impl EventSink,
+    publication_checks: &PublicationChecks,
+    review: &mut Review<'_>,
+    mut sources: crate::CollectedSources<'_>,
+) -> Result<RunOutcome, InvalidRequest> {
     sources.order_for_run();
     let total = sources.items().len();
     let mut outcome = RunOutcome {

@@ -43,7 +43,7 @@ struct Arguments {
     /// EML files or folders to process. Use '--' before filenames starting with '-'.
     /// Select hidden entries directly: scans skip dot names and Windows Hidden entries.
     /// On Windows, select the containing folder for literal device names such as CON.eml.
-    #[arg(value_name = "PATH", value_parser = clap::builder::OsStringValueParser::new())]
+    #[arg(value_name = "PATH", required_unless_present = "request", value_parser = clap::builder::OsStringValueParser::new())]
     paths: Vec<OsString>,
 }
 #[derive(Debug)]
@@ -152,8 +152,11 @@ fn argument_error_text(mut error: clap::Error) -> String {
     let contexts: Vec<_> = error
         .context()
         .filter_map(|(kind, value)| {
-            if kind == ContextKind::Usage
-                || (kind == ContextKind::InvalidArg && error.kind() == ErrorKind::InvalidValue)
+            if !matches!(
+                kind,
+                ContextKind::InvalidValue | ContextKind::InvalidSubcommand
+            ) && !(error.kind() == ErrorKind::UnknownArgument
+                && matches!(kind, ContextKind::InvalidArg | ContextKind::Suggested))
             {
                 return None;
             }
@@ -245,7 +248,24 @@ pub(super) fn entry() -> u8 {
     if install_termination_handler(&control).is_err() {
         return diagnostic(vocabulary::STOP_HANDLER_UNAVAILABLE, 1, &control);
     }
-    let arguments = match Arguments::try_parse() {
+    let mut raw: Vec<_> = std::env::args_os().collect();
+    if cfg!(windows) {
+        if raw
+            .iter()
+            .skip(1)
+            .any(|arg| arg.as_encoded_bytes().contains(&b'"'))
+        {
+            return diagnostic(
+                "A path contains a quote. If you quoted a folder path, remove the last backslash before its closing quote.",
+                2,
+                &control,
+            );
+        }
+        if raw.len() == 2 && raw[1] == "/?" {
+            raw[1] = "--help".into();
+        }
+    }
+    let arguments = match Arguments::try_parse_from(raw) {
         Ok(value) => value,
         Err(error) => {
             let display = matches!(
@@ -282,6 +302,7 @@ pub(super) fn entry() -> u8 {
             );
         }
     };
+    let explicit_paths = arguments.request.is_none();
     let request = if let Some(location) = arguments.request {
         match document_request(location, working, &control) {
             Ok(request) => request,
@@ -312,11 +333,14 @@ pub(super) fn entry() -> u8 {
             } else {
                 JsonSink::new(writer)
             };
-            eml_core::run(&request, &control, &mut sink)
+            process(&request, explicit_paths, &control, &mut sink)
         }
-        Format::Human => {
-            eml_core::run(&request, &control, &mut HumanSink::new(io::stdout().lock()))
-        }
+        Format::Human => process(
+            &request,
+            explicit_paths,
+            &control,
+            &mut HumanSink::new(io::stdout().lock()),
+        ),
     };
     match result {
         Ok(outcome) => {
@@ -334,6 +358,19 @@ pub(super) fn entry() -> u8 {
         }
         Err(error) => invalid_request(error, &control),
     }
+}
+
+fn process(
+    request: &RunRequest,
+    explicit_paths: bool,
+    control: &RunControl,
+    sink: &mut impl eml_core::EventSink,
+) -> Result<eml_core::RunOutcome, InvalidRequest> {
+    if explicit_paths {
+        #[cfg(windows)]
+        return eml_core::run_command_paths(request, control, sink);
+    }
+    eml_core::run(request, control, sink)
 }
 
 pub(super) const fn status(result: RunResult) -> u8 {
@@ -354,18 +391,12 @@ mod tests {
             Arguments::try_parse_from(["tool", "--request", "-", "--format", "json"]).unwrap();
         assert!(matches!(args.format, Format::Json));
         assert_eq!(args.request, Some("-".into()));
-        assert!(
-            Arguments::try_parse_from(["tool"])
-                .unwrap()
-                .paths
-                .is_empty()
-        );
-        assert!(
-            Arguments::try_parse_from(["tool", "--dry-run"])
-                .unwrap()
-                .paths
-                .is_empty()
-        );
+        for args in [vec!["tool"], vec!["tool", "--dry-run"]] {
+            assert_eq!(
+                Arguments::try_parse_from(args).unwrap_err().kind(),
+                ErrorKind::MissingRequiredArgument
+            );
+        }
         #[cfg(unix)]
         let native = {
             use std::os::unix::ffi::OsStringExt;
@@ -429,11 +460,11 @@ mod tests {
         assert_eq!(oversized.bytes, 4096);
     }
     #[test]
-    fn argument_lists_escape_embedded_line_breaks_before_formatting() {
-        let mut error = clap::Error::new(clap::error::ErrorKind::MissingRequiredArgument);
+    fn unknown_arguments_escape_embedded_line_breaks_before_formatting() {
+        let mut error = clap::Error::new(clap::error::ErrorKind::UnknownArgument);
         error.insert(
             ContextKind::InvalidArg,
-            ContextValue::Strings(vec!["first\nsecond".into()]),
+            ContextValue::String("first\nsecond".into()),
         );
         let rendered = argument_error_text(error);
         assert!(rendered.contains("first<U+000A>second"), "{rendered:?}");

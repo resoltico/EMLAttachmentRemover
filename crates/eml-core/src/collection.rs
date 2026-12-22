@@ -14,6 +14,8 @@ use std::{
     io,
     path::{Path, PathBuf},
 };
+#[cfg(windows)]
+mod wildcard;
 
 /// Maximum complete reported source/destination path charge across a run.
 pub const MAX_COLLECTED_PATH_BYTES: usize = 8 * 1024 * 1024;
@@ -182,6 +184,8 @@ pub(super) enum RootKind {
     File(FileSignature, Identity),
     Directory(Identity),
     Failed(OperationFailure),
+    #[cfg(windows)]
+    Pattern,
 }
 impl RootKind {
     fn path_failure(message: &'static str, error: io::Error) -> Self {
@@ -221,7 +225,7 @@ pub(super) struct Root {
     pub(super) request_index: usize,
     pub(super) kind: RootKind,
 }
-/// Counts of entries skipped during selection and directory discovery.
+/// Counts of entries skipped while walking directory operands.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SkippedEntries {
     /// Hidden names excluded from work.
@@ -297,10 +301,33 @@ impl<'a> CollectedSources<'a> {
         Some(if item.suffix.as_os_str().is_empty() {
             Cow::Borrowed(root)
         } else {
-            Cow::Owned(append(root, &item.suffix))
+            Cow::Owned(append(self.suffix_base(item.root), &item.suffix))
         })
     }
-    /// Counts of explicitly selected and discovered entries skipped by policy.
+    fn suffix_base(&self, root: usize) -> &'a Path {
+        let expression = &self.request.paths[self.roots[root].request_index];
+        #[cfg(windows)]
+        if wildcard::pattern(expression).is_some() {
+            return wildcard::parent(expression);
+        }
+        expression
+    }
+
+    pub(super) fn follows_source_leaf(&self, item: &CollectedSource<'_>) -> bool {
+        #[cfg(windows)]
+        if !item.suffix.as_os_str().is_empty()
+            && wildcard::pattern(self.expression_for_item(item)).is_some()
+        {
+            return false;
+        }
+        item.origin == SourceOrigin::Explicit
+    }
+
+    #[cfg(windows)]
+    fn expression_for_item(&self, item: &CollectedSource<'_>) -> &Path {
+        &self.request.paths[self.roots[item.root].request_index]
+    }
+    /// Counts of entries skipped while walking directory operands.
     pub fn skipped(&self) -> SkippedEntries {
         self.skipped
     }
@@ -392,15 +419,41 @@ pub(super) fn collect<'a>(
     preview_missing_output: bool,
 ) -> Result<CollectedSources<'a>, InvalidRequest> {
     let random = RandomState::new();
-    collect_with_hash(request, control, preview_missing_output, move |path| {
+    collect_with_selection(
+        request,
+        control,
+        preview_missing_output,
+        false,
+        move |path| random.hash_one(path),
+    )
+}
+
+#[cfg(windows)]
+pub(super) fn collect_patterns<'a>(
+    request: &'a RunRequest,
+    control: &RunControl,
+) -> Result<CollectedSources<'a>, InvalidRequest> {
+    let random = RandomState::new();
+    collect_with_selection(request, control, false, true, move |path| {
         random.hash_one(path)
     })
 }
 
+#[cfg(test)]
 fn collect_with_hash<'a>(
     request: &'a RunRequest,
     control: &RunControl,
     preview_missing_output: bool,
+    hash: impl Fn(&OsStr) -> u64,
+) -> Result<CollectedSources<'a>, InvalidRequest> {
+    collect_with_selection(request, control, preview_missing_output, false, hash)
+}
+
+fn collect_with_selection<'a>(
+    request: &'a RunRequest,
+    control: &RunControl,
+    preview_missing_output: bool,
+    expand_patterns: bool,
     hash: impl Fn(&OsStr) -> u64,
 ) -> Result<CollectedSources<'a>, InvalidRequest> {
     request
@@ -442,7 +495,7 @@ fn collect_with_hash<'a>(
         Err(error) => return Err(error),
     }
     collector.result.context = Some(context);
-    if !collector.bind_roots() {
+    if !collector.bind_roots(expand_patterns) {
         return Ok(collector.result);
     }
     if !collector.root_failed() && collector.prove_direct_overlap() {
@@ -512,6 +565,8 @@ fn collect_with_hash<'a>(
                 failed = matches!(collector.result.roots[root].kind, RootKind::Failed(_));
             }
             RootKind::Directory(_) => {}
+            #[cfg(windows)]
+            RootKind::Pattern => {}
         }
         if !collector.active() {
             break;
@@ -735,15 +790,24 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
             .iter()
             .any(|root| matches!(root.kind, RootKind::Failed(_)))
     }
-    fn bind_roots(&mut self) -> bool {
+    fn bind_roots(&mut self, expand_patterns: bool) -> bool {
+        #[cfg(not(windows))]
+        let _ = expand_patterns;
         let mut seen: HashMap<u64, Vec<usize>> = HashMap::new();
         #[cfg(windows)]
         let mut rejected = std::collections::HashSet::new();
+        #[cfg(windows)]
+        let mut patterns = wildcard::PatternSelections::default();
         'arguments: for request_index in 0..self.result.request.paths.len() {
             if !self.checkpoint() {
                 return false;
             }
             let expression = &self.result.request.paths[request_index];
+            #[cfg(windows)]
+            if expand_patterns && let Some(pattern) = wildcard::pattern(expression) {
+                self.bind_pattern(request_index, pattern, &mut patterns);
+                continue;
+            }
             let operand = self.context().operand(expression, Path::new(""));
             #[cfg(windows)]
             if repeated_rejected_operand(&operand, expression, &mut rejected) {
@@ -901,7 +965,11 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
         origin: SourceOrigin,
         observation: &CollectedObservation,
     ) -> Option<(PathBuf, usize)> {
-        let expression = self.expression(root);
+        let expression = if suffix.as_os_str().is_empty() {
+            self.expression(root)
+        } else {
+            self.result.suffix_base(root)
+        };
         let native = match self.context().operand(expression, suffix) {
             Ok(path) => path,
             Err(_)
@@ -936,7 +1004,11 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
         if !self.checkpoint() {
             return;
         }
-        let expression = self.expression(root);
+        let expression = if suffix.as_os_str().is_empty() {
+            self.expression(root)
+        } else {
+            self.result.suffix_base(root)
+        };
         let display = append(expression, &suffix);
         let Ok(display_size) = validate_native_path(&display) else {
             self.limit("Discovered path exceeds native spelling bounds");

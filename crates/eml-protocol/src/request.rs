@@ -106,6 +106,48 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     }
 }
 
+fn unsupported_unicode_encoding(
+    bytes: &[u8],
+) -> Option<eml_core::vocabulary::RequestDocumentReason> {
+    use eml_core::vocabulary::RequestDocumentReason::{Utf16, Utf32};
+
+    // UTF-32LE's BOM begins with the entire UTF-16LE BOM.
+    if bytes.starts_with(b"\xff\xfe\x00\x00")
+        || bytes.starts_with(b"\x00\x00\xfe\xff")
+        || encoded_object_prefix::<4>(bytes, true)
+        || encoded_object_prefix::<4>(bytes, false)
+    {
+        Some(Utf32)
+    } else if bytes.starts_with(b"\xff\xfe")
+        || bytes.starts_with(b"\xfe\xff")
+        || encoded_object_prefix::<2>(bytes, true)
+        || encoded_object_prefix::<2>(bytes, false)
+    {
+        Some(Utf16)
+    } else {
+        None
+    }
+}
+
+fn encoded_object_prefix<const WIDTH: usize>(bytes: &[u8], little_endian: bool) -> bool {
+    let low = if little_endian { 0 } else { WIDTH - 1 };
+    for unit in bytes.as_chunks::<WIDTH>().0 {
+        if unit[..low]
+            .iter()
+            .chain(&unit[low + 1..])
+            .any(|&byte| byte != 0)
+        {
+            return false;
+        }
+        match unit[low] {
+            b' ' | b'\t' | b'\r' | b'\n' => {}
+            b'{' => return true,
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// Decode one complete protocol-4 request and apply pure core path limits.
 ///
 /// This consumes a bounded buffer whose EOF has already been established by the
@@ -119,6 +161,14 @@ pub fn decode_request(
     if bytes.len() > MAX_REQUEST_BYTES {
         return Err(RequestDecodeError::TooLarge);
     }
+    if let Some(reason) = unsupported_unicode_encoding(bytes) {
+        return Err(RequestDecodeError::InvalidDocument {
+            line: 1,
+            column: 1,
+            reason,
+        });
+    }
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
     let Object(document): Object<RequestDocument> =
         serde_path_to_error::deserialize(&mut deserializer).map_err(|error| {

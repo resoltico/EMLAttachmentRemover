@@ -17,6 +17,267 @@ const INPUT: &[u8] = include_bytes!("../../../tests/contract/mime/inputs/01-gmai
 const GOLDEN: &[u8] = include_bytes!("../../../tests/contract/mime/golden/01-gmail-attachment.eml");
 
 #[test]
+fn positional_usage_and_request_document_encodings() {
+    let temp = root();
+    fs::write(temp.path().join("ē.eml"), INPUT).unwrap();
+    let no_args = invoke(temp.path(), &[], None);
+    assert_eq!(no_args.status.code(), Some(2));
+    let error = String::from_utf8_lossy(&no_args.stderr);
+    assert!(
+        error.contains("Usage:") && error.contains("<PATH>..."),
+        "{error}"
+    );
+    let format = invoke(temp.path(), &["--full-detail", "ē.eml"], None);
+    assert_eq!(format.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&format.stderr)
+            .lines()
+            .any(|line| line.trim() == "--format <FORMAT>")
+    );
+    let document = request_bytes(Path::new("ē.eml"), true);
+    for prefix in [&b""[..], &b"\xef\xbb\xbf"[..]] {
+        let input = [prefix, &document].concat();
+        let plan = invoke(
+            temp.path(),
+            &["--format", "json", "--request", "-"],
+            Some(&input),
+        );
+        assert!(
+            plan.status.success(),
+            "{}",
+            String::from_utf8_lossy(&plan.stderr)
+        );
+        assert!(plan.stdout.is_ascii());
+        assert_eq!(events(&plan.stdout)[1]["source"]["display"], "ē.eml");
+    }
+    let padded = [b" \r\n\t" as &[u8], &document].concat();
+    for (width, bom, little_endian) in [
+        (2, &b"\xff\xfe"[..], true),
+        (2, &b"\xfe\xff"[..], false),
+        (4, &b"\xff\xfe\x00\x00"[..], true),
+        (4, &b"\x00\x00\xfe\xff"[..], false),
+    ] {
+        for prefix in [&b""[..], bom] {
+            let mut input = prefix.to_vec();
+            for byte in &padded {
+                let mut unit = vec![0; width];
+                unit[if little_endian { 0 } else { width - 1 }] = *byte;
+                input.extend(unit);
+            }
+            let refusal = invoke(temp.path(), &["--request", "-"], Some(&input));
+            assert_eq!(refusal.status.code(), Some(2));
+            assert!(refusal.stdout.is_empty());
+            assert_eq!(
+                String::from_utf8_lossy(&refusal.stderr).trim(),
+                format!("The request is UTF-{}. Save it as UTF-8.", width * 8)
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn command_wildcards_are_flat_and_document_paths_are_literal() {
+    let temp = root();
+    let base = temp.path();
+    fs::create_dir_all(base.join("source/subfolder")).unwrap();
+    fs::create_dir(base.join("copies")).unwrap();
+    for name in [
+        "ē.eml",
+        ".hidden.eml",
+        "hidden-attribute.eml",
+        "old.attachments-removed.eml",
+        "note.txt",
+        "subfolder/child.eml",
+    ] {
+        fs::write(base.join("source").join(name), INPUT).unwrap();
+    }
+    assert!(
+        Command::new("attrib")
+            .args(["+H", "source\\hidden-attribute.eml"])
+            .current_dir(base)
+            .status()
+            .unwrap()
+            .success()
+    );
+    for (operands, planned, hidden, reserved, other) in [
+        (&["source/*"][..], 1, 0, 0, 0),
+        (&["source/*.eml"][..], 1, 0, 0, 0),
+        (&["source"][..], 2, 2, 1, 1),
+        (&["source", "source/*"][..], 2, 2, 1, 1),
+    ] {
+        let mut args = vec!["--format", "json", "--dry-run"];
+        args.extend(operands);
+        let output = invoke(base, &args, None);
+        assert!(output.status.success());
+        let selected = events(&output.stdout);
+        assert_eq!(selected[0]["total"], planned, "{operands:?}");
+        assert_eq!(selected.last().unwrap()["counts"]["planned"], planned);
+        assert_eq!(
+            selected[0]["skipped"],
+            serde_json::json!({"hidden": hidden, "link": 0, "reserved_name": reserved, "other_extension": other}),
+            "{operands:?}",
+        );
+        assert!(selected[1..selected.len() - 1].iter().any(|item| {
+            item["source"]["display"]
+                .as_str()
+                .unwrap()
+                .ends_with("ē.eml")
+        }));
+    }
+    let output = invoke(
+        base,
+        &[
+            "--format",
+            "json",
+            "--output-dir",
+            "copies",
+            "source/Ē.*",
+            "source/not-found*.eml",
+        ],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let records = events(&output.stdout);
+    assert_eq!(records[0]["collection_complete"], true);
+    assert_eq!(records.last().unwrap()["counts"]["created"], 1);
+    assert_eq!(records.last().unwrap()["counts"]["failed"], 1);
+    assert_eq!(
+        fs::read(base.join("copies/ē.attachments-removed.eml")).unwrap(),
+        GOLDEN
+    );
+    let no_match = invoke(base, &["source/not-found*.eml"], None);
+    assert!(
+        String::from_utf8_lossy(&no_match.stdout).contains("No .eml files match this pattern.")
+    );
+    let literal = request_bytes(Path::new("source/*.eml"), true);
+    let document = invoke(
+        base,
+        &["--format", "json", "--request", "-"],
+        Some(&literal),
+    );
+    assert_eq!(document.status.code(), Some(1));
+    assert_eq!(events(&document.stdout)[1]["status"], "failed");
+    let help = invoke(base, &["/?"], None);
+    assert!(help.status.success() && String::from_utf8_lossy(&help.stdout).contains("Usage:"));
+    let malformed = invoke(base, &["--output-dir", "folder\" source.eml"], None);
+    assert_eq!(malformed.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&malformed.stderr).contains("remove the last backslash"));
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_wildcard_characters_in_operands_are_literal() {
+    let temp = root();
+    fs::write(temp.path().join("*.eml"), INPUT).unwrap();
+    fs::write(temp.path().join("other.eml"), INPUT).unwrap();
+    let output = invoke(temp.path(), &["--format", "json", "*.eml"], None);
+    assert!(output.status.success());
+    assert_eq!(events(&output.stdout)[0]["total"], 1);
+    assert_eq!(
+        fs::read(temp.path().join("*.attachments-removed.eml")).unwrap(),
+        GOLDEN
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_download_marks_are_preserved_or_refused_before_publication() {
+    let temp = root();
+    let base = temp.path();
+    let mut mark = b"[ZoneTransfer]\r\nZoneId=3\r\n".to_vec();
+    mark.resize(65_536, b'x');
+    for name in ["marked", "unmarked", "oversize"] {
+        fs::write(base.join(format!("{name}.eml")), INPUT).unwrap();
+    }
+    fs::write(base.join("marked.eml:Zone.Identifier"), &mark).unwrap();
+    let mut oversize = mark.clone();
+    oversize.push(b'x');
+    let oversize_stream = base.join("oversize.eml:Zone.Identifier");
+    fs::write(&oversize_stream, &oversize).unwrap();
+    let original = base.join("oversize.eml");
+    let modified = fs::metadata(&original).unwrap().modified().unwrap();
+    let check = invoke(
+        base,
+        &["--format", "json", "--dry-run", "oversize.eml"],
+        None,
+    );
+    assert!(check.status.success());
+    let checked = events(&check.stdout);
+    assert_eq!(checked[1]["status"], "planned");
+    assert_eq!(fs::read(&original).unwrap(), INPUT);
+    assert_eq!(fs::read(&oversize_stream).unwrap(), oversize);
+    assert_eq!(
+        fs::metadata(&original).unwrap().modified().unwrap(),
+        modified
+    );
+    assert_eq!(fs::read_dir(base).unwrap().count(), 3);
+    let output = invoke(base, &["--format", "json", "."], None);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let records = events(&output.stdout);
+    assert_eq!(records[1]["status"], "created", "{:?}", records[1]);
+    assert_eq!(
+        records[2]["error"]["code"], "DOWNLOAD_MARK_TOO_LARGE",
+        "{:?}",
+        records[2]
+    );
+    assert_eq!(records[2]["publication"]["state"], "not_published");
+    assert_eq!(
+        records[2]["publication"]["file_sync"]["state"],
+        "not_attempted"
+    );
+    assert_eq!(records[2]["publication"]["cleanup"]["state"], "complete");
+    assert!(
+        records[2]["error"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("64 KiB")
+    );
+    let human = invoke(base, &["oversize.eml"], None);
+    assert_eq!(human.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&human.stdout);
+    assert!(
+        text.contains("Obtain a fresh copy from the original source"),
+        "{text}"
+    );
+    assert_eq!(fs::read(&original).unwrap(), INPUT);
+    assert_eq!(
+        fs::metadata(&original).unwrap().modified().unwrap(),
+        modified
+    );
+    assert_eq!(fs::read(&oversize_stream).unwrap(), oversize);
+    assert_eq!(records[3]["status"], "created", "{:?}", records[3]);
+    for name in ["marked", "unmarked"] {
+        assert_eq!(fs::read(base.join(format!("{name}.eml"))).unwrap(), INPUT);
+        assert_eq!(
+            fs::read(base.join(format!("{name}.attachments-removed.eml"))).unwrap(),
+            GOLDEN
+        );
+    }
+    assert_eq!(
+        fs::read(base.join("marked.eml:Zone.Identifier")).unwrap(),
+        mark
+    );
+    assert_eq!(
+        fs::read(base.join("marked.attachments-removed.eml:Zone.Identifier")).unwrap(),
+        mark
+    );
+    assert_eq!(
+        fs::read(base.join("unmarked.attachments-removed.eml:Zone.Identifier"))
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert!(!base.join("oversize.attachments-removed.eml").exists());
+    assert_eq!(fs::read_dir(base).unwrap().count(), 5);
+}
+
+#[test]
 fn create_removes_attachments_with_unusual_filenames_and_preserves_survivors() {
     let temp = root();
     let source = temp.path().join("a.eml");
@@ -245,12 +506,17 @@ fn invoke(root: &Path, args: &[&str], input: Option<&[u8]>) -> Output {
     }
 }
 fn document(dry: bool) -> Vec<u8> {
+    request_bytes(Path::new("a.eml"), dry)
+}
+fn request_bytes(path: &Path, dry: bool) -> Vec<u8> {
     #[cfg(unix)]
-    let (native, encoding) = (b"a.eml".to_vec(), "unix-bytes");
+    let (native, encoding) = (path.as_os_str().as_encoded_bytes().to_vec(), "unix-bytes");
+    #[cfg(windows)]
+    use std::os::windows::ffi::OsStrExt;
     #[cfg(windows)]
     let (native, encoding) = (
-        "a.eml"
-            .encode_utf16()
+        path.as_os_str()
+            .encode_wide()
             .flat_map(u16::to_le_bytes)
             .collect::<Vec<_>>(),
         "windows-utf16le",

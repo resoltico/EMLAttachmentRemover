@@ -1709,6 +1709,59 @@ fn continue_keeps_saved_rows_until_current_core_results_arrive() {
     );
 }
 #[test]
+fn refused_and_ready_sizes_render_from_the_same_projection_at_both_widths() {
+    use i_slint_core::{
+        item_tree::ItemRc,
+        items::{ComplexText, SimpleText},
+        window::WindowInner,
+    };
+
+    init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let ready = write(root.path(), "ready.eml", ATTACHMENT);
+    let prefix = format!("X-Size-Test: {}\r\n", "x".repeat(300));
+    let blocked = write(
+        root.path(),
+        "blocked.eml",
+        &[prefix.as_bytes(), ATTACHMENT].concat(),
+    );
+    write(root.path(), "blocked.attachments-removed.eml", PLAIN);
+    let c = controller(root.path(), eml_core::run);
+    c.stage(vec![ready, blocked]).unwrap();
+    pump(&c, || !c.is_busy());
+    let ui = c.window();
+    let rows = ui.get_rows();
+    let ready = rows.iter().find(|row| row.name == "ready.eml").unwrap();
+    let blocked = rows.iter().find(|row| row.name == "blocked.eml").unwrap();
+    assert!(ready.size_reduction_known && !ready.copy_size.is_empty());
+    assert!(ready.description.contains('→'));
+    assert!(!blocked.size_reduction_known && blocked.copy_size.is_empty());
+    assert_eq!(blocked.size_text, blocked.source_size);
+    assert!(blocked.description.ends_with(blocked.source_size.as_str()));
+    assert!(!blocked.description.contains('→'));
+    let inner = WindowInner::from_pub(ui.window());
+    for (width, wide) in [(760., false), (1080., true)] {
+        ui.window().set_size(slint::LogicalSize::new(width, 550.));
+        mock_elapsed_time(Duration::from_millis(1));
+        let mut text = Vec::new();
+        let _ = ItemRc::new_root(inner.component()).visit_descendants(|item| {
+            if let Some(label) = item.downcast::<ComplexText>() {
+                text.push(label.as_pin_ref().text());
+            } else if let Some(label) = item.downcast::<SimpleText>() {
+                text.push(label.as_pin_ref().text());
+            }
+            std::ops::ControlFlow::<()>::Continue(())
+        });
+        assert_eq!(
+            text.contains(&format!("{} → ", ready.source_size).into()),
+            wide
+        );
+        assert_eq!(text.contains(&blocked.source_size), wide);
+        assert!(!text.contains(&format!("{} → ", blocked.source_size).into()));
+    }
+}
+
+#[test]
 fn status_column_fits_the_full_label_at_minimum_and_default_widths() {
     use eml_core::vocabulary::{EARLIER_COPY, Outcome};
     use i_slint_core::{
@@ -1734,6 +1787,7 @@ fn status_column_fits_the_full_label_at_minimum_and_default_widths() {
         Outcome::AlreadyExists,
         Outcome::WillVerify,
         Outcome::NeedsChecking,
+        Outcome::CopyUnverified,
         Outcome::Unknown,
         Outcome::Canceled,
         Outcome::NotProcessed,
@@ -1750,6 +1804,8 @@ fn status_column_fits_the_full_label_at_minimum_and_default_widths() {
         EARLIER_COPY,
         "Source folder unavailable",
         "Save folder unavailable",
+        "Save folder conflict",
+        "Can’t read existing copy",
     ]);
 
     let inner = WindowInner::from_pub(ui.window());

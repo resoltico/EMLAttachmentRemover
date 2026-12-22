@@ -88,8 +88,9 @@ before retrying.
 
 The installer selects the native CLI for your platform and installs it for
 your account. It checks the archive against the selected release’s checksum
-and test-runs the executable. Use the [installation guide](docs/INSTALL.md#install)
-for quick install, a saved script you can review, updates and uninstall.
+and test-runs the executable. The installation guide has commands for
+[macOS and Linux](docs/INSTALL.md#macos-and-linux) and [Windows (PowerShell)](docs/INSTALL.md#windows-powershell),
+plus instructions for reviewing a saved script, updating and uninstalling.
 
 ### Manual downloads
 

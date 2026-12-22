@@ -7,7 +7,7 @@ use super::{
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
-    io,
+    io::{self, Read, Write},
     mem::{size_of, zeroed},
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use windows_sys::Win32::{
-    Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE},
+    Foundation::{ERROR_FILE_NOT_FOUND, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE},
     Storage::FileSystem::*,
 };
 pub(super) struct Directory {
@@ -230,15 +230,14 @@ fn flush(file: &File) -> io::Result<()> {
         Ok(())
     }
 }
-pub(super) fn publication_capability(directory: &Directory) -> io::Result<PublicationCapability> {
+fn volume_flags(file: &File) -> io::Result<u32> {
     use std::ptr::{from_mut, null_mut};
-    use windows_sys::Win32::System::SystemServices::FILE_READ_ONLY_VOLUME;
 
     let mut flags = 0;
     // SAFETY: flags points to writable u32 storage. All other outputs are optional.
     if unsafe {
         GetVolumeInformationByHandleW(
-            directory.file.as_raw_handle(),
+            file.as_raw_handle(),
             null_mut(),
             0,
             null_mut(),
@@ -249,13 +248,89 @@ pub(super) fn publication_capability(directory: &Directory) -> io::Result<Public
         )
     } == 0
     {
-        return Err(io::Error::last_os_error());
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(flags)
     }
-    if flags & FILE_READ_ONLY_VOLUME != 0 {
+}
+
+pub(super) fn publication_capability(directory: &Directory) -> io::Result<PublicationCapability> {
+    use windows_sys::Win32::System::SystemServices::FILE_READ_ONLY_VOLUME;
+    if volume_flags(&directory.file)? & FILE_READ_ONLY_VOLUME != 0 {
         Ok(PublicationCapability::ReadOnly)
     } else {
         Ok(PublicationCapability::from_rename_support(true))
     }
+}
+
+const ZONE_STREAM: &str = ":Zone.Identifier";
+const MAX_ZONE_BYTES: usize = 64 * 1024;
+
+fn zone_path(file: &File) -> io::Result<PathBuf> {
+    const FLAGS: u32 = FILE_NAME_OPENED | VOLUME_NAME_DOS;
+    // SAFETY: the held file handle is valid. A zero-capacity query supplies no buffer.
+    let needed =
+        unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), std::ptr::null_mut(), 0, FLAGS) };
+    if needed == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if needed as usize > crate::MAX_PATH_UNITS + 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Download mark path is too long",
+        ));
+    }
+    let mut name = vec![0; needed as usize];
+    // SAFETY: name has storage for exactly needed UTF-16 units.
+    let length = unsafe {
+        GetFinalPathNameByHandleW(file.as_raw_handle(), name.as_mut_ptr(), needed, FLAGS)
+    };
+    if length == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if length >= needed {
+        return Err(io::Error::other("Download mark path changed"));
+    }
+    name.truncate(length as usize);
+    name.extend(ZONE_STREAM.encode_utf16());
+    Ok(PathBuf::from(OsString::from_wide(&name)))
+}
+
+pub(super) fn preserve_download_mark(
+    directory: &Directory,
+    source: &File,
+    stage: &File,
+) -> io::Result<()> {
+    use windows_sys::Win32::System::SystemServices::FILE_NAMED_STREAMS;
+    if volume_flags(&directory.file)? & FILE_NAMED_STREAMS == 0 {
+        return Ok(());
+    }
+    let mark = match File::open(zone_path(source)?) {
+        Ok(mark) => mark,
+        Err(error) if error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) => return Ok(()),
+        Err(error) => {
+            if volume_flags(source).is_ok_and(|flags| flags & FILE_NAMED_STREAMS == 0) {
+                return Ok(());
+            }
+            return Err(error);
+        }
+    };
+    let mut bytes = Vec::new();
+    mark.take((MAX_ZONE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_ZONE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            super::DownloadMarkTooLarge,
+        ));
+    }
+    current_address(directory)?;
+    let mut output = File::options()
+        .write(true)
+        .create_new(true)
+        .open(zone_path(stage)?)?;
+    output.write_all(&bytes)?;
+    output.sync_all()
 }
 
 pub(super) fn publication_mount_access(_: &Directory) -> io::Result<PublicationCapability> {

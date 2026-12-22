@@ -320,7 +320,7 @@ fn assert_unix_result_golden(events: &[serde_json::Value], status: &str) {
 }
 
 #[test]
-fn actual_json_lines_keep_raw_unicode_separators_inside_strings() {
+fn actual_json_lines_escape_unicode_separators_inside_strings() {
     let root = root();
     let name = "mail\u{85}\u{2028}.eml";
     let input = b"Content-Type: text/plain\r\n\r\nbody\r\n";
@@ -331,8 +331,12 @@ fn actual_json_lines_keep_raw_unicode_separators_inside_strings() {
     let outcome = run(&req, &RunControl::default(), &mut sink).unwrap();
     assert_eq!(outcome.result(), RunResult::Success);
     let bytes = sink.into_inner();
-    assert!(bytes.windows(2).any(|part| part == [0xc2, 0x85]));
-    assert!(bytes.windows(3).any(|part| part == [0xe2, 0x80, 0xa8]));
+    assert!(bytes.is_ascii());
+    assert!(
+        std::str::from_utf8(&bytes)
+            .unwrap()
+            .contains(r"mail\u0085\u2028.eml")
+    );
     assert_eq!(bytes.iter().filter(|byte| **byte == b'\n').count(), 3);
     let events = values(&bytes);
     assert_eq!(events.len(), 3);

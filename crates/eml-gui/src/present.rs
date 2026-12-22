@@ -135,14 +135,29 @@ impl Row {
         }
         String::new()
     }
+    fn visible_copy_bytes(&self) -> Option<u64> {
+        if self.item.removal_count > 0
+            && self.item.source_bytes.as_ref().is_some()
+            && matches!(
+                self.status,
+                RowStatus::Settled(
+                    Outcome::Ready
+                        | Outcome::WillVerify
+                        | Outcome::CopySaved
+                        | Outcome::AlreadyExists
+                        | Outcome::NeedsChecking
+                )
+            )
+        {
+            self.item.copy_bytes.as_ref().copied()
+        } else {
+            None
+        }
+    }
+
     pub(super) fn size_text(&self) -> String {
-        match (
-            self.item.source_bytes.as_ref(),
-            self.item.copy_bytes.as_ref(),
-        ) {
-            (Some(a), Some(b)) if self.item.removal_count > 0 => {
-                format!("{} → {}", format_bytes(*a), format_bytes(*b))
-            }
+        match (self.item.source_bytes.as_ref(), self.visible_copy_bytes()) {
+            (Some(a), Some(b)) => format!("{} → {}", format_bytes(*a), format_bytes(b)),
             (Some(a), _) => format_bytes(*a),
             _ => "—".into(),
         }
@@ -191,10 +206,11 @@ impl Row {
         if let Some(n) = self.item.source_bytes.as_ref() {
             text += &format!("{}: {n}\n", fields::SOURCE_BYTES);
         }
-        if let Some(n) = self.item.copy_bytes.as_ref() {
+        if let Some(n) = self.visible_copy_bytes() {
             text += &format!("{}: {n}\n", fields::COPY_BYTES);
         }
-        if classify(&self.item.facts).removal_mode != RemovalMode::Selected
+        if self.visible_copy_bytes().is_some()
+            && classify(&self.item.facts).removal_mode != RemovalMode::Selected
             && let Some(reduction) = self.item.copy_size_reduction()
         {
             text += &format!("{}: {}\n", fields::NET_REDUCTION, format_bytes(reduction));
@@ -637,6 +653,7 @@ impl crate::DesktopController {
             )
         });
         let size_text = row.size_text();
+        let copy_bytes = row.visible_copy_bytes();
         let removals = row.item.removals();
         let description = format!("{folder}; {size_text}");
         let accessible_label =
@@ -650,16 +667,8 @@ impl crate::DesktopController {
                 .map(|n| format_bytes(*n))
                 .unwrap_or_default()
                 .into(),
-            copy_size: row
-                .item
-                .copy_bytes
-                .as_ref()
-                .map(|n| format_bytes(*n))
-                .unwrap_or_default()
-                .into(),
-            size_reduction_known: row.item.removal_count > 0
-                && row.item.source_bytes.as_ref().is_some()
-                && row.item.copy_bytes.as_ref().is_some(),
+            copy_size: copy_bytes.map(format_bytes).unwrap_or_default().into(),
+            size_reduction_known: copy_bytes.is_some(),
             description: description.into(),
             accessible_label: accessible_label.into(),
             has_chips: !names.is_empty(),

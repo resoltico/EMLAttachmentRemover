@@ -116,12 +116,15 @@ fn observation(outcome: Outcome, root: &std::path::Path, name: &str) -> SettledI
                 facts.file_sync = None;
             }
         }
-        Outcome::AlreadyExists | Outcome::WillVerify => {
-            facts.result = if outcome == Outcome::AlreadyExists {
-                ResultKind::Existing
-            } else {
-                ResultKind::Planned
+        Outcome::AlreadyExists | Outcome::WillVerify | Outcome::CopyUnverified => {
+            facts.result = match outcome {
+                Outcome::AlreadyExists => ResultKind::Existing,
+                Outcome::CopyUnverified => ResultKind::Failed,
+                _ => ResultKind::Planned,
             };
+            if outcome == Outcome::CopyUnverified {
+                facts.error = Some(ErrorCode::AddressUnverified);
+            }
             facts.plan = if outcome == Outcome::WillVerify {
                 Some(PlanAction::VerifyExisting)
             } else {
@@ -131,10 +134,10 @@ fn observation(outcome: Outcome, root: &std::path::Path, name: &str) -> SettledI
                 identity_known: true,
                 bytes_equal: Some(true),
                 stable: true,
-                address: if outcome == Outcome::AlreadyExists {
-                    AddressState::Verified
-                } else {
-                    AddressState::NotChecked
+                address: match outcome {
+                    Outcome::AlreadyExists => AddressState::Verified,
+                    Outcome::CopyUnverified => AddressState::Unknown,
+                    _ => AddressState::NotChecked,
                 },
                 file_sync: None,
                 namespace_sync: NamespaceObservation {
@@ -274,7 +277,9 @@ fn every_core_outcome_and_error_label_reaches_the_view() {
                 Outcome::Ready | Outcome::WillVerify => crate::Tone::Accent,
                 Outcome::NoChange | Outcome::Canceled | Outcome::NotProcessed => crate::Tone::Muted,
                 Outcome::CopySaved | Outcome::AlreadyExists => crate::Tone::Ok,
-                Outcome::NeedsChecking | Outcome::Unknown => crate::Tone::Warn,
+                Outcome::NeedsChecking | Outcome::CopyUnverified | Outcome::Unknown => {
+                    crate::Tone::Warn
+                }
                 Outcome::Failed(_) => crate::Tone::Bad,
             };
             assert_eq!(row.tone, tone);
@@ -384,6 +389,10 @@ fn core_consequences_are_shared_by_details_and_copy_details() {
             Outcome::Unknown,
             "A copy may have been written. Check the destination before running again.",
         ),
+        (
+            Outcome::CopyUnverified,
+            "The bytes matched during comparison, but the copy at the requested path couldn’t be verified.",
+        ),
     ] {
         let item = observation(outcome, root.path(), "mail.eml");
         let status = RowStatus::Settled(item.outcome());
@@ -396,6 +405,13 @@ fn core_consequences_are_shared_by_details_and_copy_details() {
             status,
         };
         assert!(row.details().contains(expected));
+        if outcome == Outcome::CopyUnverified {
+            assert!(!row.size_text().contains('→'));
+            assert!(
+                !row.details()
+                    .contains(eml_core::vocabulary::fields::COPY_BYTES)
+            );
+        }
     }
     let mut item = observation(Outcome::NeedsChecking, root.path(), "mail.eml");
     item.facts.cleanup = CleanupReceipt {
@@ -454,6 +470,8 @@ fn row_size_and_missing_wording_stay_independent_of_protocol() {
         historical: false,
     };
     assert_eq!(row.label(), "No longer found");
+    assert_eq!(row.size_text(), "1.0 kB");
+    row.status = RowStatus::Settled(Outcome::Ready);
     assert_eq!(row.size_text(), "1.0 kB → 500 B");
     row.item.removed.clear();
     assert_eq!(row.size_text(), "1.0 kB → 500 B");
@@ -733,7 +751,7 @@ fn row_attachment_evidence_controls_chips_size_and_accessible_count() {
             "report.pdf",
             "report.pdf",
             "+1",
-            true,
+            false,
             "3 attachments",
         ),
         (true, "report.pdf", "", "", false, "Removals are unknown"),
@@ -748,6 +766,8 @@ fn row_attachment_evidence_controls_chips_size_and_accessible_count() {
         assert_eq!(row.chip2, second);
         assert_eq!(row.more, more);
         assert_eq!(row.size_reduction_known, reduction);
+        assert_eq!(row.copy_size.as_str(), if reduction { "500 B" } else { "" });
+        assert_eq!(row.description.contains('→'), reduction);
         assert!(row.accessible_label.contains(count));
         assert!(!row.description.contains(count));
     }
