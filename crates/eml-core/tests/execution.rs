@@ -34,6 +34,7 @@ struct Item {
 }
 #[derive(Default)]
 struct Sink {
+    dry_run: bool,
     items: Vec<Item>,
     summary: Option<Counts>,
     fail_item: bool,
@@ -55,7 +56,7 @@ impl EventSink for Sink {
     fn emit(&mut self, event: Event<'_>) -> io::Result<()> {
         match event {
             Event::Start(start) => {
-                assert!(!start.dry_run);
+                assert_eq!(start.dry_run, self.dry_run);
                 if let Some(action) = self.after_start.take() {
                     action();
                 }
@@ -127,7 +128,16 @@ impl EventSink for Sink {
                         }
                     }
                     ItemResult::Planned(_) => {
-                        panic!("Create execution cannot silently become a plan")
+                        assert!(
+                            self.dry_run,
+                            "Create execution cannot silently become a plan"
+                        );
+                        Item {
+                            status: "planned",
+                            code: None,
+                            namespace_edges: 0,
+                            equality: None,
+                        }
                     }
                 };
                 self.items.push(item);
@@ -152,6 +162,8 @@ impl EventSink for Sink {
                         + c.up_to_date()
                         + c.planned()
                         + c.failed()
+                        + c.canceled()
+                        + c.uncertain()
                         + c.not_processed(),
                     outcome.total()
                 );
@@ -817,15 +829,18 @@ fn lexical_reservations_fail_only_changed_contenders_in_either_input_order() {
             let outcome = run(&request, &RunControl::default(), &mut sink).unwrap();
             let counts = outcome.counts();
             assert_eq!(counts.no_change(), usize::from(clean));
-            assert_eq!(counts.failed(), 2 - usize::from(clean));
-            assert_eq!(counts.created(), 1);
+            assert_eq!(counts.failed(), if clean { 0 } else { 2 });
+            assert_eq!(counts.created(), 1 + usize::from(clean));
             assert!(
                 sink.items
                     .iter()
                     .filter_map(|item| item.code)
                     .all(|(code, _)| code == ErrorCode::DestinationCollision)
             );
-            assert_eq!(fs::read_dir(dir.path().join("out")).unwrap().count(), 1);
+            assert_eq!(
+                fs::read_dir(dir.path().join("out")).unwrap().count(),
+                1 + usize::from(clean)
+            );
             assert_eq!(
                 fs::read(dir.path().join("out/sibling.attachments-removed.eml")).unwrap(),
                 GOLDEN
@@ -834,6 +849,342 @@ fn lexical_reservations_fail_only_changed_contenders_in_either_input_order() {
                 fs::read(dir.path().join("second/shared.eml")).unwrap(),
                 peer
             );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn settlement_detects_save_folder_moved_before_or_after_no_change_work() {
+    for completed in [0, 1, 2] {
+        let scratch = root();
+        let from = scratch.path().join("out");
+        let to = scratch.path().join("moved");
+        fs::create_dir(&from).unwrap();
+        for index in 0..completed {
+            fs::write(scratch.path().join(format!("{index}.eml")), INPUT).unwrap();
+        }
+        let tail = scratch.path().join("tail.eml");
+        fs::write(&tail, b"Subject: Clean\r\n\r\nBody\r\n").unwrap();
+        struct MoveAt<'a> {
+            left: usize,
+            from: &'a Path,
+            to: &'a Path,
+            sink: Sink,
+        }
+        impl EventSink for MoveAt<'_> {
+            fn emit(&mut self, event: Event<'_>) -> io::Result<()> {
+                let move_now = matches!(event, Event::Start(_)) && self.left == 0
+                    || matches!(event, Event::Item(_)) && self.left == 1;
+                if matches!(event, Event::Item(_)) {
+                    self.left = self.left.saturating_sub(1);
+                }
+                self.sink.emit(event)?;
+                if move_now {
+                    fs::rename(self.from, self.to)?;
+                }
+                Ok(())
+            }
+        }
+        let request = request(scratch.path(), &["."], Some("out"));
+        // Select files explicitly: the save directory is a sibling of the work.
+        let request = RunRequest {
+            paths: (0..completed)
+                .map(|i| PathBuf::from(format!("{i}.eml")))
+                .chain(std::iter::once(PathBuf::from("tail.eml")))
+                .collect(),
+            ..request
+        };
+        let mut sink = MoveAt {
+            left: completed,
+            from: &from,
+            to: &to,
+            sink: Sink::default(),
+        };
+        let outcome = run(&request, &RunControl::default(), &mut sink).unwrap();
+        assert_eq!(outcome.counts().created(), completed);
+        assert_eq!(outcome.counts().no_change(), 1);
+        assert_eq!(
+            outcome.run_error().unwrap().label(),
+            "Save folder unavailable"
+        );
+        for index in 0..completed {
+            assert_eq!(
+                fs::read(to.join(format!("{index}.attachments-removed.eml"))).unwrap(),
+                GOLDEN
+            );
+        }
+    }
+}
+
+#[test]
+fn native_case_equivalence_controls_both_leaf_and_mirror_reservations() {
+    let scratch = tempfile::tempdir().unwrap();
+    // Observe the scratch provider independently of the destination planner.
+    let probe = scratch.path().join("CASE-PROBE");
+    fs::write(&probe, b"probe").unwrap();
+    let equivalent = scratch.path().join("case-probe").exists();
+    fs::remove_file(probe).unwrap();
+    for mirror in [false, true] {
+        for established in [false, true] {
+            let input = scratch.path().join(format!("{mirror}-{established}"));
+            fs::create_dir(&input).unwrap();
+            for dir in ["one", "two", "out", "one/Folder", "two/folder"] {
+                fs::create_dir(input.join(dir)).unwrap();
+            }
+            let paths = if mirror {
+                fs::write(input.join("one/Folder/a.eml"), INPUT).unwrap();
+                fs::write(input.join("two/folder/b.eml"), INPUT).unwrap();
+                if established {
+                    fs::create_dir(input.join("out/Folder")).unwrap();
+                    if !equivalent {
+                        fs::create_dir(input.join("out/folder")).unwrap();
+                    }
+                }
+                ["one/Folder", "two/folder"]
+            } else {
+                fs::write(input.join("one/a.eml"), INPUT).unwrap();
+                fs::write(input.join("two/A.eml"), INPUT).unwrap();
+                if established {
+                    fs::write(input.join("out/a.attachments-removed.eml"), GOLDEN).unwrap();
+                    if !equivalent {
+                        fs::write(input.join("out/A.attachments-removed.eml"), GOLDEN).unwrap();
+                    }
+                }
+                ["one/a.eml", "two/A.eml"]
+            };
+            let mut request = request(&input, &paths, Some("out"));
+            for mode in [RunMode::DryRun, RunMode::Create] {
+                request.mode = mode;
+                let mut sink = Sink {
+                    dry_run: mode == RunMode::DryRun,
+                    ..Sink::default()
+                };
+                let outcome = run(&request, &RunControl::default(), &mut sink).unwrap();
+                if equivalent {
+                    assert_eq!(outcome.counts().failed(), 2);
+                    assert!(sink.items.iter().all(|item| {
+                        item.code
+                            .is_some_and(|(code, _)| code == ErrorCode::DestinationCollision)
+                    }));
+                } else {
+                    assert_eq!(outcome.result(), RunResult::Success, "{:?}", sink.items);
+                    assert_eq!(
+                        outcome.counts().created()
+                            + outcome.counts().planned()
+                            + outcome.counts().up_to_date(),
+                        2
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn settlement_preserves_copy_when_both_root_addresses_are_lost() {
+    for stop in [false, true] {
+        let scratch = root();
+        let source = scratch.path().join("source");
+        let save = scratch.path().join("save");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&save).unwrap();
+        fs::write(source.join("mail.eml"), INPUT).unwrap();
+        let moved_source = source.with_file_name("originals");
+        let moved_save = save.with_file_name("published");
+        let (source_move, save_move) = (moved_source.clone(), moved_save.clone());
+        let control = RunControl::default();
+        let stop_control = control.clone();
+        let mut sink = Sink {
+            after_first: Some(Box::new(move || {
+                fs::rename(source, source_move).unwrap();
+                fs::rename(save, save_move).unwrap();
+                if stop {
+                    stop_control.request_stop();
+                }
+            })),
+            ..Sink::default()
+        };
+        let request = request(scratch.path(), &["source"], Some("save"));
+        let outcome = run(&request, &control, &mut sink).unwrap();
+        assert_eq!(outcome.interrupted(), stop);
+        let loss = outcome
+            .save_folder_loss()
+            .expect("observed save-folder loss");
+        assert_eq!(
+            eml_core::CopyPreview::Retry.availability(true, true, None, Some(loss)),
+            eml_core::CopyAvailability::Available,
+        );
+        // A stop after the item retains the checked save-folder fact. The
+        // final source sweep checkpoints before starting a new observation.
+        assert_eq!(
+            outcome
+                .additional_folder_loss()
+                .is_some_and(|error| error.label() == "Source folder unavailable"),
+            !stop
+        );
+        assert_eq!(outcome.counts().created(), 1);
+        assert_eq!(outcome.published(), 1);
+        assert_eq!(fs::read(moved_source.join("mail.eml")).unwrap(), INPUT);
+        assert_eq!(
+            fs::read(moved_save.join("source/mail.attachments-removed.eml")).unwrap(),
+            GOLDEN
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn apfs_unicode_alias_groups_leave_disjoint_edits_available() {
+    use std::fs::OpenOptions;
+    let volume = tempfile::tempdir().unwrap();
+    fs::write(volume.path().join("CASE"), b"case probe").unwrap();
+    let insensitive = volume.path().join("case").exists();
+    for (left, right) in [
+        ("résumé", "agenda"),
+        ("café", "cafe\u{301}"),
+        ("RÉSUMÉ", "résumé"),
+        ("café", "CAFE"),
+        ("Straße", "STRASSE"),
+        ("aΣ", "aς"),
+        ("ffi", "ﬃ"),
+        ("alpha", "ᴬlpha"),
+    ] {
+        for mirror in [false, true] {
+            for established in [false, true] {
+                for reverse in [false, true] {
+                    let temp = tempfile::tempdir().unwrap();
+                    let root = temp.path();
+                    let out = root.join("out");
+                    let oracle = root.join("oracle");
+                    fs::create_dir(&out).unwrap();
+                    fs::create_dir(&oracle).unwrap();
+                    let mut paths = Vec::new();
+                    let mut targets = Vec::new();
+                    let mut aliases = false;
+                    for (index, label) in [left, right, "notes"].into_iter().enumerate() {
+                        let source = if mirror {
+                            root.join(index.to_string())
+                                .join(label)
+                                .join(format!("{index}.eml"))
+                        } else {
+                            root.join(index.to_string()).join(format!("{label}.eml"))
+                        };
+                        fs::create_dir_all(source.parent().unwrap()).unwrap();
+                        fs::write(&source, INPUT).unwrap();
+                        let basename = source
+                            .with_extension("attachments-removed.eml")
+                            .file_name()
+                            .unwrap()
+                            .to_owned();
+                        let spell = if mirror {
+                            PathBuf::from(label)
+                        } else {
+                            PathBuf::from(&basename)
+                        };
+                        let occupied = OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(oracle.join(&spell));
+                        let aliases_first = match occupied {
+                            Ok(_) => false,
+                            Err(error)
+                                if index == 1 && error.kind() == io::ErrorKind::AlreadyExists =>
+                            {
+                                true
+                            }
+                            Err(error) => panic!("native exclusive name probe failed: {error}"),
+                        };
+                        aliases |= aliases_first;
+                        let target = if mirror {
+                            out.join(&spell).join(basename)
+                        } else {
+                            out.join(spell)
+                        };
+                        if established {
+                            fs::create_dir_all(target.parent().unwrap()).unwrap();
+                            if !aliases_first || mirror {
+                                fs::write(&target, GOLDEN).unwrap();
+                            }
+                        }
+                        paths.push(if mirror {
+                            source.parent().unwrap().to_owned()
+                        } else {
+                            source
+                        });
+                        targets.push(target);
+                    }
+                    if reverse {
+                        paths.reverse();
+                    }
+                    let mut request = RunRequest::from_absolute(
+                        paths,
+                        OutputLocation::Directory(out.clone()),
+                        RunMode::DryRun,
+                    )
+                    .unwrap();
+                    let mut failed_in_check = None;
+                    for mode in [RunMode::DryRun, RunMode::Create] {
+                        request.mode = mode;
+                        let mut sink = Sink {
+                            dry_run: mode == RunMode::DryRun,
+                            ..Sink::default()
+                        };
+                        let outcome = run(&request, &RunControl::default(), &mut sink).unwrap();
+                        let failed = outcome.counts().failed();
+                        let compatibility_only = left == "alpha";
+                        let expected_compatibility_refusal =
+                            compatibility_only && insensitive && !established;
+                        let fold_equivalence_unverified =
+                            !established && matches!(left, "Straße" | "aΣ" | "ffi");
+                        if compatibility_only {
+                            assert!(!aliases, "native APFS kept modifier A distinct");
+                            assert_eq!(failed, 2 * usize::from(expected_compatibility_refusal));
+                            if expected_compatibility_refusal {
+                                assert_eq!(
+                                    sink.items
+                                        .iter()
+                                        .filter(|item| item.code
+                                            == Some((
+                                                ErrorCode::DestinationNameUnverified,
+                                                ErrorPhase::Admission
+                                            )))
+                                        .count(),
+                                    2
+                                );
+                            }
+                        } else {
+                            assert!(
+                                failed == 2 * usize::from(aliases)
+                                    || (fold_equivalence_unverified && failed == 2),
+                                "{left:?} {right:?} {mirror} {established} {reverse}: {:?}",
+                                sink.items
+                            );
+                        }
+                        assert_eq!(outcome.counts().no_change(), 0);
+                        assert_eq!(
+                            outcome.counts().created()
+                                + outcome.counts().up_to_date()
+                                + outcome.counts().planned(),
+                            3 - failed
+                        );
+                        if mode == RunMode::DryRun {
+                            assert_eq!(targets[2].exists(), established);
+                            failed_in_check = Some(failed);
+                        } else {
+                            assert_eq!(failed_in_check, Some(failed));
+                            for (index, target) in targets.iter().enumerate() {
+                                if established || index == 2 || failed == 0 {
+                                    assert_eq!(fs::read(target).unwrap(), GOLDEN);
+                                } else {
+                                    assert!(!target.exists());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

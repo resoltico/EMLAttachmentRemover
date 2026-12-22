@@ -92,7 +92,7 @@ fn outcomes_preserve_qualified_rules_and_typed_failures() {
         assert_eq!(
             outcome,
             if *code == eml_core::ErrorCode::Interrupted {
-                Outcome::NotProcessed
+                Outcome::Canceled
             } else {
                 Outcome::Failed(*code)
             }
@@ -249,9 +249,10 @@ fn completed_cleanup_with_a_native_error_is_not_reported_as_unconfirmed() {
 
 #[test]
 fn remaining_work_and_explicitly_interrupted_items_are_counted_once() {
-    let totals = BatchTotals::from([(Some(Outcome::NotProcessed), Removals::default())], 4);
+    let totals = BatchTotals::from([(Some(Outcome::Canceled), Removals::default())], 4);
     assert_eq!(totals.emails, 5);
-    assert_eq!(totals.count(Outcome::NotProcessed), 5);
+    assert_eq!(totals.count(Outcome::NotProcessed), 4);
+    assert_eq!(totals.count(Outcome::Canceled), 1);
     assert_eq!(totals.problems(), 0);
 }
 

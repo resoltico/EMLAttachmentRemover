@@ -1199,6 +1199,7 @@ dependencies = [
  "eml-message",
  "getrandom",
  "libc",
+ "objc2-core-foundation",
  "rustix 1.1.6",
  "tempfile",
  "unicode-general-category",

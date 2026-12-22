@@ -150,6 +150,7 @@ fn reveal_actions_require_an_unlocked_qualified_batch() {
         kind: Kind::Create,
         item,
         copy: Some(copy),
+        historical: false,
     });
     assert!(c.can_show_copy());
     assert!(!c.can_show_output());

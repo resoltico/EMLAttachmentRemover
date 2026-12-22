@@ -147,7 +147,16 @@ impl Batch {
             .and_then(|slot| slot.completion.as_ref())
             .and_then(|completion| completion.failure.as_ref());
         match slot.and_then(|slot| slot.report.as_ref()) {
-            Some(handle) => handle.with_report(|report| observe(report.start(), failure)),
+            Some(handle) => handle.with_report(|report| {
+                observe(
+                    report.start(),
+                    failure.or_else(|| {
+                        report
+                            .summary()
+                            .and_then(eml_core::RunOutcome::save_folder_loss)
+                    }),
+                )
+            }),
             None => observe(None, failure),
         }
     }

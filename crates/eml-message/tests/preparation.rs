@@ -56,7 +56,7 @@ fn every_corpus_input_matches_its_exact_outcome_and_fixed_point() {
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    assert_eq!(inputs.len(), 48);
+    assert_eq!(inputs.len(), 51);
     assert_eq!(known.len(), inputs.len());
 }
 

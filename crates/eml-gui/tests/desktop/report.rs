@@ -21,7 +21,7 @@ fn contract_item(name: &str) -> records::ItemRecord {
     }
 }
 #[test]
-fn report_is_the_protocol_three_contract_from_real_core() {
+fn report_uses_current_protocol_from_real_core() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     write(root.path(), "one.eml", ATTACHMENT);
@@ -52,13 +52,13 @@ fn report_is_the_protocol_three_contract_from_real_core() {
         let records: Vec<_> = bytes
             .split(|b| *b == b'\n')
             .filter(|l| !l.is_empty())
-            .map(|l| records::decode_record(l).expect("protocol-3 record"))
+            .map(|l| records::decode_record(l).expect("protocol-4 record"))
             .collect();
         assert_eq!(records.len(), 5);
         let EventRecord::Start(start) = &records[0] else {
             panic!("start record must be first")
         };
-        assert_eq!(start.protocol, 3);
+        assert_eq!(start.protocol, 4);
         assert_eq!(start.program, "emlattachmentremover");
         assert_eq!(start.version, eml_core::product::VERSION);
         assert_eq!(start.total, 3);

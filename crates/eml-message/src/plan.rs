@@ -143,32 +143,6 @@ pub(crate) fn check_edit_ranges(input_len: usize, edits: &[Span]) -> Result<(), 
     }
     Ok(())
 }
-pub(crate) fn apply(
-    input: &[u8],
-    edits: &[Span],
-    control: &RunControl,
-) -> Result<Vec<u8>, PreparationError> {
-    check_edit_ranges(input.len(), edits)?;
-    let removed = edits.iter().try_fold(0usize, |sum, span| {
-        sum.checked_add(span.len()).ok_or_else(internal)
-    })?;
-    let mut output = Vec::with_capacity(input.len().checked_sub(removed).ok_or_else(internal)?);
-    let mut cursor = 0;
-    for span in edits
-        .iter()
-        .cloned()
-        .chain(std::iter::once(input.len()..input.len()))
-    {
-        for chunk in input[cursor..span.start].chunks(crate::PREPARATION_CHUNK_BYTES) {
-            control.checkpoint()?;
-            output.extend_from_slice(chunk);
-            #[cfg(test)]
-            crate::work_bounds::record(crate::work_bounds::Work::Copy, chunk.len(), control)?;
-        }
-        cursor = span.end;
-    }
-    Ok(output)
-}
 fn has_epilogue_content(bytes: &[u8], control: &RunControl) -> Result<bool, PreparationError> {
     for chunk in bytes.chunks(crate::PREPARATION_CHUNK_BYTES) {
         control.checkpoint()?;

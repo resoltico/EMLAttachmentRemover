@@ -1,0 +1,13 @@
+Subject: Boundary characters
+Content-Type: multipart/mixed; boundary="invalid@name"
+
+--invalid@name
+Content-Type: text/plain
+
+Keep this.
+--invalid@name
+Content-Type: application/octet-stream
+Content-Disposition: attachment
+
+Remove this.
+--invalid@name--

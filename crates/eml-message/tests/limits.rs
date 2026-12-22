@@ -169,15 +169,15 @@ fn media_type_tokens_are_bounded_before_metadata() {
     limited(&wire(128));
 }
 #[test]
-fn multipart_boundary_length_is_nonempty_and_at_most_200_bytes() {
+fn multipart_boundary_length_is_nonempty_and_at_most_70_bytes() {
     let wire = |length| {
         let boundary = "B".repeat(length);
         format!(
             "Content-Type: multipart/mixed; boundary=\"{boundary}\"\r\n\r\n--{boundary}\r\n\r\nbody\r\n--{boundary}--"
         )
     };
-    accepted(wire(200).as_bytes());
-    for length in [0, 201] {
+    accepted(wire(70).as_bytes());
+    for length in [0, 71] {
         assert!(matches!(
             prepare_message(wire(length).as_bytes(), &RunControl::default()),
             Err(PreparationError::Refused {

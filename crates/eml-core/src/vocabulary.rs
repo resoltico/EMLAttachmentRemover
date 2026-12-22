@@ -3,6 +3,16 @@
 /// Batch promise shared by human interfaces.
 pub const ORIGINALS_UNCHANGED: &str = "Your originals are not changed.";
 
+/// Label for a qualified receipt carried over while retrying.
+pub const EARLIER_COPY: &str = "Copy from earlier attempt";
+/// Provenance of an earlier receipt while the current attempt is pending.
+pub const EARLIER_COPY_DETAIL: &str =
+    "The earlier attempt verified this copy. The current attempt has not settled.";
+/// Describe details intentionally omitted from the bounded report.
+pub fn omitted_removal_detail(count: usize) -> String {
+    format!("Details omitted for {}.", attachment_count(count))
+}
+
 /// Explain the bounded facts established by the shallow inspection.
 pub fn retention_notices(retention: crate::Retention) -> impl Iterator<Item = &'static str> {
     [
@@ -19,6 +29,10 @@ pub const COLLECTION_INCOMPLETE_NOTICE: &str = "Selection checking did not compl
 /// Terminal result category supplied by the producer, not a capability.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResultKind {
+    /// A known inventory entry without a terminal observation.
+    Unobserved,
+    /// Work started but completion could not establish a current result.
+    Uncertain,
     /// Successful shallow inspection with no supported removals.
     NoChange,
     /// Producer reports complete new-copy qualification.
@@ -143,6 +157,8 @@ pub enum RemovalMode {
 /// Simultaneous consequences; one primary failure cannot erase cleanup facts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Consequence {
+    /// The save folder must bind before native copy names can be checked.
+    DestinationQualificationDeferred,
     /// Complete publication is known, qualification is incomplete.
     Published,
     /// Missing receipt or ambiguous edge requires inspection.
@@ -166,6 +182,9 @@ impl Consequence {
     /// Canonical explanation and next action, without interpolated paths.
     pub const fn text(self) -> &'static str {
         match self {
+            Self::DestinationQualificationDeferred => {
+                "The save folder needs to be available before its copy names can be checked."
+            }
             Self::Published => {
                 "The copy was written, but saving it to disk couldn’t be confirmed. Check the copy before running again."
             }
@@ -250,7 +269,11 @@ pub fn classify(f: &OutcomeFacts) -> OutcomeMeaning {
                 && f.namespace_sync.is_unattempted() =>
         {
             match f.plan {
-                Some(PlanAction::Create) if f.existing.is_none() => MeaningKind::Prepared,
+                Some(PlanAction::Create | PlanAction::DeferredDestination)
+                    if f.existing.is_none() =>
+                {
+                    MeaningKind::Prepared
+                }
                 Some(PlanAction::VerifyExisting)
                     if f.existing.as_ref().is_some_and(|e| {
                         e.identity_known
@@ -293,6 +316,9 @@ pub fn classify(f: &OutcomeFacts) -> OutcomeMeaning {
         _ => RemovalMode::Selected,
     };
     let mut consequences = Vec::new();
+    if kind == MeaningKind::Prepared && f.plan == Some(PlanAction::DeferredDestination) {
+        consequences.push(Consequence::DestinationQualificationDeferred);
+    }
     match kind {
         MeaningKind::PublishedIncomplete => consequences.push(Consequence::Published),
         MeaningKind::PublicationUncertain => consequences.push(Consequence::PublicationUnknown),
@@ -385,6 +411,9 @@ impl From<&crate::ItemResult<'_>> for OutcomeFacts {
                 facts.existing = plan.existing().map(Into::into);
             }
             ItemResult::Failed(failure) => {
+                if failure.uncertain() {
+                    facts.result = ResultKind::Uncertain;
+                }
                 facts.error = Some(failure.error().code());
                 facts.existing = failure.existing().map(Into::into);
                 match failure.effect() {
@@ -732,7 +761,9 @@ pub enum Outcome {
     NeedsChecking,
     /// The result cannot be established.
     Unknown,
-    /// Explicitly interrupted work.
+    /// An attempt was stopped after work started.
+    Canceled,
+    /// A known item never started.
     NotProcessed,
     /// Failure before publication, with its semantic diagnostic.
     Failed(crate::ErrorCode),
@@ -740,7 +771,7 @@ pub enum Outcome {
 impl From<&OutcomeFacts> for Outcome {
     fn from(facts: &OutcomeFacts) -> Self {
         if explicitly_interrupted(facts) {
-            return Self::NotProcessed;
+            return Self::Canceled;
         }
         match classify(facts).kind {
             MeaningKind::Prepared => Self::Ready,
@@ -766,6 +797,7 @@ impl Outcome {
             Self::WillVerify => "Copy exists, will verify",
             Self::NeedsChecking => "Saved, needs checking",
             Self::Unknown => "Result unknown",
+            Self::Canceled => "Stopped while processing",
             Self::NotProcessed => "Not processed",
             Self::Failed(code) => failure(code).0,
         }
@@ -803,6 +835,7 @@ impl Outcome {
             Self::NeedsChecking => "saved, need checking",
             Self::Unknown if n == 1 => "result unknown",
             Self::Unknown => "results unknown",
+            Self::Canceled => "stopped while processing",
             Self::NotProcessed => "not processed",
             Self::Failed(_) => "can’t be copied",
         };
@@ -812,7 +845,7 @@ impl Outcome {
     pub fn severity(self) -> Severity {
         match self {
             Self::Ready | Self::WillVerify => Severity::Pending,
-            Self::NoChange | Self::NotProcessed => Severity::Neutral,
+            Self::NoChange | Self::Canceled | Self::NotProcessed => Severity::Neutral,
             Self::CopySaved | Self::AlreadyExists => Severity::Success,
             Self::NeedsChecking | Self::Unknown => Severity::Attention,
             Self::Failed(_) => Severity::Failure,
@@ -828,6 +861,9 @@ impl Outcome {
             }
             Self::CopySaved => "Copy saved. Removed:",
             Self::AlreadyExists => "An identical copy already exists. Nothing was written.",
+            Self::Canceled => {
+                "This attempt stopped before finishing. Earlier copy and cleanup observations are shown in the details."
+            }
             Self::NotProcessed => {
                 "Not copied because the batch was stopped. Try again to finish it."
             }
@@ -883,6 +919,14 @@ fn failure(code: crate::ErrorCode) -> (&'static str, &'static str) {
         DestinationCollision => (
             "Duplicate copy name",
             "Another selected source reserves the same copy name. Change the selection or save the copies beside their originals.",
+        ),
+        OutputSeparationUnverified => (
+            "Save folder unconfirmed",
+            "The run could not confirm that the save folder is outside the selected source trees.",
+        ),
+        DestinationNameUnverified => (
+            "Copy names need checking",
+            "The save folder could not distinguish these planned names. Check them in smaller selections or choose another save folder.",
         ),
         SourceDestinationAlias => (
             "Would overwrite original",
@@ -1161,20 +1205,25 @@ impl BatchTotals {
     ) -> Self {
         let mut totals = Self::default();
         for (outcome, parts) in items {
-            totals.emails += 1;
-            let Some(outcome) = outcome else {
-                continue;
-            };
-            *totals.counts.entry(outcome).or_default() += 1;
+            totals.observe(outcome, parts);
+        }
+        totals.with_unstarted(unprocessed)
+    }
+    pub(super) fn observe(&mut self, outcome: Option<Outcome>, parts: Removals) {
+        self.emails += 1;
+        if let Some(outcome) = outcome {
+            *self.counts.entry(outcome).or_default() += 1;
             if matches!(outcome, Outcome::Ready | Outcome::CopySaved) {
-                totals.removals.attachments += parts.attachments;
+                self.removals.attachments += parts.attachments;
             }
         }
-        totals.emails += unprocessed;
-        if unprocessed > 0 {
-            *totals.counts.entry(Outcome::NotProcessed).or_default() += unprocessed;
+    }
+    pub(super) fn with_unstarted(mut self, count: usize) -> Self {
+        self.emails += count;
+        if count > 0 {
+            *self.counts.entry(Outcome::NotProcessed).or_default() += count;
         }
-        totals
+        self
     }
     /// Count represented positions whose interface failed before work could start.
     /// Their positions were already included; do not manufacture core outcomes or emails.
@@ -1251,9 +1300,11 @@ impl BatchTotals {
         if self.removals.attachments > 0 {
             parts.push(self.removals.counts());
         }
-        let remaining = self.count(Outcome::NotProcessed);
-        if remaining > 0 {
-            parts.push(Outcome::NotProcessed.count_label(remaining));
+        for outcome in [Outcome::Canceled, Outcome::NotProcessed] {
+            let count = self.count(outcome);
+            if count > 0 {
+                parts.push(outcome.count_label(count));
+            }
         }
         let needs_checking = self.count(Outcome::NeedsChecking);
         let unknown = self.count(Outcome::Unknown);
@@ -1399,6 +1450,7 @@ pub fn can_offer_copy(
         | Outcome::WillVerify
         | Outcome::NeedsChecking
         | Outcome::Unknown
+        | Outcome::Canceled
         | Outcome::NotProcessed => true,
     })
 }
@@ -1642,6 +1694,7 @@ pub(crate) fn blocks_copy(error: Option<crate::ErrorCode>) -> bool {
                     | crate::ErrorCode::NoInputs
                     | crate::ErrorCode::InputLimitExceeded
                     | crate::ErrorCode::OutputOverlap
+                    | crate::ErrorCode::OutputSeparationUnverified
             )
         )
 }
@@ -1752,6 +1805,21 @@ pub fn delivery_stopped(done: usize, total: usize) -> String {
         format_count(done),
         format_count(total)
     )
+}
+
+/// Confirmed and uncertain effects available even when delivery stops.
+pub fn delivery_effects(outcome: &crate::RunOutcome) -> Option<String> {
+    let published = outcome.published();
+    let unknown = outcome.unknown_publication();
+    let cleanup = outcome.unresolved_cleanup();
+    (published + unknown + cleanup > 0).then(|| {
+        format!(
+            "Copies published: {}. Publication unconfirmed: {}. Cleanup unresolved: {}.",
+            format_count(published),
+            format_count(unknown),
+            format_count(cleanup)
+        )
+    })
 }
 
 pub(super) fn request_path(

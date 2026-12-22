@@ -8,7 +8,7 @@
 /// It identifies the wire contract; it does not imply invoking the CLI binary.
 pub const PROGRAM_ID: &str = eml_core::product::CLI_NAME;
 
-const PROTOCOL_VERSION: u32 = 3;
+const PROTOCOL_VERSION: u32 = 4;
 
 mod event;
 mod output;

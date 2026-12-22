@@ -379,13 +379,18 @@ fn assemble_parameter<'a>(
         let Some(suffix) = parameter.name.strip_prefix(attribute) else {
             continue;
         };
-        let Some((form, index, starred)) = parameter_form(suffix)? else {
+        let form = match parameter_form(suffix) {
+            Ok(form) => form,
+            Err(_) if usage == ParameterUse::Display => continue,
+            Err(error) => return Err(error),
+        };
+        let Some((form, index, starred)) = form else {
             if usage == ParameterUse::Attachment {
                 return Err(malformed());
             }
             continue;
         };
-        if usage == ParameterUse::Attachment
+        if usage != ParameterUse::Display
             && (starred && parameter.quoted
                 || suffix.starts_with(b"*0") && suffix.get(2).is_some_and(u8::is_ascii_digit))
         {

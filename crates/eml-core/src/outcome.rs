@@ -245,12 +245,30 @@ pub struct MessageMetadata<'a> {
     pub source_bytes: u64,
     /// Verified candidate length.
     pub copy_bytes: u64,
-    /// Independently authorized source-order removals.
+    /// Bounded source-order detail included in the default report.
     pub removed: &'a [RemovedPart],
+    pub(super) all_removed: &'a [RemovedPart],
+    pub(super) removed_bytes: u64,
     /// Sorted unique stripped field names.
     pub stripped_fields: &'a [String],
 }
-impl MessageMetadata<'_> {
+impl<'a> MessageMetadata<'a> {
+    /// Exact number of removed entities, including omitted detail.
+    pub fn removal_count(&self) -> usize {
+        self.all_removed.len()
+    }
+    /// Exact sum of removed entity lengths, independently of copy reduction.
+    pub fn removed_bytes(&self) -> u64 {
+        self.removed_bytes
+    }
+    /// Full source-order detail for a sink that explicitly streams it.
+    pub fn full_removal_detail(&self) -> &'a [RemovedPart] {
+        self.all_removed
+    }
+    /// Number of detail records omitted from the bounded representation.
+    pub fn omitted_removal_count(&self) -> usize {
+        self.removal_count() - self.removed.len()
+    }
     /// Source size less verified candidate size.
     pub fn copy_size_reduction(&self) -> Option<u64> {
         self.source_bytes.checked_sub(self.copy_bytes)
@@ -263,6 +281,8 @@ pub enum PlanAction {
     Create,
     /// Existing stable bytes matched; normal execution still needs sync/address checks.
     VerifyExisting,
+    /// A spelling-only prediction until the configured save folder binds.
+    DeferredDestination,
 }
 /// Successfully verified read-only plan, privately built by the serial workflow.
 #[derive(Debug)]
@@ -290,6 +310,7 @@ impl<'a> PlannedCopy<'a> {
 pub struct ItemFailure<'a> {
     pub(super) error: OperationFailure,
     pub(super) section: Option<String>,
+    pub(super) uncertain: bool,
     pub(super) metadata: Option<MessageMetadata<'a>>,
     pub(super) effect: FailureEffect,
     pub(super) existing: Option<ExistingObservation>,
@@ -303,7 +324,11 @@ impl<'a> ItemFailure<'a> {
     pub fn section(&self) -> Option<&str> {
         self.section.as_deref()
     }
-    /// Metadata only when fully admitted against the retained-removal budget.
+    /// Work started, but root loss prevented settling its result.
+    pub fn uncertain(&self) -> bool {
+        self.uncertain
+    }
+    /// Current message metadata, with independently bounded presentation detail.
     pub fn metadata(&self) -> Option<MessageMetadata<'a>> {
         self.metadata
     }
@@ -341,6 +366,10 @@ pub enum ItemResult<'a> {
     Failed(Box<ItemFailure<'a>>),
 }
 impl<'a> ItemResult<'a> {
+    /// A started attempt that observed cancellation, independently of effects.
+    pub fn canceled(&self) -> bool {
+        matches!(self, Self::Failed(failure) if failure.error().code() == crate::ErrorCode::Interrupted)
+    }
     /// Observed source length, including no-change.
     pub fn source_bytes(&self) -> Option<u64> {
         match self {
@@ -373,6 +402,8 @@ pub struct Counts {
     pub(super) up_to_date: usize,
     pub(super) planned: usize,
     pub(super) failed: usize,
+    pub(super) canceled: usize,
+    pub(super) uncertain: usize,
     pub(super) not_processed: usize,
 }
 impl Counts {
@@ -395,6 +426,14 @@ impl Counts {
     /// Started terminal failures.
     pub fn failed(&self) -> usize {
         self.failed
+    }
+    /// Started attempts that observed cooperative cancellation.
+    pub fn canceled(&self) -> usize {
+        self.canceled
+    }
+    /// Started attempts without a settled result after root loss.
+    pub fn uncertain(&self) -> usize {
+        self.uncertain
     }
     /// Known positions never started, including after delivery failure.
     pub fn not_processed(&self) -> usize {
@@ -493,11 +532,16 @@ pub enum RunResult {
 /// Final counts and actual outcome; no message bytes or per-item list is retained.
 #[derive(Clone, Debug)]
 pub struct RunOutcome {
+    pub(super) presentation: crate::vocabulary::BatchTotals,
+    pub(super) published: usize,
+    pub(super) unknown_publication: usize,
+    pub(super) unresolved_cleanup: usize,
     pub(super) total: usize,
     pub(super) counts: Counts,
     pub(super) collection_complete: bool,
     pub(super) interrupted: bool,
     pub(super) run_error: Option<OperationFailure>,
+    pub(super) additional_folder_loss: Option<OperationFailure>,
     pub(super) delivery_failure: Option<DeliveryFailure>,
 }
 impl RunOutcome {
@@ -508,6 +552,24 @@ impl RunOutcome {
     /// Authoritative terminal accounting.
     pub fn counts(&self) -> Counts {
         self.counts
+    }
+    /// Summary of shared human outcomes, including known work never started.
+    pub fn totals(&self) -> crate::vocabulary::BatchTotals {
+        self.presentation
+            .clone()
+            .with_unstarted(self.counts.not_processed())
+    }
+    /// Observed newly published copies, including those with later failures.
+    pub fn published(&self) -> usize {
+        self.published
+    }
+    /// Attempts with an unconfirmed publication edge.
+    pub fn unknown_publication(&self) -> usize {
+        self.unknown_publication
+    }
+    /// Attempts for which private staging cleanup did not complete or is unknown.
+    pub fn unresolved_cleanup(&self) -> usize {
+        self.unresolved_cleanup
     }
     /// Actual discovery completeness.
     pub fn collection_complete(&self) -> bool {
@@ -521,6 +583,28 @@ impl RunOutcome {
     pub fn run_error(&self) -> Option<&OperationFailure> {
         self.run_error.as_ref()
     }
+    /// Additional root loss observed independently of the primary run failure.
+    pub fn additional_folder_loss(&self) -> Option<&OperationFailure> {
+        self.additional_folder_loss.as_ref()
+    }
+    pub(super) fn observe_folder_loss(&mut self, error: OperationFailure) {
+        if let Some(previous) = &self.run_error {
+            if previous.is_lost_source_folder() != error.is_lost_source_folder()
+                || previous.is_lost_save_folder() != error.is_lost_save_folder()
+            {
+                self.additional_folder_loss.get_or_insert(error);
+            }
+        } else {
+            self.run_error = Some(error);
+        }
+    }
+    /// Earliest save-folder loss observed at item completion or settlement.
+    pub fn save_folder_loss(&self) -> Option<&OperationFailure> {
+        self.run_error
+            .iter()
+            .chain(&self.additional_folder_loss)
+            .find(|error| error.is_lost_save_folder())
+    }
     /// Actual delivery failure, even when no summary could be accepted.
     pub fn delivery_failure(&self) -> Option<&DeliveryFailure> {
         self.delivery_failure.as_ref()
@@ -531,6 +615,7 @@ impl RunOutcome {
             RunResult::Interrupted
         } else if self.total == 0
             || self.counts.failed > 0
+            || self.counts.uncertain > 0
             || self.run_error.is_some()
             || self.delivery_failure.is_some()
         {

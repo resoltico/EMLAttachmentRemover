@@ -234,6 +234,10 @@ impl<'a> CollectedSources<'a> {
             observed_identities: std::collections::HashSet::new(),
         }
     }
+    pub(super) fn order_for_run(&mut self) {
+        self.items
+            .sort_by_cached_key(|item| DiscoveryName::new(item.native_path().as_os_str()));
+    }
     /// Authoritative outcome; Ok from collect_sources does not imply completion.
     pub fn state(&self) -> CollectionState {
         self.state
@@ -375,6 +379,10 @@ fn collect_with_hash<'a>(
         hash,
         entries: HashMap::new(),
         unknown: false,
+        selected_walks: HashMap::new(),
+        #[cfg(target_os = "macos")]
+        apfs_walks: HashMap::new(),
+        separation: Separation::default(),
     };
     if !collector.checkpoint() {
         return Ok(collector.result);
@@ -403,7 +411,28 @@ fn collect_with_hash<'a>(
     if !collector.bind_roots() {
         return Ok(collector.result);
     }
+    if !collector.root_failed() && collector.prove_direct_overlap() {
+        return Ok(collector.result);
+    }
     let mut failed = collector.root_failed();
+    for root in 0..collector.result.roots.len() {
+        let RootKind::Directory(identity) = collector.result.roots[root].kind else {
+            continue;
+        };
+        let expression = collector.expression(root);
+        if let Some(key) = collector.context().traversal_key(expression, Path::new("")) {
+            let slot = usize::from(expression.is_relative());
+            let earlier = collector
+                .selected_walks
+                .get(&(key.clone(), identity))
+                .and_then(|roots| roots[slot]);
+            if earlier.is_none_or(|earlier| {
+                expression.as_os_str() < collector.expression(earlier).as_os_str()
+            }) {
+                collector.selected_walks.entry((key, identity)).or_default()[slot] = Some(root);
+            }
+        }
+    }
     for root in 0..collector.result.roots.len() {
         if !collector.checkpoint() {
             break;
@@ -430,7 +459,9 @@ fn collect_with_hash<'a>(
                 let expression = collector.expression(root);
                 match collector.context().directory(expression) {
                     Ok(directory) if directory.identity() == expected => {
-                        collector.walk(root, directory, PathBuf::new(), true, 1)
+                        if collector.preferred_walk(root, &directory) == root {
+                            collector.walk(root, directory, PathBuf::new(), true, 1);
+                        }
                     }
                     Ok(_) => collector.fail_root(
                         root,
@@ -453,6 +484,7 @@ fn collect_with_hash<'a>(
         }
     }
     collector.finish_admission();
+    collector.qualify_hidden_routes();
     collector.checkpoint();
     Ok(collector.result)
 }
@@ -481,12 +513,31 @@ struct EntryOccurrence {
     index: usize,
     signature: FileSignature,
 }
+struct HiddenRoute {
+    root: usize,
+    suffix: PathBuf,
+    depth: usize,
+    identity: Identity,
+}
+
+#[derive(Default)]
+struct Separation {
+    pending: Vec<HiddenRoute>,
+    path_bytes: usize,
+    examined: usize,
+    qualifying: bool,
+}
+
 struct Collector<'a, 'c, F> {
     result: CollectedSources<'a>,
     control: &'c RunControl,
     hash: F,
     entries: HashMap<u64, Vec<EntryOccurrence>>,
     unknown: bool,
+    selected_walks: HashMap<(PathBuf, Identity), [Option<usize>; 2]>,
+    #[cfg(target_os = "macos")]
+    apfs_walks: HashMap<Identity, HashMap<crate::fs::ApfsWalkKey, usize>>,
+    separation: Separation,
 }
 impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
     fn finish_admission(&mut self) {
@@ -595,6 +646,55 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
             false
         }
     }
+    // A route checked through the selected directory can prove overlap
+    // without listing it. A spelling or an ancestor identity alone cannot
+    // exclude an alias or a different mounted view.
+    fn prove_direct_overlap(&mut self) -> bool {
+        let OutputLocation::Directory(output_path) = &self.result.request.output else {
+            return false;
+        };
+        let Some(output) = self.result.output.as_ref().map(BoundDirectory::identity) else {
+            return false;
+        };
+        for index in 0..self.result.roots.len() {
+            if !self.checkpoint() {
+                return true;
+            }
+            let RootKind::Directory(expected) = self.result.roots[index].kind else {
+                continue;
+            };
+            if self.block_observed_overlap(expected) {
+                return true;
+            }
+            let path = self.expression(index);
+            let Ok(suffix) = output_path.strip_prefix(path) else {
+                continue;
+            };
+            let Ok(mut directory) = self.context().directory(path) else {
+                continue;
+            };
+            if directory.identity() != expected {
+                continue;
+            }
+            for component in suffix.components() {
+                if !self.checkpoint() {
+                    return true;
+                }
+                let std::path::Component::Normal(name) = component else {
+                    break;
+                };
+                let Ok(child) = directory.open_child(name) else {
+                    break;
+                };
+                if child.identity() == output {
+                    return self.block_observed_overlap(output);
+                }
+                directory = child;
+            }
+        }
+        false
+    }
+
     fn root_failed(&self) -> bool {
         self.result
             .roots
@@ -643,6 +743,8 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                     }
                 }
             }
+            #[cfg(target_os = "macos")]
+            let mut apfs_route = None;
             let kind = (|| -> Result<RootKind, OperationFailure> {
                 let native = match operand {
                     Ok(path) => path,
@@ -704,6 +806,10 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                                 "Selected root identity changed",
                             ));
                         }
+                        #[cfg(target_os = "macos")]
+                        {
+                            apfs_route = self.context().apfs_traversal_key(&directory);
+                        }
                         Ok(RootKind::Directory(observed.identity))
                     }
                     _ => Ok(RootKind::RefusedItem(OperationFailure::new(
@@ -723,6 +829,19 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                 Ok(kind) => kind,
                 Err(error) => RootKind::Failed(error),
             };
+            #[cfg(target_os = "macos")]
+            if let (RootKind::Directory(id), Some(route)) = (&kind, apfs_route) {
+                let roots = self.apfs_walks.entry(*id).or_default();
+                let existing = roots.get(&route).map(|&index| {
+                    &self.result.request.paths[self.result.roots[index].request_index]
+                });
+                if existing.is_none_or(|old| {
+                    (expression.is_relative(), expression.as_os_str())
+                        < (old.is_relative(), old.as_os_str())
+                }) {
+                    roots.insert(route, self.result.roots.len());
+                }
+            }
             self.result.roots.push(Root {
                 request_index,
                 kind,

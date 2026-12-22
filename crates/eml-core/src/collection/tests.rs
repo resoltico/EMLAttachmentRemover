@@ -259,6 +259,10 @@ fn scripted_late_stop_preserves_observed_failure_and_completed_discovery() {
         hash: |_: &OsStr| 0,
         entries: HashMap::new(),
         unknown: false,
+        selected_walks: HashMap::new(),
+        #[cfg(target_os = "macos")]
+        apfs_walks: HashMap::new(),
+        separation: Separation::default(),
     };
     collector.result.complete = true;
     // State mapping only: this does not claim an OS permission failure or
@@ -338,7 +342,7 @@ fn held_relative_and_replaced_absolute_cwd_names_are_not_deduplicated() {
 }
 #[cfg(unix)]
 #[test]
-fn cross_anchor_directory_routes_walk_independently_then_compare_leaf_bindings() {
+fn cross_anchor_directory_routes_share_a_proved_unchanged_working_view() {
     let root = scratch();
     std::fs::create_dir(root.path().join("source")).unwrap();
     std::fs::write(root.path().join("source/a.eml"), b"owned").unwrap();
@@ -350,7 +354,7 @@ fn cross_anchor_directory_routes_walk_independently_then_compare_leaf_bindings()
     let found = collect_with_hash(&req, &RunControl::default(), false, |_| 0).unwrap();
     assert_eq!(found.state(), CollectionState::Collected);
     assert_eq!(found.roots.len(), 2);
-    assert_eq!(found.examined_entries(), 2 * examined_once);
+    assert_eq!(found.examined_entries(), examined_once);
     assert_eq!(found.items().len(), 1);
     assert_eq!(found.request_index(0), Some(1));
     assert_eq!(found.items()[0].origin(), SourceOrigin::Walked);
@@ -476,6 +480,10 @@ fn a_preferred_spelling_cannot_erase_an_observed_source_version_conflict() {
         hash: |_: &OsStr| 0,
         entries: HashMap::new(),
         unknown: false,
+        selected_walks: HashMap::new(),
+        #[cfg(target_os = "macos")]
+        apfs_walks: HashMap::new(),
+        separation: Separation::default(),
     };
     let observed = CollectedObservation::File { signature, parent };
     let mut changed = signature;
@@ -537,6 +545,10 @@ fn only_observed_regular_files_receive_reserved_name_exclusion() {
         hash: |_: &OsStr| 0,
         entries: HashMap::new(),
         unknown: false,
+        selected_walks: HashMap::new(),
+        #[cfg(target_os = "macos")]
+        apfs_walks: HashMap::new(),
+        separation: Separation::default(),
     };
     collector.result.context = Some(WorkingContext::capture(root.path()).unwrap());
     assert!(collector.bind_roots());

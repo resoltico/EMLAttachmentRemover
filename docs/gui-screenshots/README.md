@@ -41,7 +41,8 @@ the PPM header records the actual pixel dimensions.
 | Removing | `removing-light.ppm` | `removing-dark.ppm` | 1080×700 |
 | Done | `done-light.ppm` | `done-dark.ppm` | 1080×700 |
 | Processing details | `processing-details-light.ppm` | `processing-details-dark.ppm` | 1080×700 |
-| Ready at minimum width | `ready-light-narrow.ppm` | — | 760×520 |
+| Ready at minimum width | `ready-light-narrow.ppm` | `ready-dark-narrow.ppm` | 760×520 |
+| Done at minimum width | `done-light-narrow.ppm` | `done-dark-narrow.ppm` | 760×520 |
 
 For a PNG preview, convert each output without resizing, for example:
 
@@ -60,7 +61,7 @@ Geometry and behavior tests separately check visible rows at minimum size,
 stable headers and details, aligned cells, command roles and anchored popups.
 Software captures show the application client views. Native menus, window
 chrome, file panels and operating-system document delivery belong to the
-[release acceptance checklist](../release.md#ci-and-owner-release-steps).
+[release acceptance checklist](../release.md#verify-the-draft-and-test-the-mac-apps).
 
 For native captures, use the architecture-matched qualified app in a disposable
 macOS user or VM, with synthetic inputs. The application reads normal per-user

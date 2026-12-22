@@ -133,8 +133,8 @@ The desktop uses one batch with automatic read-only previews. See the
 [desktop guide](README.md#desktop-app) and [capture process](docs/gui-screenshots/README.md).
 Native Finder/Dock, file panels and appearance are manual checks.
 
-Merge CI restores caches on every producer and saves them only on main. Release
-builds read those trusted cache namespaces rather than keys with no producers.
+Merge CI producers restore caches and save them only on main. Release builds
+restore those caches.
 Linux development tests and release builds use Ubuntu 26.04 hosts.
 Their CLI targets use separate GNU and musl build outputs. Cache keys include
 the developer-tool pins.

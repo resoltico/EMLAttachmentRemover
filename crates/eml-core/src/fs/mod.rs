@@ -28,8 +28,6 @@ use windows as backend;
 pub use windows::path::{PathContext, validate_component};
 #[cfg(windows)]
 pub(crate) use windows::path::{PathRefusal, reserved};
-#[cfg(windows)]
-pub(crate) use windows::reservation_name;
 
 // Staging writes and verification use the same work bound between checkpoints.
 const STAGING_BLOCK_BYTES: usize = 64 * 1024;
@@ -76,6 +74,51 @@ impl Identity {
             Self::Posix { device, .. } => device,
             Self::Windows { volume, .. } => volume,
         }
+    }
+}
+
+/// Equality evidence for names which had no directory entry to identify.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NameComparison {
+    #[cfg(target_os = "linux")]
+    Exact,
+    #[cfg(any(target_os = "linux", windows))]
+    Ascii {
+        case_sensitive: bool,
+    },
+    #[cfg(target_os = "macos")]
+    Apfs {
+        case_sensitive: bool,
+    },
+    Unknown,
+}
+impl NameComparison {
+    pub(crate) fn key(self, name: &OsStr) -> Option<OsString> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Exact => Some(name.to_owned()),
+            #[cfg(any(target_os = "linux", windows))]
+            Self::Ascii { case_sensitive } if name.is_ascii() => Some(if case_sensitive {
+                name.to_owned()
+            } else {
+                name.to_ascii_lowercase()
+            }),
+            #[cfg(target_os = "macos")]
+            Self::Apfs { case_sensitive } => {
+                backend::apfs_name_keys(name, case_sensitive).map(|(key, _)| key)
+            }
+            _ => None,
+        }
+    }
+    /// Candidate grouping and the spelling whose equality is proven. A
+    /// conservative key can group more names than the provider actually aliases.
+    pub(crate) fn reservation_keys(self, name: &OsStr) -> Option<(OsString, OsString)> {
+        #[cfg(target_os = "macos")]
+        if let Self::Apfs { case_sensitive } = self {
+            return backend::apfs_name_keys(name, case_sensitive);
+        }
+        let key = self.key(name)?;
+        Some((key.clone(), key))
     }
 }
 
@@ -174,6 +217,13 @@ impl std::fmt::Display for CreationFailure {
 }
 impl std::error::Error for CreationFailure {}
 
+#[cfg(target_os = "macos")]
+#[derive(PartialEq, Eq, Hash)]
+pub(crate) struct ApfsWalkKey {
+    pub(crate) path: PathBuf,
+    pub(crate) mount: [i32; 2],
+}
+
 /// One held directory and the requested address used to reach it.
 #[derive(Clone)]
 pub struct BoundDirectory {
@@ -232,6 +282,20 @@ impl BoundDirectory {
             ))
         }
     }
+    #[cfg(unix)]
+    pub(crate) fn same_traversal_view(&self, other: &Self) -> bool {
+        self.identity == other.identity && backend::same_mount_view(&self.inner, &other.inner)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn apfs_walk_key(&self) -> Option<ApfsWalkKey> {
+        let key = backend::local_apfs_key(&self.inner)?;
+        // A kernel-reported path can be stale. Require the current ordinary
+        // directory entry and mount view before using its spelling as a key.
+        let current = Self::bind(key.path.clone(), None, false).ok()?;
+        self.same_traversal_view(&current).then_some(key)
+    }
+
     /// Compare the requested address with this held object.
     pub fn check_requested_address(&self) -> io::Result<bool> {
         Ok(Self::open(&self.path)?.identity == self.identity)
@@ -239,6 +303,17 @@ impl BoundDirectory {
     /// Filesystem component limit, in native units.
     pub fn name_limit(&self) -> io::Result<usize> {
         backend::name_limit(&self.inner)
+    }
+    #[cfg(unix)]
+    pub(crate) fn name_comparison(&self) -> NameComparison {
+        backend::name_comparison(&self.inner)
+    }
+    #[cfg(windows)]
+    pub(crate) fn name_comparison(&self) -> NameComparison {
+        self.case_sensitive()
+            .map_or(NameComparison::Unknown, |case_sensitive| {
+                NameComparison::Ascii { case_sensitive }
+            })
     }
     /// Synchronize this directory's namespace.
     pub fn sync_namespace(&self) -> SyncReceipt {

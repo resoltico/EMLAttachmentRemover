@@ -46,3 +46,6 @@ refused 45-empty-filename.eml MALFORMED
 refused 46-unquoted-slash.eml MALFORMED
 refused 47-unquoted-space.eml MALFORMED
 edited 48-multiple-attachments.eml 2 4
+edited 49-boundary-70.eml 2
+refused 50-boundary-71.eml MALFORMED
+refused 51-boundary-invalid.eml MALFORMED

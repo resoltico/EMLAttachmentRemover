@@ -1,7 +1,7 @@
 //! Retained native event facts and their interpretation, independent of a renderer.
 use crate::{
     ItemEvent, ItemResult, OperationFailure, RemovedPart, RunOutcome, RunStart,
-    vocabulary::{self, BatchTotals, Outcome, OutcomeFacts},
+    vocabulary::{self, Outcome, OutcomeFacts},
 };
 use std::path::{Path, PathBuf};
 
@@ -18,6 +18,10 @@ pub struct SettledItem {
     pub facts: OutcomeFacts,
     /// Fully admitted removal metadata in source order.
     pub removed: Vec<RemovedPart>,
+    /// Exact count, independent of bounded detail.
+    pub removal_count: usize,
+    /// Exact bytes in removed entities, when established.
+    pub removed_bytes: Option<u64>,
     /// Original size when metadata was established.
     pub source_bytes: Option<u64>,
     /// Candidate size when metadata was established.
@@ -42,6 +46,8 @@ impl From<&ItemEvent<'_>> for SettledItem {
             destination: item.destination.map(|p| p.native.to_owned()),
             facts: OutcomeFacts::from(&item.result),
             removed: metadata.map_or_else(Vec::new, |m| m.removed.to_vec()),
+            removal_count: metadata.map_or(0, |m| m.removal_count()),
+            removed_bytes: metadata.map(|m| m.removed_bytes()),
             source_bytes: item.result.source_bytes(),
             copy_bytes: metadata.map(|m| m.copy_bytes),
             retention: item.result.retention(),
@@ -53,8 +59,9 @@ impl From<&ItemEvent<'_>> for SettledItem {
 impl SettledItem {
     /// Counts are known only for an item with admitted metadata.
     pub fn removals(&self) -> Option<vocabulary::Removals> {
-        self.source_bytes
-            .map(|_| vocabulary::Removals::from_parts(&self.removed))
+        self.source_bytes.map(|_| vocabulary::Removals {
+            attachments: self.removal_count,
+        })
     }
     /// Canonical interpretation of this item and its removal metadata.
     pub fn outcome(&self) -> Outcome {
@@ -97,7 +104,7 @@ impl crate::KnownSource {
             source: self.native.clone(),
             destination: None,
             facts: OutcomeFacts {
-                result: vocabulary::ResultKind::Failed,
+                result: vocabulary::ResultKind::Unobserved,
                 plan: None,
                 publication: vocabulary::Publication::NotPublished,
                 address: crate::AddressState::NotChecked,
@@ -114,6 +121,8 @@ impl crate::KnownSource {
                 error: None,
             },
             removed: Vec::new(),
+            removal_count: 0,
+            removed_bytes: None,
             source_bytes: None,
             copy_bytes: None,
             retention: None,
@@ -147,15 +156,6 @@ impl RunStart {
     }
 }
 impl RunOutcome {
-    /// Human totals from terminal observations and never-started positions, counted once.
-    pub fn settled_totals(&self, items: &[SettledItem]) -> BatchTotals {
-        BatchTotals::from(
-            items
-                .iter()
-                .map(|i| (Some(i.outcome()), i.removals().unwrap_or_default())),
-            self.counts().not_processed(),
-        )
-    }
     /// Whether all discovered work is accounted for without delivery uncertainty.
     pub fn results_cover_inventory(&self) -> bool {
         self.delivery_failure().is_none()
@@ -213,7 +213,11 @@ impl CopyPreview<'_> {
         if !selected {
             return NoSelection;
         }
-        if save_folder_unavailable(start, failure) {
+        // Continue makes a fresh admission attempt. A folder observed lost
+        // during the earlier run may already be available again.
+        let historical_loss = matches!(self, Self::Retry)
+            && failure.is_some_and(OperationFailure::is_lost_save_folder);
+        if save_folder_unavailable(start, failure.filter(|_| !historical_loss)) {
             return SaveFolderUnavailable;
         }
         match self {

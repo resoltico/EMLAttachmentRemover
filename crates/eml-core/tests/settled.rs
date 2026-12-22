@@ -106,15 +106,7 @@ fn threaded_core_retains_native_facts_and_independent_receipt_navigation() {
         assert_eq!(failure.code(), eml_core::ErrorCode::Malformed);
         assert_eq!(failure.phase(), eml_core::ErrorPhase::Prepare);
         assert!(capture.summary.as_ref().unwrap().results_cover_inventory());
-        assert_eq!(
-            capture
-                .summary
-                .as_ref()
-                .unwrap()
-                .settled_totals(&capture.items)
-                .emails,
-            3
-        );
+        assert_eq!(capture.summary.as_ref().unwrap().totals().emails, 3);
         assert!(vocabulary::can_offer_copy(
             capture.items.iter().map(SettledItem::outcome),
             None

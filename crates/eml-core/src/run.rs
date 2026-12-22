@@ -16,7 +16,7 @@ use crate::{
 };
 use std::collections::{HashMap, HashSet};
 
-/// Maximum removal entries fully admitted for reporting across one run.
+/// Maximum removal detail entries included by default across one run.
 pub const MAX_REMOVAL_ENTRIES: usize = 20_000;
 /// Maximum variable removal metadata retained across one run.
 pub const MAX_REMOVAL_METADATA_BYTES: usize = 6 * 1024 * 1024;
@@ -75,6 +75,7 @@ fn failure<'a>(error: OperationFailure) -> Box<ItemFailure<'a>> {
     let address = unpublished_address(error.code());
     Box::new(ItemFailure {
         error,
+        uncertain: false,
         section: None,
         metadata: None,
         existing: None,
@@ -159,13 +160,12 @@ fn preparation_failure(error: SourcePreparationError) -> Box<ItemFailure<'static
     };
     failure(error)
 }
-fn bind_source(
-    plan: &DestinationPlan<'_>,
+fn open_source(
+    sources: &crate::CollectedSources<'_>,
     index: usize,
     control: &RunControl,
-) -> Result<SourcePreparation, Box<ItemFailure<'static>>> {
+) -> Result<(BoundFile, FileSignature), Box<ItemFailure<'static>>> {
     checkpoint(control, ErrorPhase::Read).map_err(failure)?;
-    let sources = plan.sources();
     let row = &sources.items()[index];
     let CollectedObservation::File {
         signature,
@@ -190,56 +190,94 @@ fn bind_source(
             "Source parent differs from inventory",
         )));
     }
-    prepare_source(file, *signature, control).map_err(preparation_failure)
+    if file.initial_signature() != *signature {
+        return Err(failure(source_error(
+            BoundFileError::Changed,
+            ErrorPhase::Read,
+        )));
+    }
+    Ok((file, *signature))
 }
+
+fn bind_source(
+    sources: &crate::CollectedSources<'_>,
+    index: usize,
+    control: &RunControl,
+) -> Result<SourcePreparation, Box<ItemFailure<'static>>> {
+    let (file, signature) = open_source(sources, index, control)?;
+    prepare_source(file, signature, control).map_err(preparation_failure)
+}
+
+enum Classification {
+    Edit,
+    NoChange(crate::NoChange),
+    Refused(Box<ItemFailure<'static>>),
+}
+
+fn observe_current_source(
+    sources: &crate::CollectedSources<'_>,
+    index: usize,
+    control: &RunControl,
+    classification: Classification,
+) -> Result<SourcePreparation, Box<ItemFailure<'static>>> {
+    match classification {
+        Classification::Edit => match bind_source(sources, index, control)? {
+            unchanged @ SourcePreparation::Edited(_) => Ok(unchanged),
+            SourcePreparation::NoChange(_) => Err(failure(source_error(
+                BoundFileError::Changed,
+                ErrorPhase::Read,
+            ))),
+        },
+        classified => {
+            let (file, _) = open_source(sources, index, control)?;
+            file.check_binding()
+                .map_err(|error| failure(source_error(error, ErrorPhase::Read)))?;
+            checkpoint(control, ErrorPhase::Read).map_err(failure)?;
+            match classified {
+                Classification::NoChange(facts) => Ok(SourcePreparation::NoChange(facts)),
+                Classification::Refused(failure) => Err(failure),
+                Classification::Edit => unreachable!(),
+            }
+        }
+    }
+}
+
 fn metadata(source: &PreparedSource) -> MessageMetadata<'_> {
     MessageMetadata {
         source_bytes: source.source_length(),
         retention: source.message().retention(),
         copy_bytes: source.message().as_bytes().len() as u64,
         removed: source.message().removed(),
+        all_removed: source.message().removed(),
+        removed_bytes: source
+            .message()
+            .removed()
+            .iter()
+            .map(|part| part.bytes)
+            .sum(),
         stripped_fields: source.message().stripped_fields(),
     }
 }
-fn admit_metadata<'a>(
-    source: &'a PreparedSource,
-    control: &RunControl,
-    admitted: &mut RemovalBudget,
-) -> Result<MessageMetadata<'a>, Box<ItemFailure<'a>>> {
-    checkpoint(control, ErrorPhase::Prepare).map_err(failure)?;
-    let parts = source.message().removed();
-    let mut bytes = 0;
-    let entries = parts.len();
-    for part in parts {
-        checkpoint(control, ErrorPhase::Prepare).map_err(failure)?;
-        bytes += part.section.len() + part.content_type.len();
-        if let Some(filename) = &part.filename {
-            bytes += filename.as_bytes().len() + std::mem::size_of_val(filename.malformed_ranges());
+fn bound_detail<'a>(source: &'a PreparedSource, budget: &mut RemovalBudget) -> MessageMetadata<'a> {
+    let mut data = metadata(source);
+    let mut included = 0;
+    for part in data.removed {
+        let bytes = part.section.len()
+            + part.content_type.len()
+            + part.filename.as_ref().map_or(0, |name| {
+                name.as_bytes().len() + std::mem::size_of_val(name.malformed_ranges())
+            });
+        if budget.entries == MAX_REMOVAL_ENTRIES
+            || budget.bytes + bytes > MAX_REMOVAL_METADATA_BYTES
+        {
+            break;
         }
+        budget.entries += 1;
+        budget.bytes += bytes;
+        included += 1;
     }
-    let exceeds_limit =
-        |entries, bytes| entries > MAX_REMOVAL_ENTRIES || bytes > MAX_REMOVAL_METADATA_BYTES;
-    let total_entries = admitted.entries + entries;
-    let total_bytes = admitted.bytes + bytes;
-    let detail = if exceeds_limit(entries, bytes) {
-        Some("This email alone exceeds the removal metadata limit")
-    } else if exceeds_limit(total_entries, total_bytes) {
-        Some("This run exceeds the removal metadata limit. Split the selection into smaller runs")
-    } else {
-        None
-    };
-    if let Some(detail) = detail {
-        return Err(failure(OperationFailure::new(
-            ErrorCode::LimitExceeded,
-            ErrorPhase::Prepare,
-            detail,
-        )));
-    }
-    *admitted = RemovalBudget {
-        entries: total_entries,
-        bytes: total_bytes,
-    };
-    Ok(metadata(source))
+    data.removed = &data.removed[..included];
+    data
 }
 fn execute_prepared<'a>(
     plan: &DestinationPlan<'_>,
@@ -252,7 +290,7 @@ fn execute_prepared<'a>(
 ) -> ItemResult<'a> {
     if plan.sources().request.mode == RunMode::DryRun && plan.sources().output_failure.is_some() {
         return ItemResult::Planned(PlannedCopy {
-            action: PlanAction::Create,
+            action: PlanAction::DeferredDestination,
             metadata: data,
             existing: None,
         });
@@ -264,6 +302,15 @@ fn execute_prepared<'a>(
     #[cfg(test)]
     (publication_checks.after_inspection)(plan, index);
     if plan.sources().request.mode == RunMode::DryRun {
+        if let Err(error) = checkpoint(control, ErrorPhase::Read).and_then(|()| {
+            source
+                .revalidate()
+                .map_err(|error| source_error(error, ErrorPhase::Read))
+        }) {
+            let mut item = failure(error);
+            item.existing = inspection.existing();
+            return ItemResult::Failed(item);
+        }
         let action = match &inspection {
             Inspection::Missing(frame) => {
                 let entry = if frame.complete {
@@ -310,11 +357,28 @@ fn emit_item(
         ItemResult::Created(..) => outcome.counts.created += 1,
         ItemResult::UpToDate(..) => outcome.counts.up_to_date += 1,
         ItemResult::Planned(_) => outcome.counts.planned += 1,
-        ItemResult::Failed(error) => {
-            outcome.counts.failed += 1;
-            outcome.interrupted |= error.error().code() == ErrorCode::Interrupted;
+        ItemResult::Failed(_) if result.canceled() => {
+            outcome.counts.canceled += 1;
+            outcome.interrupted = true;
         }
+        ItemResult::Failed(failure) if failure.uncertain() => outcome.counts.uncertain += 1,
+        ItemResult::Failed(_) => outcome.counts.failed += 1,
     }
+    let facts = crate::vocabulary::OutcomeFacts::from(&result);
+    outcome.presentation.observe(
+        Some(crate::vocabulary::Outcome::from(&facts)),
+        crate::vocabulary::Removals {
+            attachments: result.metadata().map_or(0, |data| data.removal_count()),
+        },
+    );
+    outcome.published +=
+        usize::from(facts.publication == crate::vocabulary::Publication::Published);
+    outcome.unknown_publication +=
+        usize::from(facts.publication == crate::vocabulary::Publication::Unknown);
+    outcome.unresolved_cleanup += usize::from(matches!(
+        facts.cleanup.state,
+        CleanupState::Residual | CleanupState::Unknown
+    ));
     outcome.counts.not_processed -= 1;
     let source_display = plan.sources().display_path(index).expect("known source");
     let destination_display = (!matches!(result, ItemResult::NoChange(_)))
@@ -388,31 +452,105 @@ fn run_inner(
     preview_missing_output: bool,
     publication_checks: &PublicationChecks,
 ) -> Result<RunOutcome, InvalidRequest> {
-    let sources = crate::collection::collect(request, control, preview_missing_output)?;
-    let plan = crate::destination::plan_with_leaf_observation(sources, control, false);
-    let total = plan.sources().items().len();
+    let mut sources = crate::collection::collect(request, control, preview_missing_output)?;
+    sources.order_for_run();
+    let total = sources.items().len();
     let mut outcome = RunOutcome {
+        presentation: Default::default(),
+        published: 0,
+        unknown_publication: 0,
+        unresolved_cleanup: 0,
         total,
         counts: Counts {
             not_processed: total,
             ..Counts::default()
         },
-        collection_complete: plan.sources().collection_complete(),
-        // Planning only reports interruption after this one-way stop is set.
+        collection_complete: sources.collection_complete(),
         interrupted: control.is_stopped(),
-        run_error: plan
+        run_error: sources
             .run_error()
-            .or(plan.sources().run_error())
-            .or(plan.sources().output_failure.as_ref())
+            .or(sources.output_failure.as_ref())
             .cloned(),
+        additional_folder_loss: None,
         delivery_failure: None,
     };
-    if total == 0 && outcome.run_error.is_none() && plan.state() == DestinationPlanState::Complete {
+    if total == 0
+        && outcome.run_error.is_none()
+        && sources.state() == CollectionState::Collected
+        && !control.is_stopped()
+    {
         outcome.run_error = Some(OperationFailure::new(
             ErrorCode::NoInputs,
             ErrorPhase::Collection,
             "Discovery found no work items",
         ));
+    }
+    if !emit_start(
+        &sources,
+        request.mode == RunMode::DryRun,
+        sources.output_failure.is_some(),
+        &mut outcome,
+        control,
+        sink,
+    ) {
+        return Ok(outcome);
+    }
+    let mut classified: Vec<_> = (0..total).map(|_| None).collect();
+    let mut classifying = None;
+    let plan = crate::destination::plan_edits(sources, control, true, |sources, index| {
+        classifying = None;
+        let prepared = open_source(sources, index, control).and_then(|(file, signature)| {
+            crate::source::prepare_source_observed(
+                file,
+                signature,
+                control,
+                || classifying = Some(index),
+                #[cfg(test)]
+                |phase| (publication_checks.classification_progress)(index, phase, control),
+            )
+            .map_err(preparation_failure)
+        });
+        let classification = match prepared {
+            Ok(SourcePreparation::Edited(_)) => Classification::Edit,
+            Ok(SourcePreparation::NoChange(facts)) => Classification::NoChange(facts),
+            Err(error) => Classification::Refused(error),
+        };
+        let editable = matches!(classification, Classification::Edit);
+        classified[index] = Some(classification);
+        #[cfg(test)]
+        if classifying == Some(index) {
+            (publication_checks.classification_progress)(index, ErrorPhase::Admission, control);
+        }
+        editable
+    });
+    if let Some(error) = plan.run_error() {
+        outcome.run_error = Some(error.clone());
+    }
+    if control.is_stopped() {
+        // Full read refusals and no-change results are already observations.
+        // Earlier eligible edits remain pending. Only the active edit can be
+        // canceled by a stop during destination planning.
+        for (index, classification) in classified.into_iter().enumerate() {
+            let result = match classification {
+                Some(Classification::NoChange(facts)) => ItemResult::NoChange(facts),
+                Some(Classification::Refused(item))
+                    if item.error().code() != ErrorCode::Interrupted
+                        || classifying == Some(index) =>
+                {
+                    ItemResult::Failed(item)
+                }
+                Some(Classification::Edit) if classifying == Some(index) => {
+                    ItemResult::Failed(failure(interrupted(ErrorPhase::Admission)))
+                }
+                _ => continue,
+            };
+            if !emit_item(&plan, index, result, &mut outcome, sink) {
+                break;
+            }
+        }
+        observe_settlement(&plan, control, &mut outcome);
+        emit_summary(&mut outcome, control, sink);
+        return Ok(outcome);
     }
     let mut context = RunContext::new(plan.sources());
     #[cfg(test)]
@@ -422,17 +560,7 @@ fn run_inner(
         context.read_existing = publication_checks.read_existing;
         context.existing_file_sync = publication_checks.existing_file_sync;
     }
-    if !emit_start(
-        plan.sources(),
-        request.mode == RunMode::DryRun,
-        plan.sources().output_failure.is_some(),
-        &mut outcome,
-        control,
-        sink,
-    ) {
-        return Ok(outcome);
-    }
-    for index in 0..total {
+    for (index, classification) in classified.into_iter().enumerate() {
         if control.is_stopped() {
             outcome.interrupted = true;
             break;
@@ -460,7 +588,7 @@ fn run_inner(
             break;
         }
         if let Err(error) = rebind_source_root(plan.sources(), index, ErrorPhase::Read) {
-            outcome.run_error = Some(error);
+            outcome.observe_folder_loss(error);
             break;
         }
         let source_failure = row.version_failure().or(match row.observation() {
@@ -479,7 +607,15 @@ fn run_inner(
             }
             continue;
         }
-        let source = match bind_source(&plan, index, control) {
+        if matches!(classification, Some(Classification::Edit))
+            && plan.sources().output.is_some()
+            && let Err(error) = plan.rebind_output_root()
+        {
+            outcome.observe_folder_loss(error);
+            break;
+        }
+        let classification = classification.expect("classified source in admitted plan");
+        let source = match observe_current_source(plan.sources(), index, control, classification) {
             Ok(SourcePreparation::Edited(source)) => source,
             Ok(SourcePreparation::NoChange(facts)) => {
                 if !finish_item(
@@ -508,19 +644,18 @@ fn run_inner(
                 continue;
             }
         };
-        let data = match admit_metadata(&source, control, &mut context.admitted_removals) {
-            Ok(data) => data,
-            Err(error) => {
-                if !emit_item(&plan, index, ItemResult::Failed(error), &mut outcome, sink) {
-                    break;
-                }
-                continue;
-            }
-        };
+        let data = bound_detail(&source, &mut context.admitted_removals);
         if let Some(error) = plan.records()[index].failure() {
             let mut item = failure(error.clone());
             item.metadata = Some(data);
-            if !emit_item(&plan, index, ItemResult::Failed(item), &mut outcome, sink) {
+            if !finish_item(
+                &plan,
+                index,
+                ItemResult::Failed(item),
+                true,
+                &mut outcome,
+                sink,
+            ) {
                 break;
             }
             continue;
@@ -566,12 +701,12 @@ fn run_inner(
             break;
         }
     }
+    observe_settlement(&plan, control, &mut outcome);
     emit_summary(&mut outcome, control, sink);
     Ok(outcome)
 }
 
-// This boundary is reached only with an edited source, an admitted metadata
-// budget and a conflict-free reservation.
+// This boundary is reached only with a verified edit and a conflict-free reservation.
 fn admit_edit_destination(
     plan: &DestinationPlan<'_>,
     index: usize,
@@ -601,47 +736,89 @@ fn finish_item(
     outcome: &mut RunOutcome,
     sink: &mut impl EventSink,
 ) -> bool {
-    // Root loss at completion is separate from the item's qualification and receipts.
-    let folder_loss = match &mut result {
-        ItemResult::Failed(item) if item.error().is_lost_source_folder() => {
-            Some(item.error().clone().with_context(
-                ErrorCode::BindFailed,
-                ErrorPhase::Read,
-                item.error().detail(),
-            ))
-        }
-        _ => rebind_source_root(plan.sources(), index, ErrorPhase::Read)
-            .err()
-            .or_else(|| {
-                if !used_destination {
-                    return None;
-                }
-                lost_save_folder(
-                    plan,
-                    match &mut result {
-                        ItemResult::Failed(item) => Some(item),
-                        _ => None,
-                    },
+    // Observe both roots independently so a source loss cannot hide save-folder loss.
+    let source_loss = match &result {
+        ItemResult::Failed(item) if item.error().is_lost_source_folder() => Some(
+            item.error()
+                .clone()
+                .with_context(
+                    ErrorCode::BindFailed,
+                    ErrorPhase::Read,
+                    item.error().detail(),
                 )
-            }),
+                .without_cleanup(),
+        ),
+        _ => rebind_source_root(plan.sources(), index, ErrorPhase::Read).err(),
     };
-    let Some(error) = folder_loss else {
+    let save_loss = used_destination
+        .then(|| {
+            lost_save_folder(
+                plan,
+                match &mut result {
+                    ItemResult::Failed(item) => Some(item),
+                    _ => None,
+                },
+            )
+        })
+        .flatten();
+    let Some(loss) = source_loss.as_ref().or(save_loss.as_ref()).cloned() else {
         return emit_item(plan, index, result, outcome, sink);
     };
-    outcome.run_error = Some(error);
-    // Keep settled results, actual receipts, and existing-copy observations on save-folder loss.
-    let retain = match &result {
-        ItemResult::Planned(_) | ItemResult::NoChange(_) => false,
-        ItemResult::Failed(item) => {
-            item_touched_destination(item)
-                || (item.error().is_lost_save_folder() && item.existing().is_some())
-        }
-        ItemResult::Created(..) | ItemResult::UpToDate(..) => true,
-    };
-    if retain {
-        emit_item(plan, index, result, outcome, sink);
+    let source_lost = source_loss.is_some();
+    for error in source_loss.into_iter().chain(save_loss) {
+        outcome.observe_folder_loss(error);
     }
+    let result = match result {
+        ItemResult::Planned(copy) => {
+            let mut item = failure(loss);
+            item.existing = copy.existing().cloned();
+            item.uncertain = true;
+            ItemResult::Failed(item)
+        }
+        ItemResult::NoChange(_) => {
+            let mut item = failure(loss);
+            item.uncertain = true;
+            ItemResult::Failed(item)
+        }
+        ItemResult::Failed(mut item) => {
+            if item.error().code() != ErrorCode::Interrupted
+                && !item_touched_destination(&item)
+                && (item.existing().is_none() || source_lost)
+            {
+                item.uncertain = true;
+                item.metadata = None;
+            }
+            ItemResult::Failed(item)
+        }
+        settled => settled,
+    };
+    emit_item(plan, index, result, outcome, sink);
     false
+}
+
+fn observe_settlement(plan: &DestinationPlan<'_>, control: &RunControl, outcome: &mut RunOutcome) {
+    if plan.sources().state() != CollectionState::Collected {
+        return;
+    }
+    // Root observations are independent of cancellation and prior per-item receipts.
+    if plan.sources().output.is_some()
+        && let Err(error) = plan.rebind_output_root()
+    {
+        outcome.observe_folder_loss(error);
+    }
+    // When stopped, preserve root loss already observed without starting
+    // further native operations on every unprocessed selection.
+    for index in 0..plan.sources().roots.len() {
+        if control.is_stopped() {
+            break;
+        }
+        if let Err(error) =
+            crate::destination::observe_source_root(plan.sources(), index, ErrorPhase::Read)
+        {
+            outcome.observe_folder_loss(error);
+            break;
+        }
+    }
 }
 
 fn lost_save_folder(

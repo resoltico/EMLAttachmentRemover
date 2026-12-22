@@ -33,34 +33,6 @@ impl super::BoundDirectory {
     }
 }
 
-/// Missing children inherit the nearest existing directory's case setting.
-/// Use native one-unit upcasing, including for unpaired UTF-16. If the provider
-/// cannot establish sensitivity, reserve possible case aliases together.
-pub(crate) fn reservation_name(name: &OsStr, sensitive: Option<bool>) -> OsString {
-    use std::os::windows::ffi::{OsStrExt, OsStringExt};
-    use windows_sys::Wdk::System::SystemServices::RtlUpcaseUnicodeChar;
-    if sensitive == Some(true) {
-        return name.to_owned();
-    }
-    OsString::from_wide(
-        &name
-            .encode_wide()
-            .map(|unit| {
-                // SAFETY: scalar input/output, no pointers or external storage.
-                unsafe { RtlUpcaseUnicodeChar(unit) }
-            })
-            .collect::<Vec<_>>(),
-    )
-}
-
-#[test]
-fn only_proven_case_sensitivity_separates_case_variants() {
-    let key = |name: &str, flag| reservation_name(OsStr::new(name), flag);
-    for flag in [None, Some(false)] {
-        assert_eq!(key("Žinutė", flag), key("žINUTĖ", flag));
-    }
-    assert_ne!(key("Letter", Some(true)), key("letter", Some(true)));
-}
 fn open(path: &Path, access: u32, creation: u32, follow: bool) -> io::Result<File> {
     let path = path::openable(path)?;
     let flags = FILE_FLAG_BACKUP_SEMANTICS

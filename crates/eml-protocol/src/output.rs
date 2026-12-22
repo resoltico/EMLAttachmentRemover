@@ -16,6 +16,7 @@ pub struct JsonSink<W> {
     writer: W,
     attempted_bytes: usize,
     failed: bool,
+    full_detail: bool,
 }
 impl JsonSink<LimitedBuffer> {
     /// Capture one complete run in memory using the protocol's byte bound.
@@ -30,8 +31,39 @@ impl<W: Write> JsonSink<W> {
             writer,
             attempted_bytes: 0,
             failed: false,
+            full_detail: false,
         }
     }
+    /// Stream every detail in a separate bounded record, without a receiver-wide byte cap.
+    pub fn full_detail(writer: W) -> Self {
+        Self {
+            full_detail: true,
+            ..Self::new(writer)
+        }
+    }
+    fn deliver(
+        &mut self,
+        serialize: impl FnOnce(&mut LimitedBuffer) -> serde_json::Result<()>,
+    ) -> io::Result<()> {
+        let mut buffer = LimitedBuffer::new(MAX_JSON_PAYLOAD_BYTES);
+        serialize(&mut buffer).map_err(io::Error::other)?;
+        buffer.bytes.push(b'\n');
+        if !self.full_detail {
+            self.attempted_bytes = self
+                .attempted_bytes
+                .checked_add(buffer.bytes.len())
+                .filter(|total| *total <= MAX_RUN_PAYLOAD_BYTES)
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Protocol run exceeds its encoded byte bound",
+                    )
+                })?;
+        }
+        self.writer.write_all(&buffer.bytes)?;
+        self.writer.flush()
+    }
+
     /// Recover the supplied writer without another write/flush attempt.
     pub fn into_inner(self) -> W {
         self.writer
@@ -46,22 +78,19 @@ impl<W: Write> EventSink for JsonSink<W> {
             ));
         }
         let result = (|| {
-            let mut buffer = LimitedBuffer::new(MAX_JSON_PAYLOAD_BYTES);
-            crate::event::write_json(&mut buffer, event).map_err(io::Error::other)?;
-            buffer.bytes.push(b'\n');
-            let total = self
-                .attempted_bytes
-                .checked_add(buffer.bytes.len())
-                .filter(|total| *total <= MAX_RUN_PAYLOAD_BYTES)
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "Protocol run exceeds its encoded byte bound",
-                    )
-                })?;
-            self.attempted_bytes = total;
-            self.writer.write_all(&buffer.bytes)?;
-            self.writer.flush()
+            let full_detail = self.full_detail;
+            self.deliver(|buffer| crate::event::write_json(buffer, &event, full_detail))?;
+            if full_detail
+                && let Event::Item(item) = event
+                && let Some(data) = item.result.metadata()
+            {
+                for (offset, part) in data.full_removal_detail().iter().enumerate() {
+                    self.deliver(|buffer| {
+                        crate::event::write_detail(buffer, item.index, offset, part)
+                    })?;
+                }
+            }
+            Ok(())
         })();
         self.failed = result.is_err();
         result
@@ -78,7 +107,7 @@ mod tests {
     use super::*;
     fn expected_json_start() -> String {
         format!(
-            "{{\"type\":\"start\",\"protocol\":3,\"program\":\"emlattachmentremover\",\"version\":\"{}\",\"dry_run\":true,\"total\":1,\"collection_complete\":true,\"skipped\":{{\"hidden\":0,\"link\":0,\"reserved_name\":0,\"other_extension\":0}}}}\n",
+            "{{\"type\":\"start\",\"protocol\":4,\"program\":\"emlattachmentremover\",\"version\":\"{}\",\"dry_run\":true,\"full_detail\":false,\"total\":1,\"collection_complete\":true,\"skipped\":{{\"hidden\":0,\"link\":0,\"reserved_name\":0,\"other_extension\":0}}}}\n",
             env!("CARGO_PKG_VERSION")
         )
     }
@@ -88,7 +117,7 @@ mod tests {
         sink.emit(Event::Start(&start())).unwrap();
         let writer = sink.into_inner();
         let expected = format!(
-            "{{\"type\":\"start\",\"protocol\":3,\"program\":\"emlattachmentremover\",\"version\":\"{}\",\"dry_run\":true,\"total\":1,\"collection_complete\":true,\"skipped\":{{\"hidden\":0,\"link\":0,\"reserved_name\":0,\"other_extension\":0}}}}\n",
+            "{{\"type\":\"start\",\"protocol\":4,\"program\":\"emlattachmentremover\",\"version\":\"{}\",\"dry_run\":true,\"full_detail\":false,\"total\":1,\"collection_complete\":true,\"skipped\":{{\"hidden\":0,\"link\":0,\"reserved_name\":0,\"other_extension\":0}}}}\n",
             env!("CARGO_PKG_VERSION")
         );
         assert_eq!(writer.bytes, expected.as_bytes());

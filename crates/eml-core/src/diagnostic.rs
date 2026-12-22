@@ -45,7 +45,7 @@ impl ErrorPhase {
         Self::Delivery,
     ];
 
-    /// Stable protocol-3 spelling, without a JSON dependency.
+    /// Stable protocol-4 spelling, without a JSON dependency.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Admission => "admission",
@@ -73,7 +73,7 @@ impl std::fmt::Display for ErrorPhase {
 // Frontends consume these values rather than maintaining another code registry.
 macro_rules! error_codes {
     ($($name:ident => $wire:literal, [$($phase:ident),+], $doc:literal;)+) => {
-        /// Exhaustive protocol-3 semantic code, distinct from native OS errors.
+        /// Exhaustive protocol-4 semantic code, distinct from native OS errors.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
         pub enum ErrorCode {
             $(#[doc = $doc] $name,)+
@@ -81,7 +81,7 @@ macro_rules! error_codes {
         impl ErrorCode {
             /// Exhaustive code vocabulary, in contract order.
             pub const ALL: &'static [Self] = &[$(Self::$name,)+];
-            /// Stable protocol-3 spelling, without a JSON dependency.
+            /// Stable protocol-4 spelling, without a JSON dependency.
             pub const fn as_str(self) -> &'static str {
                 match self { $(Self::$name => $wire,)+ }
             }
@@ -110,8 +110,10 @@ error_codes! {
     InputAdmissionFailed => "INPUT_ADMISSION_FAILED", [Admission, Collection], "At least one explicit source root could not bind.";
     InputLimitExceeded => "INPUT_LIMIT_EXCEEDED", [Admission, Collection], "Whole-run collection exceeded a resource bound.";
     NoInputs => "NO_INPUTS", [Admission, Collection], "Discovery found no work items.";
-    OutputOverlap => "OUTPUT_OVERLAP", [Admission], "The output root overlaps a selected directory tree.";
+    OutputSeparationUnverified => "OUTPUT_SEPARATION_UNVERIFIED", [Admission], "Output separation could not be established within the admission bounds.";
+    OutputOverlap => "OUTPUT_OVERLAP", [Admission], "The output root is a selected directory or a directory reached beneath one.";
     DestinationCollision => "DESTINATION_COLLISION", [Admission, Existing, Publish], "Distinct inputs contend for one output.";
+    DestinationNameUnverified => "DESTINATION_NAME_UNVERIFIED", [Admission], "Competing output spellings could not be compared on the destination.";
     DestinationExists => "DESTINATION_EXISTS", [Admission, Existing, Publish], "An existing entry cannot qualify as the requested copy.";
     SourceDestinationAlias => "SOURCE_DESTINATION_ALIAS", [Admission, Existing, Publish], "An output aliases a collected source.";
     DestinationUnsupported => "DESTINATION_UNSUPPORTED", [Admission, Stage, Publish], "The required destination primitive is unsupported.";

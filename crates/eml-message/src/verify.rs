@@ -79,6 +79,64 @@ pub(crate) fn authorize_deletions(
     })
 }
 
+/// Verify the planner's retained offsets against independent authorization
+/// while compacting. The write cursor never reaches later unread source bytes.
+pub(crate) fn compact_candidate(
+    bytes: &mut Vec<u8>,
+    edits: &[Span],
+    authorization: &Authorization,
+    control: &RunControl,
+) -> Result<(), PreparationError> {
+    crate::plan::check_edit_ranges(bytes.len(), edits)?;
+    let mut expected = authorization
+        .retained
+        .iter()
+        .filter(|span| !span.is_empty());
+    let mut next = expected.next().cloned();
+    let mut scratch = vec![0; crate::PREPARATION_CHUNK_BYTES];
+    let mut read = 0;
+    let mut written = 0;
+    for edit in edits
+        .iter()
+        .cloned()
+        .chain(std::iter::once(bytes.len()..bytes.len()))
+    {
+        while read < edit.start {
+            control.checkpoint()?;
+            let authorized = next
+                .as_mut()
+                .filter(|span| span.start == read)
+                .ok_or_else(internal)?;
+            let length = scratch.len().min(edit.start - read).min(authorized.len());
+            scratch[..length].copy_from_slice(&bytes[authorized.start..authorized.start + length]);
+            bytes.copy_within(read..read + length, written);
+            #[cfg(test)]
+            {
+                crate::work_bounds::stage(crate::work_bounds::Stage::CandidateCopy);
+                crate::work_bounds::record(crate::work_bounds::Work::Copy, length, control)?;
+                crate::work_bounds::stage(crate::work_bounds::Stage::ExactComparison);
+                crate::work_bounds::record(crate::work_bounds::Work::Comparison, length, control)?;
+            }
+            if bytes[written..written + length] != scratch[..length] {
+                return Err(internal());
+            }
+            written += length;
+            read += length;
+            authorized.start += length;
+            if authorized.start == authorized.end {
+                next = expected.next().cloned();
+            }
+        }
+        read = edit.end;
+    }
+    if next.is_some() {
+        return Err(internal());
+    }
+    bytes.truncate(written);
+    Ok(())
+}
+
+#[cfg(test)]
 pub(crate) fn verify_candidate(
     source: &Message<'_>,
     authorization: &Authorization,
@@ -104,6 +162,14 @@ pub(crate) fn verify_candidate(
     if cursor != candidate.len() {
         return Err(internal());
     }
+    verify_framing(authorization, candidate, control)
+}
+
+pub(crate) fn verify_framing(
+    authorization: &Authorization,
+    candidate: &[u8],
+    control: &RunControl,
+) -> Result<(), PreparationError> {
     #[cfg(test)]
     crate::work_bounds::stage(crate::work_bounds::Stage::CandidateParse);
     let parsed = match crate::message::parse(candidate, control) {
@@ -161,6 +227,34 @@ mod tests {
                 "{claims:?}"
             );
         }
+    }
+
+    #[test]
+    fn in_place_writer_refuses_offsets_that_remove_a_surviving_entity() {
+        let wire = [ROOT, BODY, FILE, END].concat();
+        let control = RunControl::default();
+        let source = crate::message::parse(&wire, &control).unwrap();
+        let auth = authorize_deletions(&source, &[1], &control).unwrap();
+        let expected = [ROOT, BODY, END].concat();
+        let actual_edit = ROOT.len() + BODY.len()..wire.len() - END.len();
+        let mut candidate = wire.clone();
+        compact_candidate(
+            &mut candidate,
+            std::slice::from_ref(&actual_edit),
+            &auth,
+            &control,
+        )
+        .unwrap();
+        assert_eq!(candidate, expected);
+        assert!(
+            compact_candidate(
+                &mut wire.clone(),
+                std::slice::from_ref(&(ROOT.len()..actual_edit.start)),
+                &auth,
+                &control
+            )
+            .is_err()
+        );
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Protocol-3 projection of borrowed typed business observations; no filesystem policy.
+//! Protocol-4 projection of borrowed typed business observations; no filesystem policy.
 use crate::{PathValue, records::ResultValue};
 use eml_core::{
     AddressState, CleanupReceipt, CleanupState, Counts, Event, ExistingObservation, FailureEffect,
@@ -9,7 +9,7 @@ use eml_core::{
 use serde::Serialize;
 use std::borrow::Cow;
 
-// Protocol 3's public program identity is independent of this library's crate name.
+// Protocol 4's public program identity is independent of this library's crate name.
 pub(super) const PROGRAM: &str = crate::PROGRAM_ID;
 pub(super) const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Serialize)]
@@ -20,6 +20,7 @@ struct Start<'a> {
     program: &'a str,
     version: &'a str,
     dry_run: bool,
+    full_detail: bool,
     total: usize,
     collection_complete: bool,
     skipped: SkippedFields,
@@ -39,6 +40,7 @@ struct Summary<'a> {
     interrupted: bool,
     collection_complete: bool,
     run_error: Option<RunErrorFields<'a>>,
+    additional_folder_loss: Option<RunErrorFields<'a>>,
     result: ResultValue,
 }
 #[derive(Serialize)]
@@ -48,6 +50,8 @@ struct CountFields {
     up_to_date: usize,
     planned: usize,
     failed: usize,
+    canceled: usize,
+    uncertain: usize,
     not_processed: usize,
 }
 impl From<Counts> for CountFields {
@@ -58,6 +62,8 @@ impl From<Counts> for CountFields {
             up_to_date: value.up_to_date(),
             planned: value.planned(),
             failed: value.failed(),
+            canceled: value.canceled(),
+            uncertain: value.uncertain(),
             not_processed: value.not_processed(),
         }
     }
@@ -90,11 +96,9 @@ fn error<'a>(value: &'a OperationFailure, section: Option<&'a str>) -> ErrorFiel
     }
 }
 fn bounded_detail<'a>(detail: &'a str, suffix: &str) -> Cow<'a, str> {
-    let remaining = 1000 - suffix.chars().count();
-    let prefix = detail
-        .char_indices()
-        .nth(remaining)
-        .map_or(detail, |(byte, _)| &detail[..byte]);
+    const DETAIL_BYTES: usize = 256;
+    let remaining = DETAIL_BYTES.saturating_sub(suffix.len());
+    let prefix = &detail[..detail.floor_char_boundary(remaining.min(detail.len()))];
     if suffix.is_empty() && prefix.len() == detail.len() {
         Cow::Borrowed(detail)
     } else {
@@ -346,6 +350,9 @@ struct Item<'a> {
     copy_bytes: Option<u64>,
     retention: Option<RetentionFields>,
     net_reduction_bytes: Option<u64>,
+    removal_count: usize,
+    removed_bytes: Option<u64>,
+    omitted_removals: usize,
     removed: Vec<RemovedFields<'a>>,
     stripped_fields: &'a [String],
     plan: Option<&'static str>,
@@ -353,7 +360,7 @@ struct Item<'a> {
     existing_observation: Option<ExistingFields>,
     error: Option<ErrorFields<'a>>,
 }
-fn item<'a>(value: &'a ItemEvent<'a>) -> Item<'a> {
+fn item<'a>(value: &'a ItemEvent<'a>, full_detail: bool) -> Item<'a> {
     let (status, data, plan, publication, observed, failure): (
         _,
         Option<MessageMetadata<'a>>,
@@ -392,13 +399,20 @@ fn item<'a>(value: &'a ItemEvent<'a>) -> Item<'a> {
             Some(match copy.action() {
                 PlanAction::Create => "create",
                 PlanAction::VerifyExisting => "verify_existing",
+                PlanAction::DeferredDestination => "deferred_destination",
             }),
             unattempted_publication(),
             copy.existing().map(existing),
             None,
         ),
         ItemResult::Failed(failure) => (
-            "failed",
+            if value.result.canceled() {
+                "canceled"
+            } else if failure.uncertain() {
+                "uncertain"
+            } else {
+                "failed"
+            },
             failure.metadata(),
             None,
             failed_publication(failure.effect()),
@@ -406,6 +420,8 @@ fn item<'a>(value: &'a ItemEvent<'a>) -> Item<'a> {
             Some(error(failure.error(), failure.section())),
         ),
     };
+    let detail = data.filter(|_| !full_detail).map_or(&[][..], |m| m.removed);
+    let removal_count = data.map_or(0, |m| m.removal_count());
     Item {
         kind: "item",
         index: value.index,
@@ -418,9 +434,10 @@ fn item<'a>(value: &'a ItemEvent<'a>) -> Item<'a> {
         copy_bytes: data.map(|data| data.copy_bytes),
         retention: value.result.retention().map(Into::into),
         net_reduction_bytes: data.and_then(|data| data.copy_size_reduction()),
-        removed: data.map_or_else(Vec::new, |data| {
-            data.removed.iter().map(RemovedFields::from).collect()
-        }),
+        removal_count,
+        removed_bytes: data.map(|m| m.removed_bytes()),
+        omitted_removals: removal_count - detail.len(),
+        removed: detail.iter().map(RemovedFields::from).collect(),
         stripped_fields: data.map_or(&[], |data| data.stripped_fields),
         plan,
         publication,
@@ -428,13 +445,14 @@ fn item<'a>(value: &'a ItemEvent<'a>) -> Item<'a> {
         error: failure,
     }
 }
-fn start(value: &RunStart) -> Start<'static> {
+fn start(value: &RunStart, full_detail: bool) -> Start<'static> {
     Start {
         kind: "start",
         protocol: crate::PROTOCOL_VERSION,
         program: PROGRAM,
         version: VERSION,
         dry_run: value.dry_run,
+        full_detail,
         total: value.total,
         collection_complete: value.collection_complete,
         skipped: SkippedFields {
@@ -445,31 +463,62 @@ fn start(value: &RunStart) -> Start<'static> {
         },
     }
 }
+fn run_error(value: &OperationFailure) -> RunErrorFields<'_> {
+    RunErrorFields {
+        path: value
+            .discovery_path()
+            .map(|path| PathValue::new(path, path)),
+        error: error(value, None),
+        cleanup: value.cleanup().map(cleanup),
+    }
+}
 fn summary(value: &RunOutcome) -> Summary<'_> {
     Summary {
         kind: "summary",
         counts: value.counts().into(),
         interrupted: value.interrupted(),
         collection_complete: value.collection_complete(),
-        run_error: value.run_error().map(|value| RunErrorFields {
-            path: value
-                .discovery_path()
-                .map(|path| PathValue::new(path, path)),
-            error: error(value, None),
-            cleanup: value.cleanup().map(cleanup),
-        }),
+        run_error: value.run_error().map(run_error),
+        additional_folder_loss: value.additional_folder_loss().map(run_error),
         result: value.result().into(),
     }
 }
 pub(super) fn write_json(
     writer: &mut impl std::io::Write,
-    event: Event<'_>,
+    event: &Event<'_>,
+    full_detail: bool,
 ) -> serde_json::Result<()> {
     match event {
-        Event::Start(value) => serde_json::to_writer(writer, &start(value)),
-        Event::Item(value) => serde_json::to_writer(writer, &item(value)),
+        Event::Start(value) => serde_json::to_writer(writer, &start(value, full_detail)),
+        Event::Item(value) => serde_json::to_writer(writer, &item(value, full_detail)),
         Event::Summary(value) => serde_json::to_writer(writer, &summary(value)),
     }
+}
+
+#[derive(Serialize)]
+struct RemovalDetail<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    index: usize,
+    offset: usize,
+    part: RemovedFields<'a>,
+}
+
+pub(super) fn write_detail(
+    writer: &mut impl std::io::Write,
+    index: usize,
+    offset: usize,
+    part: &RemovedPart,
+) -> serde_json::Result<()> {
+    serde_json::to_writer(
+        writer,
+        &RemovalDetail {
+            kind: "removal_detail",
+            index,
+            offset,
+            part: part.into(),
+        },
+    )
 }
 
 #[cfg(test)]
@@ -539,6 +588,9 @@ mod tests {
                 .into(),
             ),
             net_reduction_bytes: Some(268_435_456),
+            removal_count: removed,
+            removed_bytes: Some(268_435_456),
+            omitted_removals: 0,
             removed: (0..removed)
                 .map(|_| RemovedFields {
                     section,
@@ -637,7 +689,7 @@ mod tests {
         assert_eq!(MAX_REMOVAL_ENTRIES, 20_000);
         assert_eq!(MAX_REMOVAL_METADATA_BYTES, 6_291_456);
         let path = Path::new("");
-        let detail = "\"".repeat(1000);
+        let detail = "\u{1}".repeat(256);
         let stripped = stripped();
         let base = worst_item((path, path), "9999", "", "", 0, &detail, &stripped);
         let one = worst_item((path, path), "9999", "", "", 1, &detail, &stripped);
@@ -675,10 +727,10 @@ mod tests {
         let long = "🦀".repeat(1000);
         let suffix = " (OS error -2147483648)";
         let detail = bounded_detail(&long, suffix);
-        assert_eq!(detail.chars().count(), 1000);
+        assert!(detail.len() <= 256 && detail.len() >= 253);
         assert!(detail.ends_with(suffix));
         assert!(matches!(bounded_detail("short", ""), Cow::Borrowed(_)));
         assert_eq!(bounded_detail("short", suffix), format!("short{suffix}"));
-        assert_eq!(bounded_detail(&(long + "tail"), "").chars().count(), 1000);
+        assert_eq!(bounded_detail(&(long + "tail"), "").len(), 256);
     }
 }

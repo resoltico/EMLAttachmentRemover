@@ -1,26 +1,29 @@
 # MIME acceptance corpus
 
-Each input has exactly one independent entry in [outcomes.txt](outcomes.txt).
-An edited row lists the removed outer sections in source order and requires a byte-exact
-[golden](golden). It can append ` | ` and a JSON object with expected
-`stripped_fields`, per-section `removed` metadata in the same order, and
-`retention` fields to compare. When omitted, `stripped_fields` must be empty.
-A no_change row requires no output. A refused row names the
-expected error code. Run [exact CLI smoke](../../../scripts/smoke-cli.sh) against
-the unpacked executable. The pure preparation suite checks the same bytes,
-including fixed points, before filesystem publication.
+Each synthetic input has one independent expectation in
+[outcomes.txt](outcomes.txt). Inputs and goldens are stored byte for byte,
+including line endings.
 
-The original 01–37 cover source transport, admission and MIME shapes. Cases
-38–44 add real-pixel related resources with a calendar event, a mixed resource
-conflict, equivalent 8-bit and Base64 forwards, a standalone image, an
-all-attachment refusal and trailing bytes. Goldens preserve the whole surviving
-outer entities. Case 38 also checks removal of a stale root header without
-changing the golden. Mock media in fixtures 02/03 only test MIME structure.
-Cases 45–48 distinguish malformed unquoted disposition parameters from valid
-quoted parameters and verify two removals around a surviving entity.
-Run `bash scripts/smoke-cli.sh --self-test` to exercise negative controls for the
-manifest, result facts, and artifact identity. `cargo xtask lint` runs the same
-self-test.
+- `edited` names the removed outer sections in source order and requires a
+  byte-exact [golden](golden). An optional JSON object after ` | ` can specify
+  `stripped_fields`, per-section `removed` metadata and `retention` facts.
+  Without optional metadata, the expected `stripped_fields` list is empty.
+- `no_change` requires no copy.
+- `refused` names the expected error code and requires no copy.
 
-Files are synthetic. MIME fixtures are stored as bytes without line-ending
-normalization. A mail client can behave differently from a byte-level parser.
+The corpus covers transport envelopes, header and disposition syntax, boundary
+length and character rules, message and compound entities, embedded resources,
+calendar alternatives, and opaque forwarded content. It also checks stale
+header removal, exact retained ordering and trailing-content refusals. Mock
+media in fixtures 02 and 03 exercise MIME structure.
+
+Run the suite against the executable you intend to verify:
+
+```sh
+bash scripts/smoke-cli.sh /absolute/path/to/emlattachmentremover tests/contract/mime
+bash scripts/smoke-cli.sh --self-test
+```
+
+The smoke harness checks manifest, result facts and artifact identity. The
+pure preparation suite verifies the same goldens and checks that a prepared
+copy needs no further edits. See the [MIME policy](../../../docs/mime.md).
