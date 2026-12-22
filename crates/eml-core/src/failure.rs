@@ -86,14 +86,13 @@ impl OperationFailure {
     /// A frontend event/report adapter failed. This grants no publication facts
     /// and cannot erase receipts already observed before delivery ended.
     pub fn delivery(error: impl Into<Arc<io::Error>>) -> Self {
-        Self {
-            code: ErrorCode::OutputFailed,
-            phase: ErrorPhase::Delivery,
-            detail: checked_detail(crate::vocabulary::DELIVERY_DETAIL),
-            context: FailureContext::Operation,
-            cause: Some(error.into()),
-            cleanup: None,
-        }
+        let mut failure = Self::new(
+            ErrorCode::OutputFailed,
+            ErrorPhase::Delivery,
+            crate::vocabulary::DELIVERY_DETAIL,
+        );
+        failure.cause = Some(error.into());
+        failure
     }
     /// Cleanup observed by the operation that produced this failure.
     pub fn cleanup(&self) -> Option<&crate::CleanupReceipt> {
@@ -213,6 +212,7 @@ impl OperationFailure {
         phase: ErrorPhase,
         detail: &'static str,
     ) -> Self {
+        check_phase(code, phase);
         self.code = code;
         self.phase = phase;
         self.detail = checked_detail(detail);
@@ -235,6 +235,7 @@ impl OperationFailure {
         self.cause.as_deref()
     }
     pub(super) fn new(code: ErrorCode, phase: ErrorPhase, detail: &'static str) -> Self {
+        check_phase(code, phase);
         Self {
             code,
             phase,
@@ -250,14 +251,9 @@ impl OperationFailure {
         detail: &'static str,
         error: io::Error,
     ) -> Self {
-        Self {
-            code,
-            phase,
-            detail: checked_detail(detail),
-            context: FailureContext::Operation,
-            cause: Some(Arc::new(error)),
-            cleanup: None,
-        }
+        let mut failure = Self::new(code, phase, detail);
+        failure.cause = Some(Arc::new(error));
+        failure
     }
 }
 impl std::fmt::Display for OperationFailure {
@@ -273,6 +269,13 @@ impl std::error::Error for OperationFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         self.cause.as_deref().map(|error| error as _)
     }
+}
+
+fn check_phase(code: ErrorCode, phase: ErrorPhase) {
+    assert!(
+        code.allows_phase(phase),
+        "Invalid operation diagnostic {code}/{phase}"
+    );
 }
 
 fn checked_detail(detail: &'static str) -> &'static str {
@@ -471,4 +474,29 @@ mod tests {
             assert_eq!(staging.explanation(), expected);
         }
     }
+}
+
+#[test]
+#[should_panic(expected = "Invalid operation diagnostic")]
+fn diagnostic_construction_refuses_an_incompatible_phase() {
+    let _ = OperationFailure::new(
+        ErrorCode::AddressChanged,
+        ErrorPhase::Admission,
+        "An address changed",
+    );
+}
+
+#[test]
+#[should_panic(expected = "Invalid operation diagnostic")]
+fn diagnostic_reclassification_refuses_an_incompatible_phase() {
+    let _ = OperationFailure::new(
+        ErrorCode::BindFailed,
+        ErrorPhase::Read,
+        "An address could not be opened",
+    )
+    .with_context(
+        ErrorCode::AddressChanged,
+        ErrorPhase::Existing,
+        "An address changed",
+    );
 }

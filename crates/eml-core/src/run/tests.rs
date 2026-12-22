@@ -349,7 +349,9 @@ fn existing_copy_address_is_checked_again_after_comparison() {
     )
     .ok()
     .unwrap();
-    let SourcePreparation::Edited(source) = bind_source(plan.sources(), 0, &control).ok().unwrap()
+    let SourcePreparation::Edited(source) = bind_source(plan.sources(), 0, &control, false)
+        .ok()
+        .unwrap()
     else {
         panic!("expected edit")
     };
@@ -745,13 +747,8 @@ fn check_admission_predicts_each_publication_capability() {
                 assert_eq!((error.code(), error.phase()), (code, ErrorPhase::Admission));
                 assert!(error.explanation().contains(wording));
                 assert_eq!(
-                    crate::vocabulary::create_scope(
-                        1,
-                        [crate::vocabulary::Outcome::Failed(code)],
-                        None
-                    ),
-                    Some(0),
-                    "A refused preview must not promise a copy"
+                    result.totals().plans,
+                    crate::vocabulary::PlanCounts::default()
                 );
                 assert_eq!(result.counts().failed(), 1);
             }
@@ -1170,7 +1167,8 @@ fn save_folder_loss_after_qualification_preserves_final_create_receipts() {
             crate::collect_sources(&request, &control).unwrap(),
             &control,
         );
-        let SourcePreparation::Edited(source) = bind_source(plan.sources(), 0, &control).unwrap()
+        let SourcePreparation::Edited(source) =
+            bind_source(plan.sources(), 0, &control, false).unwrap()
         else {
             panic!("expected edit")
         };
@@ -1921,6 +1919,7 @@ fn no_change_never_reaches_destination_admission_inspection_or_writes() {
     }
     let checks = PublicationChecks {
         classification_progress: |_, _, _| {},
+        before_binding: |_, _| panic!("binding"),
         after_staging: |_, _| panic!("staging"),
         after_inspection: |_, _| panic!("destination inspection"),
         after_destination_sync: |_, _| panic!("destination synchronization"),
@@ -1973,7 +1972,8 @@ fn removal_detail_byte_budget_omits_one_byte_over_without_changing_edit_facts() 
     let control = RunControl::default();
     let sources = crate::collect_sources(&request, &control).unwrap();
     let plan = plan_destinations(sources, &control);
-    let SourcePreparation::Edited(source) = bind_source(plan.sources(), 0, &control).unwrap()
+    let SourcePreparation::Edited(source) =
+        bind_source(plan.sources(), 0, &control, false).unwrap()
     else {
         panic!("expected edit")
     };
@@ -2112,4 +2112,286 @@ fn classification_stop_reports_the_started_read_and_no_copy_effect() {
             assert_eq!(fs::read_dir(root.path()).unwrap().count(), paths.len());
         }
     }
+}
+
+struct ReviewSink<'a> {
+    stop_after_copy: Option<&'a RunControl>,
+    events: usize,
+}
+
+impl EventSink for ReviewSink<'_> {
+    fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
+        self.events += 1;
+        if let Event::Item(item) = event
+            && matches!(item.result, ItemResult::Created(..))
+            && let Some(control) = self.stop_after_copy
+        {
+            control.request_stop();
+        }
+        Ok(())
+    }
+}
+
+fn approved(request: &RunRequest) -> ReviewedPlan {
+    let check = RunRequest {
+        mode: RunMode::DryRun,
+        ..request.clone()
+    };
+    let (outcome, review) = check_review(
+        &check,
+        &RunControl::default(),
+        &mut ReviewSink {
+            stop_after_copy: None,
+            events: 0,
+        },
+    )
+    .unwrap();
+    assert_eq!(outcome.published(), 0);
+    review.expect("actionable complete Check")
+}
+
+#[test]
+fn guarded_cohort_rejects_late_edits_before_probe_binding_or_sync() {
+    use std::cell::Cell;
+    thread_local! {
+        static PROBES: Cell<usize> = const { Cell::new(0) };
+        static BINDINGS: Cell<usize> = const { Cell::new(0) };
+        static RESYNCS: Cell<usize> = const { Cell::new(0) };
+    }
+    let control = RunControl::default();
+    let checks = PublicationChecks {
+        probe: |directory, control| {
+            PROBES.set(PROBES.get() + 1);
+            (PublicationChecks::default().probe)(directory, control)
+        },
+        before_binding: |_, _| BINDINGS.set(BINDINGS.get() + 1),
+        existing_file_sync: |_, compared| {
+            RESYNCS.set(RESYNCS.get() + 1);
+            compared.sync_file()
+        },
+        ..PublicationChecks::default()
+    };
+    for change in [
+        "late",
+        "replacement",
+        "newly eligible",
+        "removed verification",
+        "bound folder",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let inputs = root.path().join("inputs");
+        let output = root.path().join("output");
+        fs::create_dir(&inputs).unwrap();
+        fs::create_dir(&output).unwrap();
+        let a = inputs.join("01.eml");
+        let b = inputs.join("02.eml");
+        let a_copy = output.join("01.attachments-removed.eml");
+        let b_copy = output.join("02.attachments-removed.eml");
+        fs::write(&a, EDIT_INPUT).unwrap();
+        if change == "newly eligible" {
+            fs::write(&b, b"Subject: Plain\r\n\r\nBody\r\n").unwrap();
+        }
+        if change == "removed verification" {
+            fs::write(&b, EDIT_INPUT).unwrap();
+            fs::write(&b_copy, EDIT_COPY).unwrap();
+        }
+        let request = RunRequest::from_absolute(
+            vec![a.clone(), b.clone()]
+                .into_iter()
+                .filter(|p| p.exists())
+                .chain((change == "late").then_some(inputs.clone()))
+                .collect(),
+            crate::OutputLocation::Directory(output.clone()),
+            RunMode::Create,
+        )
+        .unwrap();
+        let review = approved(&request);
+        match change {
+            "late" | "newly eligible" => fs::write(&b, EDIT_INPUT).unwrap(),
+            "replacement" => {
+                let mut replacement = EDIT_INPUT.to_vec();
+                let offset = replacement.iter().position(|byte| *byte == b'G').unwrap();
+                replacement[offset] = b'H';
+                // Keep the first object alive so this same-length replacement
+                // has a different identity even with identical native timestamps.
+                let next_version = root.path().join("next-version");
+                fs::write(&next_version, replacement).unwrap();
+                fs::rename(&a, root.path().join("previous-version")).unwrap();
+                fs::rename(&next_version, &a).unwrap();
+            }
+            "removed verification" => fs::remove_file(&b_copy).unwrap(),
+            "bound folder" => {
+                fs::rename(&output, root.path().join("old-output")).unwrap();
+                fs::create_dir(&output).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let original = fs::read(&a).unwrap();
+        let mut sink = ReviewSink {
+            stop_after_copy: None,
+            events: 0,
+        };
+        assert!(
+            matches!(
+                run_guarded(&request, &review, &control, &mut sink, &checks).unwrap(),
+                GuardedRun::ReviewRequired(_)
+            ),
+            "{change}"
+        );
+        assert_eq!(sink.events, 0, "{change}");
+        assert_eq!(
+            (PROBES.replace(0), BINDINGS.replace(0), RESYNCS.replace(0)),
+            (0, 0, 0),
+            "{change}"
+        );
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0, "{change}");
+        assert_eq!(fs::read(&a).unwrap(), original);
+        if change == "late" {
+            let GuardedRun::Executed(execution) =
+                run_guarded(&request, &approved(&request), &control, &mut sink, &checks).unwrap()
+            else {
+                panic!("Renewed approval should execute")
+            };
+            let (outcome, _) = *execution;
+            assert_eq!(outcome.published(), 2);
+            assert!(PROBES.replace(0) > 0);
+            assert_eq!(BINDINGS.replace(0), 2);
+            assert_eq!(fs::read(a_copy).unwrap(), EDIT_COPY);
+            // The folder operand mirrors its newly discovered file.
+            assert_eq!(
+                fs::read(output.join("inputs").join(b_copy.file_name().unwrap())).unwrap(),
+                EDIT_COPY
+            );
+            // Existing copies may narrow the approved actions and exercise the sync observer.
+            let GuardedRun::Executed(execution) =
+                run_guarded(&request, &approved(&request), &control, &mut sink, &checks).unwrap()
+            else {
+                panic!("Matching copies should be verified")
+            };
+            let (outcome, _) = *execution;
+            assert_eq!(outcome.counts().up_to_date(), 2);
+            assert_eq!(RESYNCS.replace(0), 2);
+            PROBES.set(0);
+            BINDINGS.set(0);
+        }
+    }
+}
+
+#[test]
+fn reviewed_continue_reuses_qualified_copies_and_accepts_unrelated_clean_input() {
+    let root = tempfile::tempdir().unwrap();
+    let inputs = root.path().join("inputs");
+    let output = root.path().join("output");
+    fs::create_dir(&inputs).unwrap();
+    fs::create_dir(&output).unwrap();
+    for file in ["01.eml", "02.eml"] {
+        fs::write(inputs.join(file), EDIT_INPUT).unwrap();
+    }
+    let request = RunRequest::from_absolute(
+        vec![inputs.clone()],
+        crate::OutputLocation::Directory(output),
+        RunMode::Create,
+    )
+    .unwrap();
+    let control = RunControl::default();
+    let mut sink = ReviewSink {
+        stop_after_copy: Some(&control),
+        events: 0,
+    };
+    let GuardedRun::Executed(execution) =
+        run_reviewed(&request, &approved(&request), &control, &mut sink).unwrap()
+    else {
+        panic!("Initial approval should execute")
+    };
+    let (stopped, approval) = *execution;
+    assert!(stopped.interrupted());
+    assert_eq!(stopped.published(), 1);
+    fs::write(inputs.join("03.eml"), b"Subject: Plain\r\n\r\nBody\r\n").unwrap();
+    let control = RunControl::default();
+    let mut sink = ReviewSink {
+        stop_after_copy: None,
+        events: 0,
+    };
+    fs::write(inputs.join("04.eml"), EDIT_INPUT).unwrap();
+    assert!(matches!(
+        run_reviewed(&request, &approval, &control, &mut sink).unwrap(),
+        GuardedRun::ReviewRequired(_)
+    ));
+    assert_eq!(sink.events, 0);
+    fs::remove_file(inputs.join("04.eml")).unwrap();
+    let GuardedRun::Executed(execution) =
+        run_reviewed(&request, &approval, &control, &mut sink).unwrap()
+    else {
+        panic!("Only the independently clean input changed")
+    };
+    let (continued, _) = *execution;
+    assert_eq!(continued.counts().up_to_date(), 1);
+    assert_eq!(continued.counts().created(), 1);
+    assert_eq!(continued.counts().no_change(), 1);
+}
+
+#[test]
+fn verification_target_lost_after_review_admission_cannot_be_recreated() {
+    struct LoseTarget<'a> {
+        path: &'a Path,
+        error: Option<(ErrorCode, ErrorPhase)>,
+    }
+    impl EventSink for LoseTarget<'_> {
+        fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
+            match event {
+                Event::Start(_) => fs::remove_file(self.path)?,
+                Event::Item(item) => {
+                    let ItemResult::Failed(failure) = &item.result else {
+                        panic!("Missing verification target must produce a refusal");
+                    };
+                    let error = failure.error();
+                    self.error = Some((error.code(), error.phase()));
+                    assert!(!item_touched_destination(failure));
+                }
+                _ => {}
+            }
+            Ok(())
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("mail.eml");
+    let copy = root.path().join("mail.attachments-removed.eml");
+    fs::write(&input, EDIT_INPUT).unwrap();
+    fs::write(&copy, EDIT_COPY).unwrap();
+    let request = RunRequest::from_absolute(
+        vec![input.clone()],
+        crate::OutputLocation::BesideSource,
+        RunMode::Create,
+    )
+    .unwrap();
+    let mut sink = LoseTarget {
+        path: &copy,
+        error: None,
+    };
+    let GuardedRun::Executed(execution) = run_guarded(
+        &request,
+        &approved(&request),
+        &RunControl::default(),
+        &mut sink,
+        &PublicationChecks {
+            probe: |_, _| panic!("A missing verification target must not reach a probe"),
+            before_binding: |_, _| {
+                panic!("A missing verification target must not bind for writing")
+            },
+            ..PublicationChecks::default()
+        },
+    )
+    .unwrap() else {
+        panic!("Read-only admission should see the existing copy");
+    };
+    let (outcome, _) = *execution;
+    assert_eq!(
+        sink.error,
+        Some((ErrorCode::AddressChanged, ErrorPhase::Address))
+    );
+    assert_eq!(outcome.counts().failed(), 1);
+    assert_eq!(outcome.published(), 0);
+    assert!(!copy.exists());
+    assert_eq!(fs::read(input).unwrap(), EDIT_INPUT);
 }

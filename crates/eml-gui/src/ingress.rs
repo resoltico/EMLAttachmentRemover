@@ -241,10 +241,13 @@ pub fn install_native(
         }
     }
     let weak = Rc::downgrade(controller);
-    ui.on_reveal_output(move |index| {
+    ui.on_reveal_output(move |key| {
         if let Some(c) = weak.upgrade()
             && c.can_show_output()
-            && let Some(path) = c.output_roots().get(index as usize).cloned()
+            && let Some(path) = c
+                .output_roots()
+                .into_iter()
+                .find(|path| crate::row_key(path) == key.as_str())
         {
             c.open_advisory(
                 crate::OpenTarget::Main,

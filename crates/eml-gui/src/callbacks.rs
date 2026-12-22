@@ -27,8 +27,9 @@ impl DesktopController {
             }
         });
         bind!(on_clear_selected, |c: &Rc<Self>| {
-            c.runtime.borrow_mut().batch.select(None);
-            c.refresh();
+            if !c.locked() {
+                c.select_row(None);
+            }
         });
         bind!(on_close_window, |c: &Rc<Self>| {
             c.request_quit();
@@ -65,14 +66,15 @@ impl DesktopController {
             }
         });
         let weak = Rc::downgrade(self);
-        self.ui.on_recent_destination(move |index| {
+        self.ui.on_recent_destination(move |key| {
             if let Some(c) = weak.upgrade() {
                 let destination = c
                     .runtime
                     .borrow()
                     .preferences
                     .recent_destinations()
-                    .get(index as usize)
+                    .iter()
+                    .find(|path| row_key(path) == key.as_str())
                     .cloned();
                 if let Some(path) = destination {
                     c.set_destination(Some(path));

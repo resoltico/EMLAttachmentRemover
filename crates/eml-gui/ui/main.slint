@@ -7,26 +7,28 @@ import { BatchPane } from "batch.slint";
 import { BatchState, Tone, EmailRow, EmailDetail, BatchView, AppWords, AttachmentView } from "models.slint";
 import { Label, ActionButton, TextButton } from "controls.slint";
 export { BatchState, Tone, EmailRow, EmailDetail, BatchView, AppWords, AttachmentView } from "models.slint";
+export struct PathChoice { key: string, label: string }
 export component MainWindow inherits Window {
     in property <string> product-name;
     in property <AppWords> words;
     in property <BatchView> view;
     in property <[EmailRow]> rows;
     in property <EmailDetail> detail;
-    in property <[string]> recent-destinations;
-    in property <[string]> output-roots;
+    in property <[PathChoice]> recent-destinations;
+    in property <[PathChoice]> output-roots;
     in-out property <bool> drop-hovered;
     title: root.product-name; icon: @image-url("eml-icon.png"); background: Theme.surface;
     default-font-size: Theme.body;
     min-width: Theme.window-min-width; min-height: Theme.window-min-height; preferred-width: Theme.window-width; preferred-height: Theme.window-height;
-    callback choose-files(); callback choose-folder(); callback choose-destination(); callback beside-source(); callback recent-destination(int);
+    callback choose-files(); callback choose-folder(); callback choose-destination(); callback beside-source(); callback recent-destination(string);
     callback start-selection(); callback start-over(); callback stop(); callback toggle-problems();
     callback select-email(string); callback navigate-email(int,int); callback clear-selected();
-    callback reveal-report(); callback show-copy(); callback show-original(); callback copy-details(); callback copy(); callback export-report(); callback reveal-output(int);
+    callback reveal-report(); callback show-copy(); callback show-original(); callback copy-details(); callback copy(); callback export-report(); callback reveal-output(string);
     callback close-window(); callback minimize(); callback website(); callback licenses(); callback about();
     in property <bool> text-copy-eligible;
     callback text-focus-changed();
     callback text-editors-changed();
+    public function focus-batch() { batch-pane.focus-list(); }
     callback cancel-ingress(); callback accept-ingress();
     callback cancel-quit(); callback stop-and-quit(); callback quit-now();
     MenuBar {
@@ -53,7 +55,7 @@ export component MainWindow inherits Window {
         }
     }
     callback show-output();
-    show-output => { if root.view.can-output { if root.output-roots.length == 1 { root.reveal-output(0); } else if root.output-roots.length > 1 { outputs.show(); } } }
+    show-output => { if root.view.can-output { if root.output-roots.length == 1 { root.reveal-output(root.output-roots[0].key); } else if root.output-roots.length > 1 { outputs.show(); } } }
     private property <bool> modal-open: root.view.quit || root.view.confirm-ingress;
     if root.view.state == BatchState.empty && !root.modal-open: EmptyBatch { words: root.words; notice: root.view.notice; can-reveal-report: root.view.can-reveal-report; reveal-report => { root.reveal-report(); } enabled: root.view.can-add; hovered: root.drop-hovered;
         add-files => { root.choose-files(); } add-folder => { root.choose-folder(); }
@@ -73,8 +75,11 @@ export component MainWindow inherits Window {
         height: Theme.destination-popup-base-height + root.recent-destinations.length * Theme.popup-row-height;
         Rectangle { background: Theme.raised; border-width: 1px; border-color: Theme.border; border-radius: Theme.radius-container;
             VerticalBox { padding: Theme.space-2; spacing: Theme.space-1;
-                ActionButton { text: root.words.next-to; clicked => { destinations.close(); root.beside-source(); } }
-                for folder[index] in root.recent-destinations: ActionButton { text: folder; clicked => { destinations.close(); root.recent-destination(index); } }
+                beside := ActionButton { text: root.words.next-to; init => { beside.focus-button(); } clicked => { destinations.close(); root.beside-source(); } }
+                for folder in root.recent-destinations: ActionButton {
+                    text: folder.label; trailing-caption: true; min-width: 0px;
+                    clicked => { let choice = folder.key; root.recent-destination(choice); destinations.close(); }
+                }
                 ActionButton { text: root.words.choose-folder; clicked => { destinations.close(); root.choose-destination(); } }
             }
         }
@@ -82,7 +87,11 @@ export component MainWindow inherits Window {
     outputs := PopupWindow { x: batch-pane.output-anchor-x + batch-pane.output-anchor-width - self.width; y: batch-pane.output-anchor-y - self.height; width: Theme.output-popup-width; height: min(Theme.output-popup-cap,Theme.space-4 + root.output-roots.length * Theme.popup-row-height);
         Rectangle { background: Theme.raised; border-width: 1px; border-color: Theme.border; border-radius: Theme.radius-container;
             ListView { x: Theme.space-2; y: Theme.space-2; width: parent.width - Theme.space-4; height: parent.height - Theme.space-4; content-width: self.visible-width;
-                for path[index] in root.output-roots: ActionButton { text: path; min-width: 0px; min-height: Theme.popup-row-height; clicked => { outputs.close(); root.reveal-output(index); } }
+                for path[index] in root.output-roots: output-choice := ActionButton {
+                    init => { if index == 0 { output-choice.focus-button(); } }
+                    text: path.label; trailing-caption: true; min-width: 0px; min-height: Theme.popup-row-height;
+                    clicked => { let choice = path.key; root.reveal-output(choice); outputs.close(); }
+                }
             }
         }
     }
@@ -116,11 +125,12 @@ export component MainWindow inherits Window {
             key-pressed(event) => { if event.text == Key.Escape { root.cancel-ingress(); return accept; } return reject; }
             ingress-content := VerticalBox { padding: Theme.space-4; spacing: Theme.space-4;
                 Label { text: root.words.new-batch-title; font-size: Theme.title; font-weight: 700; }
-                Label { text: root.words.new-batch-body; wrap: word-wrap; }
+                Label { text: root.view.decision-body; wrap: word-wrap; }
+                if root.view.notice != "": Label { text: root.view.notice; wrap: word-wrap; }
                 HorizontalBox { padding: 0px; spacing: Theme.space-2; alignment: end;
                     ingress-cancel := ActionButton { text: root.words.cancel; enabled: !root.view.export-running; clicked => { root.cancel-ingress(); } }
                     ActionButton { text: root.words.save-report; enabled: root.view.can-export; clicked => { root.export-report(); } }
-                    ActionButton { text: root.words.start-new-batch; enabled: !root.view.export-running; clicked => { root.accept-ingress(); } }
+                    ActionButton { text: root.view.decision-action; enabled: !root.view.export-running; clicked => { root.accept-ingress(); } }
                 }
             }
         }

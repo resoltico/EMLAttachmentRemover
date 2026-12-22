@@ -18,6 +18,7 @@ fn rejected_retry_releases_the_previous_create_report() {
         failure: None,
         report,
         capture: ReportCapture::Unavailable,
+        approval: None,
     };
     {
         let mut runtime = c.runtime.borrow_mut();
@@ -144,6 +145,9 @@ fn reveal_actions_require_an_unlocked_qualified_batch() {
     }
     assert!(c.can_show_original());
     assert!(!c.can_show_copy() && !c.can_show_output());
+    c.row_locations
+        .borrow_mut()
+        .insert(source.clone(), (0, Some(0)));
     c.rows.borrow_mut().push(present::Row {
         key: source,
         status: present::RowStatus::Settled(item.outcome()),
@@ -163,6 +167,7 @@ fn reveal_actions_require_an_unlocked_qualified_batch() {
             failure: None,
             report,
             capture: worker::ReportCapture::Unavailable,
+            approval: None,
         }),
         launch_error: false,
         stopped: false,
@@ -191,6 +196,7 @@ fn owned_save_panel_rejects_stale_epoch_and_locked_controller_independently() {
             generation: 0,
             jsonl: Arc::from(b"synthetic report\n".as_slice()),
             token: Rc::new(()),
+            decision: None,
         };
         *c.pending_save.borrow_mut() = Some(source.clone());
         if stale {
@@ -225,6 +231,7 @@ fn busy_projection_distinguishes_active_check_writer_and_pending_work() {
     assert!(!c.runtime.borrow().has_active_work());
     c.runtime.borrow_mut().batch.pending = None;
     c.runtime.borrow_mut().export = Some(ExportJob {
+        decision: None,
         generation: 0,
         path: root.path().join("report.jsonl"),
         task: std::thread::spawn(|| Ok(())),
@@ -291,6 +298,7 @@ fn quit_waits_for_owned_report_writer_and_invalidates_late_panels() {
         Ok(())
     });
     c.runtime.borrow_mut().export = Some(ExportJob {
+        decision: None,
         generation: 0,
         path: root.path().join("report"),
         task,
@@ -589,6 +597,7 @@ fn quit_now_still_waits_for_the_owned_report_writer() {
         Ok(())
     });
     c.runtime.borrow_mut().export = Some(ExportJob {
+        decision: None,
         generation: 0,
         path: root.path().join("report.jsonl"),
         task,

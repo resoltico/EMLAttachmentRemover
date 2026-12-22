@@ -185,8 +185,10 @@ makes Save Report unavailable for that run while typed results continue to arriv
 
 ## Error vocabulary
 
-The following table is checked against the core code/phase pairs. It defines
-allowed values; individual records carry the observed result and phase.
+Core validates code and phase together when constructing or reclassifying a
+diagnostic. The table below defines the allowed pairs. The owned record
+decoder checks record structure and preserves the code string. Applications
+validating diagnostic pairs can use the core code and phase declarations.
 
 <!-- error-vocabulary:start -->
 | Code | Allowed phases |

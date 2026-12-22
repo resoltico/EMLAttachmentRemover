@@ -19,6 +19,7 @@ type Root = crate::fs::BoundDirectory;
 #[derive(Default)]
 pub(super) struct PublicationDirectories {
     known: HashSet<(Identity, Identity)>,
+    reviewed: Option<HashSet<(Identity, Identity)>>,
     unresolved: HashSet<(Identity, OsString)>,
     blocked: HashSet<Identity>,
 }
@@ -48,7 +49,20 @@ impl PublicationDirectories {
         unresolved
     }
 
+    pub(super) fn track_reviewed_mirrors(&mut self, approved: &HashSet<(Identity, Identity)>) {
+        self.reviewed = Some(approved.clone());
+    }
+    pub(super) fn approved_mirrors(&self) -> &HashSet<(Identity, Identity)> {
+        self.reviewed.as_ref().expect("guarded execution")
+    }
+    pub(super) fn reviewed_mirrors(self) -> HashSet<(Identity, Identity)> {
+        self.reviewed.unwrap_or_default()
+    }
+
     fn created(&mut self, parent: Identity, child: Identity) {
+        if let Some(reviewed) = &mut self.reviewed {
+            reviewed.insert((parent, child));
+        }
         self.known.insert((parent, child));
     }
     pub(super) fn failed_creation(
@@ -92,6 +106,9 @@ impl PublicationDirectories {
         self.known.remove(&(parent, child));
     }
     fn removed(&mut self, directory: Identity) {
+        if let Some(reviewed) = &mut self.reviewed {
+            reviewed.retain(|(parent, child)| *parent != directory && *child != directory);
+        }
         self.known
             .retain(|(parent, child)| *parent != directory && *child != directory);
         self.unresolved.retain(|(parent, _)| *parent != directory);
@@ -371,7 +388,12 @@ impl DestinationBinding {
                         "Mirror component is not an ordinary directory",
                     ));
                 }
-                if expected.is_some_and(|expected| expected != observed.identity) {
+                if expected.is_some_and(|expected| expected != observed.identity)
+                    || (expected.is_none()
+                        && pending.reviewed.as_ref().is_some_and(|edges| {
+                            !edges.contains(&(parent_identity, observed.identity))
+                        }))
+                {
                     return Err(changed("A bound mirror changed since inspection"));
                 }
                 let opened =
@@ -388,7 +410,7 @@ impl DestinationBinding {
                     pending.created(parent_identity, created.directory().identity());
                     (Mirror::Added(created), true)
                 }
-                Err(error) if error.is_name_collision() => {
+                Err(error) if error.is_name_collision() && pending.reviewed.is_none() => {
                     let entry = self
                         .directory()
                         .observe_child_if_present(name)

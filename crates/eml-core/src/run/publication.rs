@@ -5,6 +5,8 @@ pub(super) struct PublicationChecks {
     #[cfg(test)]
     pub(super) classification_progress: fn(usize, ErrorPhase, &RunControl),
     #[cfg(test)]
+    pub(super) before_binding: fn(&DestinationPlan<'_>, usize),
+    #[cfg(test)]
     pub(super) after_staging: fn(&DestinationPlan<'_>, usize),
     #[cfg(test)]
     pub(super) after_inspection: fn(&DestinationPlan<'_>, usize),
@@ -30,6 +32,8 @@ impl Default for PublicationChecks {
         Self {
             #[cfg(test)]
             classification_progress: |_, _, _| {},
+            #[cfg(test)]
+            before_binding: |_, _| {},
             #[cfg(test)]
             after_staging: |_, _| {},
             #[cfg(test)]
@@ -64,7 +68,7 @@ impl PublicationChecks {
         context
             .publication_directories
             .require_resolved_cleanup(identity)?;
-        let key = (self.filesystem)(directory);
+        let key = (mode == RunMode::Create, (self.filesystem)(directory));
         if let Some(result) = context.publication_probes.get(&key) {
             return result.clone();
         }
@@ -541,7 +545,18 @@ fn reconcile_winner<'a>(
             cleanup,
         ));
     }
-    let mut result = match inspect_existing(plan, index, source, context, control, data) {
+    let inspected =
+        inspect_existing(plan, index, source, context, control, data).and_then(|inspection| {
+            require_reviewed_inspection(plan, index, source, &inspection, context, control)
+                .map_err(|error| {
+                    let mut item = failure(error);
+                    item.metadata = Some(data);
+                    item.existing = inspection.existing();
+                    item
+                })?;
+            Ok(inspection)
+        });
+    let mut result = match inspected {
         Ok(Inspection::Matching(matched)) => {
             resynchronize_item(plan, index, source, *matched, context, control, data)
         }
@@ -549,7 +564,7 @@ fn reconcile_winner<'a>(
             return ItemResult::Failed(new_copy_failure(
                 OperationFailure::new(
                     ErrorCode::AddressChanged,
-                    ErrorPhase::Existing,
+                    ErrorPhase::Address,
                     "Competing output disappeared before comparison",
                 ),
                 data,
@@ -656,6 +671,8 @@ fn prepare_candidate<'a>(
     ),
     Box<ItemFailure<'a>>,
 > {
+    #[cfg(test)]
+    (context.before_binding)(plan, index);
     let binding = match crate::binding::DestinationBinding::acquire(
         plan,
         index,
@@ -980,8 +997,19 @@ mod tests {
     }
 
     #[test]
-    fn a_winner_planted_after_preflight_uses_the_existing_copy_comparison() {
-        for (identical, directory) in [(true, false), (false, false), (false, true)] {
+    fn a_competing_output_is_reconciled_against_its_current_address() {
+        enum Winner {
+            Matching,
+            Different,
+            Directory,
+            Disappeared,
+        }
+        for winner in [
+            Winner::Matching,
+            Winner::Different,
+            Winner::Directory,
+            Winner::Disappeared,
+        ] {
             let root = tempfile::tempdir().unwrap();
             let path = root.path().join("source.eml");
             let input =
@@ -1000,7 +1028,7 @@ mod tests {
             );
             let mut context = RunContext::new(plan.sources());
             let SourcePreparation::Edited(source) =
-                bind_source(plan.sources(), 0, &control).unwrap()
+                bind_source(plan.sources(), 0, &control, false).unwrap()
             else {
                 panic!("expected edit")
             };
@@ -1009,17 +1037,21 @@ mod tests {
                 inspect_existing(&plan, 0, &source, &context, &control, data),
                 Ok(Inspection::Missing(_))
             ));
-            let contents = if identical {
-                include_bytes!("../../../../tests/contract/mime/golden/01-gmail-attachment.eml")
-                    .as_slice()
-            } else {
-                b"other"
+            let bytes = match winner {
+                Winner::Matching => {
+                    include_bytes!("../../../../tests/contract/mime/golden/01-gmail-attachment.eml")
+                        .as_slice()
+                }
+                _ => b"other",
             };
             let output = root.path().join("source.attachments-removed.eml");
-            if directory {
+            if matches!(winner, Winner::Directory) {
                 std::fs::create_dir(&output).unwrap();
             } else {
-                std::fs::write(&output, contents).unwrap();
+                std::fs::write(&output, bytes).unwrap();
+                if matches!(winner, Winner::Disappeared) {
+                    std::fs::remove_file(&output).unwrap();
+                }
             }
             let result = reconcile_winner(
                 &plan,
@@ -1030,17 +1062,31 @@ mod tests {
                 data,
                 no_cleanup(),
             );
-            if identical {
-                assert!(matches!(result, ItemResult::UpToDate(..)));
-            } else {
-                assert!(matches!(result, ItemResult::Failed(item)
-                    if item.error().code() == ErrorCode::DestinationExists
-                    && item.error().explanation().contains("An existing entry")));
-            }
-            if directory {
-                assert!(output.is_dir());
-            } else {
-                assert_eq!(std::fs::read(output).unwrap(), contents);
+            match winner {
+                Winner::Matching => {
+                    assert!(matches!(result, ItemResult::UpToDate(..)));
+                    assert_eq!(std::fs::read(output).unwrap(), bytes);
+                }
+                Winner::Different | Winner::Directory => {
+                    assert!(matches!(result, ItemResult::Failed(item)
+                        if item.error().code() == ErrorCode::DestinationExists
+                        && item.error().explanation().contains("An existing entry")));
+                    if matches!(winner, Winner::Directory) {
+                        assert!(output.is_dir());
+                    } else {
+                        assert_eq!(std::fs::read(output).unwrap(), bytes);
+                    }
+                }
+                Winner::Disappeared => {
+                    let ItemResult::Failed(item) = result else {
+                        panic!("A vanished competing output must be refused");
+                    };
+                    assert_eq!(
+                        (item.error().code(), item.error().phase()),
+                        (ErrorCode::AddressChanged, ErrorPhase::Address)
+                    );
+                    assert!(!output.exists());
+                }
             }
         }
     }

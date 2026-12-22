@@ -618,6 +618,22 @@ pub(super) fn source_parent(
     bind_source_parent(sources, index, control, phase, |_| {})
 }
 
+pub(super) fn source_route(
+    sources: &CollectedSources<'_>,
+    index: usize,
+    control: &RunControl,
+) -> Result<Vec<Identity>, OperationFailure> {
+    let mut route = Vec::new();
+    let parent = bind_source_parent(sources, index, control, ErrorPhase::Read, |identity| {
+        route.push(identity);
+    })
+    .map_err(|error| error.during_execution(ErrorPhase::Read))?;
+    if route.is_empty() {
+        route.push(parent.identity());
+    }
+    Ok(route)
+}
+
 fn bind_source_parent(
     sources: &CollectedSources<'_>,
     index: usize,

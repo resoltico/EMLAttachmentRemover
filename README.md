@@ -19,26 +19,33 @@ documentation at its [release tag](https://github.com/resoltico/EMLAttachmentRem
 3. Review the attachment list and estimated sizes. Choose **Next to originals**
    or a save folder, then select **Remove Attachments**.
 
-Adding files or changing the save folder starts a read-only check. If the save
-folder is missing, the app still shows what it found in each email. Reconnect
-and select the folder again, or choose another destination, to enable copying.
+Adding files or changing the save folder starts a read-only **Check**. Wait
+for it to finish before removing attachments. Check shows how many new copies
+are planned and how many matching copies can be verified. If the inputs or
+save folder change before copying begins, the app writes no copies, updates
+Check and waits for you to review it and choose **Remove Attachments** again.
+
+If the save folder is missing, the app can still show the attachments and
+estimated sizes it found. Reconnect and reselect the folder from the save menu,
+or choose a different destination, then wait for the fresh Check.
 
 Select an email for attachment details or use **Show problems only** to find
-items that need attention. **Show Copy** is available for a verified copy.
+items that need attention. Removal still applies to the whole batch when the
+list is filtered. **Show Copy** is available for a verified copy.
 **Show Original** opens its location. **Copy Details** copies paths and
 diagnostic information. These actions use the reported paths.
 
-**Stop** requests a cooperative stop. **Continue** checks the same selection
-again and reuses matching copies that are already saved. Adding files after
-Done or Stopped starts a new batch. Use **Start Over** to clear the current
-selection.
+**Stop** requests a cooperative stop. **Continue** rechecks the approved work
+and verifies any matching copies already saved. If the work has changed, the
+app asks you to review the updated Check first.
 
-Use **File → Save Report…** to keep a complete JSON Lines report of Create, or
-of Check if you have run only Check. You can save a complete report after
-stopping, including when some emails were left unprocessed. The app keeps the
-report in memory for the current batch. Save it before starting another batch
-or quitting if you need it later. Choosing **Replace** in the save dialog
-replaces the report file you selected. See the [report format](docs/protocol.md).
+**File → Save Report…** exports a complete JSON Lines report. If Create cannot
+open the save folder before work begins, the prior Check or stopped report is
+still available. **Start Over** and adding emails prompt before discarding a
+complete unsaved report. You can save the report, discard it, or cancel and keep
+the batch. Adding emails after Done or Stopped starts a new batch. Save any
+report you need before quitting. **Replace** in the save dialog replaces the
+report file you selected. See the [report format](docs/protocol.md).
 
 The app remembers the last save folder, recent save folders and the last
 report folder. It works independently of the CLI.

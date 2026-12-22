@@ -151,19 +151,29 @@ See the [threat model](threat-model.md) for the supported environment.
 
 [`state.rs`](../crates/eml-gui/src/state.rs) owns the current selection, destination,
 worker slots, generation, state revision and presentation selection. The
-desktop runs `eml_core::preview` for Check and `eml_core::run` for Create.
-Accepting inputs or changing the destination schedules a read-only Check.
-Remove Attachments requests Create, which discovers and prepares the inputs
-again. Continue repeats Create with the same operands and destination choice,
-so its inventory and filesystem observations can differ.
+desktop runs `eml_core::check_review` for Check and `eml_core::run_reviewed`
+for Create and Continue. A completed Check returns an in-process approval
+with the actionable sources, native versions, destination routes and planned
+actions. It includes a SHA-256 fingerprint of each actionable source's full
+read snapshot, computed before MIME preparation compacts the buffer. This
+approval never enters the request or report protocol.
 
-Changes coalesce into one pending Check. Create can start alongside a retiring
-Check, whose generation prevents late observations from changing the current
-batch. [`worker.rs`](../crates/eml-gui/src/worker.rs) owns one thread per run and
-sends typed inventory, copying, item and summary observations to the controller.
-At most two workers can hold a message snapshot during this handoff. New input
-is blocked during Create. After Done or Stopped, accepted input begins a new
-batch.
+Create compares the whole current actionable cohort with that approval using
+read-only inspection. Core hashes the same buffers it already reads for
+preparation and keeps a 32-byte fingerprint per actionable source. It retains
+the admitted structural plan and compares each prepared snapshot again at
+use. No write probe, mirror, staged file or synchronization can occur before
+admission. A matching existing copy can
+narrow approved creation to verification. A fresh Check is needed when
+verification would instead create a copy or when the cohort or routes change.
+Continue retains the approved scope and can reuse matching copies and mirror
+identities observed during the same approved execution.
+
+Input and destination changes coalesce into one pending Check. Create is
+disabled until the applicable Check completes. [`worker.rs`](../crates/eml-gui/src/worker.rs)
+owns the worker thread and sends typed observations to the controller.
+Worker generations fence late results and approvals. New input is blocked
+during Create. After Done or Stopped, accepted input begins a new batch.
 
 Stop requests cooperative cancellation. Stop and Quit waits for Create and
 report exports in progress. After five seconds, Quit Now can exit without
@@ -185,8 +195,9 @@ establishes that accounting. **No longer found** requires a complete current
 inventory and settled result. A worker or discovery failure alone cannot
 establish disappearance. Core owns shared meaning and settled batch totals.
 
-The controller applies row updates by native key. Inventory changes, filter
-membership and settlement can require a full projection. Idle ticks update
+The controller applies row updates by native key. Selection and navigation
+use the visible model and cached indices to update at most two rows.
+Inventory changes, filter membership and settlement can require a full projection. Idle ticks update
 progress and quit timing separately from the rows. [`actions.rs`](../crates/eml-gui/src/actions.rs)
 provides shared predicates for commands, menus and buttons.
 
@@ -203,14 +214,21 @@ counts.
 The report sink encodes the same observations through `JsonSink` while the
 controller consumes typed values. A capture failure discards the incomplete
 stream and leaves typed delivery running. A worker panic retains observations
-already delivered. Save Report requires a complete capture of the selected
-run. Create takes precedence over Check, including when its capture is unavailable.
+already delivered. Save Report exports an exact complete capture. Create owns
+the report once its execution settles. A pre-inventory save-folder rejection
+keeps the previous observations identified as Check. A destination change
+invalidates Check approval and retains the latest complete Check capture
+until a new complete Check supersedes it. The stopped report remains
+available across save-folder choices until a new Create reaches inventory
+or the user confirms a batch change.
 
-The app keeps Check and Create facts and report bytes in memory. Continue can
-retain the previous Create report until settlement. One outstanding Save Report
-operation can hold a capture after the active batch changes. The controller
-rejects stale native panel callbacks and waits for exports already writing
-before quitting. [`report_export.rs`](../crates/eml-gui/src/report_export.rs)
+Reset and ingress protect the same unsaved capture offered by Save Report.
+The decision names its run. If a replacement Check finishes first, the
+dialog asks for a decision on the newer report. A save already in progress
+keeps its original bytes. Only a successful write for the current decision
+can accept it automatically.
+The controller rejects stale native panel callbacks and waits for exports
+already writing before quitting. [`report_export.rs`](../crates/eml-gui/src/report_export.rs)
 stages and synchronizes the selected report before atomically saving it.
 Replacement requires approval in the save panel.
 

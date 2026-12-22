@@ -8,9 +8,13 @@ use crate::{
 };
 use slint::ComponentHandle;
 use std::io::Write;
-/// Run the native desktop, keeping Slint on its calling thread and core work on workers.
-/// Production supplies `eml_core::run`; native adapter probes use the same runner seam.
-pub fn run_desktop(
+/// Run the production desktop with core-owned Check and Create.
+pub fn run_desktop() -> Result<(), Box<dyn std::error::Error>> {
+    run_with_controller(DesktopController::new_reviewed)
+}
+
+/// Run the native document adapter probe with an observing runner.
+pub fn run_desktop_with_runner(
     runner: impl Fn(
         &eml_core::RunRequest,
         &eml_core::RunControl,
@@ -19,6 +23,15 @@ pub fn run_desktop(
     + Send
     + Sync
     + 'static,
+) -> Result<(), Box<dyn std::error::Error>> {
+    run_with_controller(|home, preferences| DesktopController::new(runner, home, preferences))
+}
+
+fn run_with_controller(
+    controller: impl FnOnce(
+        std::path::PathBuf,
+        Preferences,
+    ) -> Result<std::rc::Rc<DesktopController>, slint::PlatformError>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let arguments = match ingress::launch_request(std::env::args_os().skip(1).collect()) {
         LaunchRequest::Version => {
@@ -39,7 +52,7 @@ pub fn run_desktop(
     };
     let home = dirs::home_dir().ok_or(crate::HOME_UNAVAILABLE)?;
     let preferences = Preferences::load(Preferences::default_path()?);
-    let controller = DesktopController::new(runner, home, preferences)?;
+    let controller = controller(home, preferences)?;
     let ui = controller.window();
     ui.show()?;
     platform::install()?;

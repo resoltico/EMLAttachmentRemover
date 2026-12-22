@@ -215,6 +215,7 @@ fn export_pins_exact_bytes_and_rejects_stale_panels() {
     pump(&c, || !c.is_busy());
     assert_eq!(fs::read(target).unwrap(), expected);
     assert_eq!(c.window().get_view().state, eml_gui::BatchState::Empty);
+    assert!(!c.window().get_view().confirm_ingress);
     c.stage(vec![root.path().join("one.eml")]).unwrap();
     pump(&c, || !c.is_busy());
     let stale = c.capture_export().unwrap();

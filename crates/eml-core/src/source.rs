@@ -73,12 +73,29 @@ impl From<PreparationError> for SourcePreparationError {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct SourceContentId([u8; 32]);
+
+impl SourceContentId {
+    fn from_snapshot(bytes: &[u8], control: &RunControl) -> Result<Self, SourcePreparationError> {
+        use sha2::{Digest, Sha256};
+
+        let mut digest = Sha256::new();
+        for chunk in bytes.chunks(READ_CHUNK_BYTES) {
+            read_checkpoint(control)?;
+            digest.update(chunk);
+        }
+        Ok(Self(digest.finalize().into()))
+    }
+}
+
 /// Independently verified MIME output tied to the original read-only held file.
 /// Construction is private; source bytes are not retained after preparation.
 /// This is not a filesystem snapshot, publication receipt or run outcome.
 pub struct PreparedSource {
     source: BoundFile,
     message: PreparedMessage,
+    content_id: Option<SourceContentId>,
 }
 impl PreparedSource {
     pub(super) fn identity(&self) -> crate::fs::Identity {
@@ -86,6 +103,9 @@ impl PreparedSource {
     }
     pub(super) fn bound_file(&self) -> &BoundFile {
         &self.source
+    }
+    pub(super) fn content_id(&self) -> Option<SourceContentId> {
+        self.content_id
     }
     /// Immutable output bytes and metadata from the existing pure preparer.
     pub fn message(&self) -> &PreparedMessage {
@@ -194,6 +214,7 @@ pub fn prepare_source(
         source,
         inventory,
         control,
+        false,
         || {},
         #[cfg(test)]
         |_| {},
@@ -204,6 +225,7 @@ pub(super) fn prepare_source_observed(
     source: BoundFile,
     inventory: FileSignature,
     control: &RunControl,
+    identify_content: bool,
     started: impl FnOnce(),
     #[cfg(test)] progress: impl Fn(ErrorPhase),
 ) -> Result<SourcePreparation, SourcePreparationError> {
@@ -251,6 +273,11 @@ pub(super) fn prepare_source_observed(
     };
     #[cfg(test)]
     progress(ErrorPhase::Prepare);
+    // Preparation can compact the same buffer in place. Bind review to the
+    // complete original snapshot before handing the buffer over.
+    let content_id = identify_content
+        .then(|| SourceContentId::from_snapshot(&bytes, control))
+        .transpose()?;
     let message = eml_message::prepare_snapshot(bytes, control);
     if matches!(message, Err(PreparationError::Interrupted)) {
         return Err(PreparationError::Interrupted.into());
@@ -262,7 +289,11 @@ pub(super) fn prepare_source_observed(
             retention,
         }),
         crate::Preparation::Edited(message) => {
-            SourcePreparation::Edited(Box::new(PreparedSource { source, message }))
+            SourcePreparation::Edited(Box::new(PreparedSource {
+                source,
+                message,
+                content_id,
+            }))
         }
     })
 }

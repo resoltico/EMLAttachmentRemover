@@ -261,10 +261,17 @@ pub(super) fn rows(batch: &Batch) -> Vec<Row> {
     for (kind, handle, previous) in [
         (
             Kind::Check,
-            batch.check.as_ref().and_then(|s| s.report.as_ref()),
+            batch.displayed_check().and_then(|s| s.report.as_ref()),
             false,
         ),
-        (Kind::Create, batch.previous_create.as_ref(), true),
+        (
+            Kind::Create,
+            batch
+                .previous_create
+                .as_ref()
+                .and_then(|s| s.report.as_ref()),
+            true,
+        ),
         (
             Kind::Create,
             batch.create.as_ref().and_then(|s| s.report.as_ref()),
@@ -368,7 +375,10 @@ pub(super) fn rows(batch: &Batch) -> Vec<Row> {
 }
 
 fn run_failure(batch: &Batch) -> Option<OperationFailure> {
-    let slot = batch.create.as_ref().or(batch.check.as_ref())?;
+    if let Some(rejection) = &batch.rejection {
+        return Some(rejection.clone());
+    }
+    let slot = batch.displayed_run()?;
     if slot
         .completion
         .as_ref()
@@ -398,11 +408,21 @@ fn folder_notice(batch: &Batch) -> String {
     }
 }
 pub(super) fn banner(batch: &Batch) -> String {
-    let Some(slot) = batch.create.as_ref().or(batch.check.as_ref()) else {
+    let Some(slot) = batch.displayed_run() else {
         return String::new();
     };
     if slot.launch_error {
         return wording::LAUNCH_FAILED.into();
+    }
+    if batch.review_changed {
+        return match run_failure(batch) {
+            Some(error) => format!(
+                "{} {}",
+                eml_core::vocabulary::REVIEW_CHANGED,
+                error.explanation()
+            ),
+            None => eml_core::vocabulary::REVIEW_CHANGED.into(),
+        };
     }
     if let Some(error) = run_failure(batch) {
         return error.explanation();
@@ -719,6 +739,43 @@ impl crate::DesktopController {
         }
     }
 
+    pub(super) fn select_row(&self, selected: Option<PathBuf>) {
+        let mut runtime = self.runtime.borrow_mut();
+        if runtime.batch.selected == selected {
+            return;
+        }
+        let synchronized = self.rendered_revision.get() == runtime.batch.revision();
+        let previous = runtime.batch.selected.clone();
+        runtime.batch.select(selected.clone());
+        let revision = runtime.batch.revision();
+        drop(runtime);
+        if !synchronized {
+            self.refresh();
+            return;
+        }
+        let rows = self.rows.borrow();
+        let locations = self.row_locations.borrow();
+        for key in previous.iter().chain(selected.iter()) {
+            if let Some(&(index, Some(position))) = locations.get(key) {
+                self.model
+                    .set_row_data(position, self.render_row(&rows[index], selected.as_ref()));
+            }
+        }
+        let current = selected.as_ref().and_then(|key| locations.get(key));
+        let mut view = self.ui.get_view();
+        view.selected_index = current
+            .and_then(|(_, visible)| *visible)
+            .map_or(-1, |i| i as i32);
+        view.can_copy = current.is_some() && !self.locked();
+        self.ui.set_detail(
+            current
+                .map(|(index, _)| Self::render_detail(&rows[*index]))
+                .unwrap_or_default(),
+        );
+        self.ui.set_view(view);
+        self.rendered_revision.set(revision);
+    }
+
     pub(super) fn refresh(&self) {
         use crate::*;
         let mut r = self.runtime.borrow_mut();
@@ -741,11 +798,7 @@ impl crate::DesktopController {
         });
         let progress = r
             .batch
-            .slot(if r.batch.create.is_some() {
-                Kind::Create
-            } else {
-                Kind::Check
-            })
+            .displayed_run()
             .and_then(|s| s.report.as_ref())
             .map(|h| {
                 h.with_report(|report| {
@@ -762,9 +815,7 @@ impl crate::DesktopController {
         let total = inventory.map(|(total, _complete)| total);
         let totals = r
             .batch
-            .create
-            .as_ref()
-            .or(r.batch.check.as_ref())
+            .displayed_run()
             .and_then(|slot| slot.report.as_ref())
             .and_then(|handle| handle.with_report(crate::worker::RunReport::settled_totals))
             .unwrap_or_else(|| {
@@ -789,9 +840,7 @@ impl crate::DesktopController {
             });
         let skipped = r
             .batch
-            .create
-            .as_ref()
-            .or(r.batch.check.as_ref())
+            .displayed_run()
             .and_then(|s| s.report.as_ref())
             .and_then(|h| h.with_report(|report| report.start().map(|s| s.skipped)))
             .and_then(eml_core::vocabulary::skipped_summary);
@@ -813,6 +862,8 @@ impl crate::DesktopController {
         }
         let mut locations = self.row_locations.borrow_mut();
         locations.clear();
+        let mut keys = self.row_keys.borrow_mut();
+        keys.clear();
         let mut next = 0;
         for (index, row) in rows.iter().enumerate() {
             let position = (!r.batch.problems_only || row.problem()).then(|| {
@@ -821,6 +872,7 @@ impl crate::DesktopController {
                 position
             });
             locations.insert(row.key.clone(), (index, position));
+            keys.insert(row_key(&row.key), index);
         }
         self.problem_rows
             .set(rows.iter().filter(|row| row.problem()).count());
@@ -861,7 +913,21 @@ impl crate::DesktopController {
             .active
             .as_ref()
             .and_then(|a| a.estimate.remaining(now_ms(), total));
+        let report = r.batch.exportable_report();
+        let (decision_body, decision_action) = self
+            .pending_batch
+            .borrow()
+            .as_ref()
+            .map(|pending| {
+                wording::report_decision(
+                    pending.generation,
+                    report.as_ref().map(|report| report.generation),
+                )
+            })
+            .unwrap_or_default();
         let mut view = BatchView {
+            decision_body: decision_body.into(),
+            decision_action: decision_action.into(),
             selected_index: visible
                 .iter()
                 .position(|row| row.selected)
@@ -879,9 +945,7 @@ impl crate::DesktopController {
                     .unwrap_or_default();
                 if let Some(report) = r
                     .batch
-                    .create
-                    .as_ref()
-                    .or(r.batch.check.as_ref())
+                    .displayed_run()
                     .and_then(|slot| slot.report.as_ref())
                 {
                     report.with_report(|report| {
@@ -913,20 +977,28 @@ impl crate::DesktopController {
                     |(notice, _)| notice.text().to_owned(),
                 )
                 .into(),
-            primary: if state == State::Stopped {
-                eml_core::vocabulary::CONTINUE_COPY.into()
-            } else {
-                eml_core::vocabulary::remove_attachments_label().into()
-            },
+            primary: wording::primary(
+                state,
+                r.batch.problems_only
+                    && r.batch.copy_availability() == eml_core::CopyAvailability::Available,
+            )
+            .into(),
             footer_notice: {
                 let unavailable = folder_notice(&r.batch);
-                if !unavailable.is_empty() {
+                let retained_notice = report
+                    .map(|report| report.source)
+                    .and_then(wording::retained_report_notice);
+                if let Some(notice) = retained_notice {
+                    if unavailable.is_empty() {
+                        notice.into()
+                    } else {
+                        format!("{unavailable} {notice}")
+                    }
+                } else if !unavailable.is_empty() {
                     unavailable
                 } else if r
                     .batch
-                    .create
-                    .as_ref()
-                    .or(r.batch.check.as_ref())
+                    .displayed_run()
                     .and_then(|slot| slot.completion.as_ref())
                     .is_some_and(|completion| {
                         matches!(completion.capture, worker::ReportCapture::Failed)
@@ -976,18 +1048,13 @@ impl crate::DesktopController {
                 .into(),
             filtered: r.batch.problems_only,
             quit: r.quit,
-            confirm_ingress: self.pending_ingress.borrow().is_some() && !r.quit,
+            confirm_ingress: self.pending_batch.borrow().is_some() && !r.quit,
             quit_committed: r.quitting,
             export_running: r.export.is_some(),
             stopping,
             ..Default::default()
         };
-        let recent = r
-            .preferences
-            .recent_destinations()
-            .iter()
-            .map(|p| eml_core::display::DisplayPath::new(p).to_string())
-            .collect::<Vec<_>>();
+        let recent = r.preferences.recent_destinations().to_vec();
         let revision = r.batch.revision();
         drop(r);
         *self.rows.borrow_mut() = rows;
@@ -1003,12 +1070,12 @@ impl crate::DesktopController {
         view.quit_now = self.can_quit_now();
         self.ui.set_view(view);
         self.ui.set_detail(detail);
-        self.ui.set_recent_destinations(strings(recent));
-        self.ui.set_output_roots(strings(
-            self.output_roots()
-                .iter()
-                .map(|p| eml_core::display::DisplayPath::new(p).to_string()),
-        ));
+        update_path_model(self.ui.get_recent_destinations(), &recent, |model| {
+            self.ui.set_recent_destinations(model);
+        });
+        update_path_model(self.ui.get_output_roots(), &self.output_roots(), |model| {
+            self.ui.set_output_roots(model);
+        });
         if !self.inputs_enabled() {
             self.ui.set_drop_hovered(false);
         }

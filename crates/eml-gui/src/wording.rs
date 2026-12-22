@@ -1,5 +1,5 @@
 //! One-list product language; protocol diagnostics remain verbatim in exports.
-use crate::state::{Batch, State};
+use crate::state::{Batch, ReportSource, State};
 use eml_core::vocabulary::{
     BatchTotals, HeadlineMode, ORIGINALS_UNCHANGED, REMOVALS, format_bytes,
 };
@@ -56,32 +56,14 @@ pub(super) fn header(
                 .unwrap_or_default(),
         ),
         State::Ready => {
-            let mut h = totals.run_headline(
-                HeadlineMode::Check {
-                    total: inventory
-                        .filter(|(n, complete)| *complete || *n > 0)
-                        .map(|(n, _)| n as usize),
-                },
+            let mut h = totals.check_headline(
+                inventory
+                    .filter(|(n, complete)| *complete || *n > 0)
+                    .map(|(n, _)| n as usize),
                 failure,
             );
             problem = h.take_problem();
-            let mut parts = h.parts;
-            if let Some(count) = total
-                .and_then(|total| {
-                    eml_core::vocabulary::create_scope(
-                        total as usize,
-                        totals
-                            .counts
-                            .iter()
-                            .flat_map(|(outcome, count)| std::iter::repeat_n(*outcome, *count)),
-                        failure,
-                    )
-                })
-                .filter(|count| *count > 0)
-            {
-                parts.insert(0, eml_core::vocabulary::emails_to_copy(count));
-            }
-            (h.verdict, parts)
+            (h.verdict, h.parts)
         }
         State::Removing => (
             "Removing attachments…".into(),
@@ -140,9 +122,7 @@ pub(super) fn estimate(seconds: Option<u64>) -> String {
 
 pub(super) fn controls() -> crate::AppWords {
     crate::AppWords {
-        new_batch_title: "Start a new batch?".into(),
-        new_batch_body: "The current results and report will be cleared.".into(),
-        start_new_batch: "Start New Batch".into(),
+        new_batch_title: "Save this batch’s report?".into(),
         about_title: format!("About {product}", product = eml_core::product::DISPLAY_NAME).into(),
         version_prefix: "Version ".into(),
         select_all: "Select All".into(),
@@ -381,3 +361,40 @@ fn suggested_report_name_keeps_the_supplied_date_and_jsonl_suffix() {
 pub(super) const COPYING: &str = "Copying…";
 pub(super) const COPYING_SPOKEN: &str = "Copying";
 pub(super) const COPYING_DETAIL: &str = "Processing this email.";
+
+pub(super) fn retained_report_notice(source: ReportSource) -> Option<&'static str> {
+    match source {
+        ReportSource::Current => None,
+        ReportSource::EarlierCheck => Some("Save Report exports the previous Check."),
+        ReportSource::StoppedCreate => Some("Save Report exports the previous stopped run."),
+    }
+}
+
+pub(super) fn report_decision(pending: u64, current: Option<u64>) -> (String, &'static str) {
+    match current {
+        Some(generation) if generation == pending => (
+            format!("The current results and report from run {generation} will be cleared."),
+            "Discard Report",
+        ),
+        Some(generation) => (
+            format!(
+                "A newer report from run {generation} is available. Review it before clearing the batch."
+            ),
+            "Review New Report",
+        ),
+        None => ("The report is unavailable.".into(), "Review Report"),
+    }
+}
+pub(super) const BATCH_DECISION_PENDING: &str =
+    "Finish the current report decision before adding more emails.";
+pub(super) const REPORT_SAVE_IN_PROGRESS: &str =
+    "Wait for Save Report to finish before changing the batch.";
+
+pub(super) fn primary(state: State, full_batch: bool) -> &'static str {
+    match (state, full_batch) {
+        (State::Stopped, true) => "Continue Full Batch",
+        (State::Stopped, false) => eml_core::vocabulary::CONTINUE_COPY,
+        (_, true) => "Remove from Full Batch",
+        (_, false) => eml_core::vocabulary::remove_attachments_label(),
+    }
+}

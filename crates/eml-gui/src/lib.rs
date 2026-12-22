@@ -4,7 +4,7 @@ mod actions;
 #[cfg(feature = "native")]
 mod desktop;
 #[cfg(feature = "native")]
-pub use desktop::run_desktop;
+pub use desktop::{run_desktop, run_desktop_with_runner};
 mod callbacks;
 pub mod ingress;
 #[cfg(feature = "native")]
@@ -54,6 +54,7 @@ struct SavedReport {
 }
 struct ExportJob {
     generation: u64,
+    decision: Option<Rc<()>>,
     path: PathBuf,
     task: JoinHandle<io::Result<()>>,
 }
@@ -95,6 +96,16 @@ pub struct ReportExport {
     generation: u64,
     jsonl: Arc<[u8]>,
     token: Rc<()>,
+    decision: Option<Rc<()>>,
+}
+enum BatchIntent {
+    Reset,
+    Ingress(Vec<PathBuf>),
+}
+struct PendingBatch {
+    intent: BatchIntent,
+    generation: u64,
+    token: Rc<()>,
 }
 enum Notice {
     Feedback(String),
@@ -115,17 +126,18 @@ pub struct DesktopController {
     about: AboutWindow,
     licenses: LicenseWindow,
     runtime: RefCell<Runtime>,
-    runner: Arc<Runner>,
+    runner: Option<Arc<Runner>>,
     home: PathBuf,
     rows: RefCell<Vec<present::Row>>,
     model: Rc<VecModel<EmailRow>>,
     row_locations: RefCell<std::collections::HashMap<PathBuf, (usize, Option<usize>)>>,
     problem_rows: Cell<usize>,
+    row_keys: RefCell<std::collections::HashMap<String, usize>>,
     #[cfg(test)]
     row_projections: Cell<usize>,
     active_projection: Cell<Option<present::ActiveProjection>>,
     pending_save: RefCell<Option<ReportExport>>,
-    pending_ingress: RefCell<Option<Vec<PathBuf>>>,
+    pending_batch: RefCell<Option<PendingBatch>>,
     drops: RefCell<ingress::DropBatch>,
     notice: RefCell<Option<(Notice, u64)>>,
     saved_report: RefCell<Option<SavedReport>>,
@@ -152,6 +164,22 @@ impl DesktopController {
         home: PathBuf,
         preferences: preferences::Preferences,
     ) -> Result<Rc<Self>, slint::PlatformError> {
+        Self::with_runner(Some(Arc::new(runner)), home, preferences)
+    }
+
+    /// Construct the desktop controller with core-owned approval.
+    pub fn new_reviewed(
+        home: PathBuf,
+        preferences: preferences::Preferences,
+    ) -> Result<Rc<Self>, slint::PlatformError> {
+        Self::with_runner(None, home, preferences)
+    }
+
+    fn with_runner(
+        runner: Option<Arc<Runner>>,
+        home: PathBuf,
+        preferences: preferences::Preferences,
+    ) -> Result<Rc<Self>, slint::PlatformError> {
         let ui = MainWindow::new()?;
         let about = AboutWindow::new()?;
         let licenses = LicenseWindow::new()?;
@@ -174,11 +202,12 @@ impl DesktopController {
         let destination = preferences.destination().map(Path::to_owned);
         let mut batch = Batch::default();
         batch.destination = destination;
+        batch.guarded = runner.is_none();
         let c = Rc::new(Self {
             ui,
             about,
             licenses,
-            runner: Arc::new(runner),
+            runner,
             home,
             model: Rc::new(VecModel::default()),
             runtime: RefCell::new(Runtime {
@@ -195,7 +224,7 @@ impl DesktopController {
             }),
             rows: RefCell::default(),
             pending_save: RefCell::default(),
-            pending_ingress: RefCell::default(),
+            pending_batch: RefCell::default(),
             drops: RefCell::default(),
             notice: RefCell::default(),
             saved_report: RefCell::default(),
@@ -205,6 +234,7 @@ impl DesktopController {
             presentation_dirty: Cell::new(true),
             row_locations: RefCell::default(),
             problem_rows: Cell::new(0),
+            row_keys: RefCell::default(),
             #[cfg(test)]
             row_projections: Cell::new(0),
             active_projection: Cell::new(None),
@@ -264,16 +294,18 @@ impl DesktopController {
         )?;
         let effect = runtime.batch.replace_inputs(request.paths);
         drop(runtime);
-        self.changed();
+        self.changed(None);
         self.effect(effect);
         self.start_pending();
         self.refresh();
         Ok(())
     }
-    fn changed(&self) {
+    fn changed(&self, retained_report: Option<u64>) {
         self.invalidate_open_feedback();
         self.notice.borrow_mut().take();
-        self.saved_report.borrow_mut().take();
+        self.saved_report
+            .borrow_mut()
+            .take_if(|saved| Some(saved.generation) != retained_report);
     }
     fn effect(&self, effect: Option<Effect>) {
         match effect {
@@ -303,10 +335,13 @@ impl DesktopController {
         }
         let mut runtime = self.runtime.borrow_mut();
         let result = runtime.preferences.set_destination(destination.clone());
-        runtime.batch.destination = destination;
-        let effect = runtime.batch.changed();
+        let effect = runtime.batch.change_destination(destination);
+        let retained_report = runtime
+            .batch
+            .exportable_report()
+            .map(|report| report.generation);
         drop(runtime);
-        self.changed();
+        self.changed(retained_report);
         self.effect(effect);
         if let Err(e) = result {
             self.message(&eml_core::vocabulary::interface_io_error(
@@ -322,8 +357,12 @@ impl DesktopController {
         if !self.can_reset() {
             return;
         }
+        self.request_batch_intent(BatchIntent::Reset);
+    }
+
+    fn reset_batch(&self) {
         let effect = self.runtime.borrow_mut().batch.reset();
-        self.changed();
+        self.changed(None);
         self.effect(effect);
         self.refresh();
     }
@@ -338,7 +377,11 @@ impl DesktopController {
         self.refresh();
     }
     fn start_pending(&self) {
-        self.start_pending_with(|request| WorkerRun::start(self.runner.clone(), request));
+        let approval = self.runtime.borrow().batch.approval();
+        self.start_pending_with(|request| match &self.runner {
+            Some(runner) => WorkerRun::start(runner.clone(), request),
+            None => WorkerRun::start_reviewed(request, approval),
+        });
     }
     fn start_pending_with(&self, launch: impl FnOnce(RunRequest) -> std::io::Result<WorkerRun>) {
         let mut runtime = self.runtime.borrow_mut();
@@ -378,7 +421,7 @@ impl DesktopController {
                 });
             }
             Err(error) => {
-                if kind == Kind::Create {
+                if kind == Kind::Create && !runtime.batch.guarded {
                     runtime.batch.previous_create = None;
                 }
                 let completion = worker::WorkerCompletion::rejected(error);
@@ -425,7 +468,6 @@ impl DesktopController {
         if !opened.is_empty() {
             self.open_documents(opened);
         }
-        self.poll_export();
         self.poll_open_jobs();
         {
             let mut runtime = self.runtime.borrow_mut();
@@ -445,6 +487,12 @@ impl DesktopController {
             {
                 runtime.retired_check = None;
             }
+        }
+        // A newly settled capture must be visible before a saved report can
+        // approve clearing the batch.
+        self.poll_export();
+        {
+            let mut runtime = self.runtime.borrow_mut();
             if runtime.quitting
                 && (runtime.active.is_none() || runtime.force_exit)
                 && runtime.export.is_none()
@@ -560,37 +608,81 @@ impl DesktopController {
         }
     }
     fn admit_ingress(&self, paths: Vec<PathBuf>) -> Result<(), RequestPathError> {
-        if self.pending_ingress.borrow().is_some() {
+        if self.pending_batch.borrow().is_some() {
+            self.message(wording::BATCH_DECISION_PENDING);
             return Ok(());
         }
-        let settled = matches!(
-            self.runtime.borrow().batch.state(),
-            State::Done | State::Stopped
-        );
-        if settled && self.inputs_enabled() && !paths.is_empty() && self.has_unsaved_report() {
-            RunRequest::from_absolute(
-                paths.clone(),
-                OutputLocation::BesideSource,
-                eml_core::RunMode::DryRun,
-            )?;
-            *self.pending_ingress.borrow_mut() = Some(paths);
-            self.refresh();
-            return Ok(());
+        if paths.is_empty() || !self.inputs_enabled() {
+            return self.stage(paths);
         }
-        self.stage(paths)
+        RunRequest::from_absolute(paths.clone(), OutputLocation::BesideSource, RunMode::DryRun)?;
+        self.request_batch_intent(BatchIntent::Ingress(paths));
+        Ok(())
     }
+
+    fn request_batch_intent(&self, intent: BatchIntent) {
+        if let Some(generation) = self.unsaved_report_generation() {
+            *self.pending_batch.borrow_mut() = Some(PendingBatch {
+                intent,
+                generation,
+                token: Rc::new(()),
+            });
+            self.refresh();
+        } else if self.runtime.borrow().export.is_some() {
+            self.message(wording::REPORT_SAVE_IN_PROGRESS);
+        } else {
+            self.apply_batch_intent(intent);
+        }
+    }
+
+    fn apply_batch_intent(&self, intent: BatchIntent) {
+        match intent {
+            BatchIntent::Reset => self.reset_batch(),
+            BatchIntent::Ingress(paths) => {
+                if let Err(error) = self.stage(paths) {
+                    self.message(&wording::request_error(&error));
+                    self.refresh();
+                }
+            }
+        }
+    }
+
     fn accept_ingress(&self) {
-        let paths = self.pending_ingress.borrow_mut().take();
-        if let Some(paths) = paths
-            && let Err(error) = self.stage(paths)
+        if self.quit_pending()
+            || self.runtime.borrow().export.is_some()
+            || self.pending_save.borrow().is_some()
         {
-            self.message(&wording::request_error(&error));
+            return;
+        }
+        let Some((generation, _)) = self.settled_report() else {
+            return;
+        };
+        let approved = {
+            let mut slot = self.pending_batch.borrow_mut();
+            if let Some(pending) = slot.as_mut()
+                && pending.generation != generation
+            {
+                // Reopen the decision for the newer report without disposing of it.
+                pending.generation = generation;
+                pending.token = Rc::new(());
+                None
+            } else {
+                slot.take()
+            }
+        };
+        if let Some(pending) = approved {
+            self.apply_batch_intent(pending.intent);
+        } else {
             self.refresh();
         }
     }
+
     fn cancel_ingress(&self) {
-        self.pending_ingress.borrow_mut().take();
-        self.refresh();
+        if self.runtime.borrow().export.is_none() && self.pending_save.borrow().is_none() {
+            self.pending_batch.borrow_mut().take();
+            self.refresh();
+            self.ui.invoke_focus_batch();
+        }
     }
     /// Native drop hover shares admission with all other sources.
     pub fn hover_drop(&self, hovered: bool) {
@@ -633,12 +725,8 @@ impl DesktopController {
     /// Selected copy qualified by a receipt from the current create.
     pub fn selected_copy(&self) -> Option<PathBuf> {
         let selected = self.selected_original()?;
-        self.rows
-            .borrow()
-            .iter()
-            .find(|row| row.key == selected)?
-            .copy
-            .clone()
+        let index = self.row_locations.borrow().get(&selected)?.0;
+        self.rows.borrow().get(index)?.copy.clone()
     }
     /// All distinct verified output roots for the current batch.
     pub fn output_roots(&self) -> Vec<PathBuf> {
@@ -656,66 +744,59 @@ impl DesktopController {
     /// Full native diagnostics for the selected row.
     pub fn clipboard_text(&self) -> Option<String> {
         let selected = self.selected_original()?;
-        self.rows
-            .borrow()
-            .iter()
-            .find(|r| r.key == selected)
-            .map(present::Row::details)
+        let index = self.row_locations.borrow().get(&selected)?.0;
+        Some(self.rows.borrow().get(index)?.details())
     }
     fn selected(&self, key: &str) {
-        let mut r = self.runtime.borrow_mut();
-        let path = self
-            .rows
-            .borrow()
-            .iter()
-            .find(|row| row_key(&row.key) == key)
-            .map(|row| row.key.clone());
-        if r.batch.selected == path {
-            r.batch.select(None);
-        } else {
-            r.batch.select(path);
+        let path = self.row_keys.borrow().get(key).and_then(|&index| {
+            let rows = self.rows.borrow();
+            let path = &rows[index].key;
+            self.row_locations.borrow().get(path)?.1?;
+            Some(path.clone())
+        });
+        if let Some(path) = path {
+            let selected = self.runtime.borrow().batch.selected.as_ref() == Some(&path);
+            self.select_row((!selected).then_some(path));
         }
-        drop(r);
-        self.refresh();
     }
+
     fn navigate(&self, delta: i32, edge: i32) {
-        let rows = self.rows.borrow();
-        let mut r = self.runtime.borrow_mut();
-        let visible: Vec<_> = rows
-            .iter()
-            .filter(|row| !r.batch.problems_only || row.problem())
-            .collect();
-        let Some((&last, before_last)) = visible.split_last() else {
+        let count = self.model.row_count() as i32;
+        if count == 0 {
             return;
-        };
+        }
+        let current = self
+            .runtime
+            .borrow()
+            .batch
+            .selected
+            .as_ref()
+            .and_then(|path| self.row_locations.borrow().get(path)?.1)
+            .map_or(-1, |index| index as i32);
         let target = match edge.cmp(&0) {
-            std::cmp::Ordering::Less => visible[0],
-            std::cmp::Ordering::Greater => last,
+            std::cmp::Ordering::Less => 0,
+            std::cmp::Ordering::Greater => count - 1,
             std::cmp::Ordering::Equal => {
-                let current = visible
-                    .iter()
-                    .position(|row| Some(&row.key) == r.batch.selected.as_ref());
-                let start = current.map_or_else(
-                    || {
-                        if delta.is_negative() {
-                            visible.len() as i32
-                        } else {
-                            -1
-                        }
-                    },
-                    |row| row as i32,
-                );
-                let index = start
-                    .saturating_add(delta)
-                    .clamp(0, before_last.len() as i32);
-                visible[index as usize]
+                let start = if current >= 0 {
+                    current
+                } else if delta.is_negative() {
+                    count
+                } else {
+                    -1
+                };
+                start.saturating_add(delta).clamp(0, count - 1)
             }
         };
-        r.batch.select(Some(target.key.clone()));
-        drop(r);
-        drop(rows);
-        self.refresh();
+        let index = self
+            .model
+            .row_data(target as usize)
+            .and_then(|row| self.row_keys.borrow().get(row.key.as_str()).copied());
+        if let Some(index) = index {
+            let path = self.rows.borrow()[index].key.clone();
+            self.select_row(Some(path));
+        }
     }
+
     fn invalidate_open_feedback(&self) {
         self.open_feedback_generation
             .set(self.open_feedback_generation.get().wrapping_add(1));
@@ -798,11 +879,21 @@ fn row_key(path: &Path) -> String {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.encode(path.as_os_str().as_encoded_bytes())
 }
-fn strings(values: impl IntoIterator<Item = String>) -> ModelRc<slint::SharedString> {
-    Rc::new(VecModel::from(
-        values.into_iter().map(Into::into).collect::<Vec<_>>(),
-    ))
-    .into()
+fn update_path_model(
+    current: ModelRc<PathChoice>,
+    paths: &[PathBuf],
+    replace: impl FnOnce(ModelRc<PathChoice>),
+) {
+    let choices: Vec<_> = paths
+        .iter()
+        .map(|path| PathChoice {
+            key: row_key(path).into(),
+            label: eml_core::display::DisplayPath::new(path).to_string().into(),
+        })
+        .collect();
+    if !current.iter().eq(choices.iter().cloned()) {
+        replace(Rc::new(VecModel::from(choices)).into());
+    }
 }
 
 #[cfg(test)]

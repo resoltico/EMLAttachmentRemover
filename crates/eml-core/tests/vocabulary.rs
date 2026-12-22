@@ -598,7 +598,7 @@ fn failure_wording_preserves_the_specific_cause() {
     use eml_core::ErrorCode::*;
     for (code, label, guidance) in [
         (MailboxFile, "Several emails in a file", "mailbox export"),
-        (NoSafeCopy, "No safe copy", "a surviving direct child"),
+        (NoSafeCopy, "No safe copy", "No copy was made"),
         (
             TrailingContent,
             "Trailing content",
@@ -684,7 +684,6 @@ fn summary_nouns_and_action_labels_preserve_counts_and_cleanup_state() {
     assert_eq!(Outcome::WillVerify.count_label(1), "1 copy to verify");
     assert_eq!(Outcome::WillVerify.count_label(2), "2 copies to verify");
     assert_eq!(remove_attachments_label(), "Remove Attachments");
-    assert_eq!(emails_to_copy(2), "2 emails will be copied");
     for (state, label) in [
         (CleanupState::NotNeeded, "Not needed"),
         (CleanupState::Complete, "Complete"),

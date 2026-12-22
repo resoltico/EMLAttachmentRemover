@@ -324,6 +324,8 @@ pub(super) fn resynchronize_item<'a>(
     if let Err(error) = rebind_source_root(plan.sources(), index, ErrorPhase::Read) {
         return existing_failure(error, data, observed);
     }
+    #[cfg(test)]
+    (context.before_binding)(plan, index);
     let mut binding = match crate::binding::DestinationBinding::acquire(
         plan,
         index,
