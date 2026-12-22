@@ -72,7 +72,8 @@ fields. A plan or failure can carry these measurements. Publication is recorded
 separately. Windows identity receipts use `windows` for a hexadecimal
 volume serial and 128-bit file ID. Local FAT32 and exFAT use `windows-fat`
 for a 32-digit hexadecimal volume GUID followed by `:` and the 16-digit
-hexadecimal directory-entry index. This index can change at rename. A
+hexadecimal directory-entry index. Zero is reserved for the volume-root
+identity. A directory-entry index can change at rename. A
 publication receipt reports the identity observed from the held object
 after the attempt, or null if unavailable.
 

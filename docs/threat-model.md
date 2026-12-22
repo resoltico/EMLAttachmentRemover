@@ -37,7 +37,8 @@ email-copy outputs and complete-copy publication within that environment.
   held file IDs and requested-directory address checks before path-based child
   operations. On local FAT32 and exFAT, Windows supplies a legacy file index
   instead of a 128-bit file ID. The tool scopes that index to the local volume
-  GUID. It refuses a missing or unusable identity and checks the requested
+  GUID. A zero index qualifies only for the held directory at the exact local
+  volume root. It refuses a missing or unusable identity and checks the requested
   directory and file against the held objects. A FAT directory-entry index
   can change when a file is moved. After the handle-based rename, the tool
   re-observes the held candidate and compares that identity with the final
