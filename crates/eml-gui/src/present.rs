@@ -913,7 +913,21 @@ impl crate::DesktopController {
             .active
             .as_ref()
             .and_then(|a| a.estimate.remaining(now_ms(), total));
+        let report = r.batch.exportable_report();
+        let (decision_body, decision_action) = self
+            .pending_batch
+            .borrow()
+            .as_ref()
+            .map(|pending| {
+                wording::report_decision(
+                    pending.generation,
+                    report.as_ref().map(|report| report.generation),
+                )
+            })
+            .unwrap_or_default();
         let mut view = BatchView {
+            decision_body: decision_body.into(),
+            decision_action: decision_action.into(),
             selected_index: visible
                 .iter()
                 .position(|row| row.selected)
@@ -971,12 +985,15 @@ impl crate::DesktopController {
             .into(),
             footer_notice: {
                 let unavailable = folder_notice(&r.batch);
-                if r.batch.retained_stopped_report().is_some() {
-                    [unavailable.as_str(), wording::STOPPED_REPORT_AVAILABLE]
-                        .into_iter()
-                        .filter(|text| !text.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" ")
+                let retained_notice = report
+                    .map(|report| report.source)
+                    .and_then(wording::retained_report_notice);
+                if let Some(notice) = retained_notice {
+                    if unavailable.is_empty() {
+                        notice.into()
+                    } else {
+                        format!("{unavailable} {notice}")
+                    }
                 } else if !unavailable.is_empty() {
                     unavailable
                 } else if r

@@ -125,12 +125,12 @@ export component MainWindow inherits Window {
             key-pressed(event) => { if event.text == Key.Escape { root.cancel-ingress(); return accept; } return reject; }
             ingress-content := VerticalBox { padding: Theme.space-4; spacing: Theme.space-4;
                 Label { text: root.words.new-batch-title; font-size: Theme.title; font-weight: 700; }
-                Label { text: root.words.new-batch-body; wrap: word-wrap; }
+                Label { text: root.view.decision-body; wrap: word-wrap; }
                 if root.view.notice != "": Label { text: root.view.notice; wrap: word-wrap; }
                 HorizontalBox { padding: 0px; spacing: Theme.space-2; alignment: end;
                     ingress-cancel := ActionButton { text: root.words.cancel; enabled: !root.view.export-running; clicked => { root.cancel-ingress(); } }
                     ActionButton { text: root.words.save-report; enabled: root.view.can-export; clicked => { root.export-report(); } }
-                    ActionButton { text: root.words.start-new-batch; enabled: !root.view.export-running; clicked => { root.accept-ingress(); } }
+                    ActionButton { text: root.view.decision-action; enabled: !root.view.export-running; clicked => { root.accept-ingress(); } }
                 }
             }
         }

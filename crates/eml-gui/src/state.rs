@@ -45,6 +45,18 @@ impl Slot {
         }
     }
 }
+#[derive(Clone, Copy)]
+pub(super) enum ReportSource {
+    Current,
+    EarlierCheck,
+    StoppedCreate,
+}
+pub(super) struct ExportableReport<'a> {
+    pub generation: u64,
+    pub bytes: &'a Arc<[u8]>,
+    pub source: ReportSource,
+}
+
 #[derive(Default)]
 pub(super) struct Batch {
     pub inputs: Vec<PathBuf>,
@@ -131,7 +143,7 @@ impl Batch {
         slot.completion.as_ref()?.approval.clone()
     }
 
-    pub(super) fn retained_stopped_report(&self) -> Option<(u64, &Arc<[u8]>)> {
+    fn retained_stopped_report(&self) -> Option<(u64, &Arc<[u8]>)> {
         let started = self
             .create
             .as_ref()
@@ -146,7 +158,30 @@ impl Batch {
             .capture()
     }
 
+    pub(super) fn exportable_report(&self) -> Option<ExportableReport<'_>> {
+        let ((generation, bytes), source) = if let Some(stopped) = self.retained_stopped_report() {
+            (stopped, ReportSource::StoppedCreate)
+        } else if let Some(create) = &self.create {
+            (create.capture()?, ReportSource::Current)
+        } else if let Some(check) = self.check.as_ref().and_then(Slot::capture) {
+            (check, ReportSource::Current)
+        } else {
+            (
+                self.previous_check.as_ref()?.capture()?,
+                ReportSource::EarlierCheck,
+            )
+        };
+        Some(ExportableReport {
+            generation,
+            bytes,
+            source,
+        })
+    }
+
     pub(super) fn displayed_check(&self) -> Option<&Slot> {
+        if !self.review_changed {
+            return self.check.as_ref();
+        }
         self.check
             .as_ref()
             .filter(|slot| {
@@ -242,17 +277,25 @@ impl Batch {
     }
     pub(super) fn changed(&mut self) -> Option<Effect> {
         self.previous_create = None;
+        self.previous_check = None;
         self.recheck()
     }
     pub(super) fn change_destination(&mut self, destination: Option<PathBuf>) -> Option<Effect> {
         self.destination = destination;
+        self.retain_check_capture();
         self.recheck()
+    }
+    fn retain_check_capture(&mut self) {
+        if self.check.as_ref().and_then(Slot::capture).is_some()
+            || (self.review_changed && self.previous_check.is_none())
+        {
+            self.previous_check = self.check.take();
+        }
     }
     fn recheck(&mut self) -> Option<Effect> {
         self.touch();
         self.check = None;
         self.create = None;
-        self.previous_check = None;
         self.review_changed = false;
         self.rejection = None;
         self.problems_only = false;
@@ -293,9 +336,7 @@ impl Batch {
         });
         match kind {
             Kind::Check => {
-                if self.review_changed && self.check.is_some() {
-                    self.previous_check = self.check.take();
-                }
+                self.retain_check_capture();
                 self.check = slot;
             }
             Kind::Create => {
@@ -352,6 +393,9 @@ impl Batch {
         }
         if kind == Kind::Create && (!self.guarded || !before_inventory) {
             self.previous_create = None;
+            self.previous_check = None;
+        }
+        if kind == Kind::Check && matches!(&completion.capture, ReportCapture::Complete(_)) {
             self.previous_check = None;
         }
         if let Some(slot) = self

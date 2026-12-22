@@ -212,13 +212,17 @@ controller consumes typed values. A capture failure discards the incomplete
 stream and leaves typed delivery running. A worker panic retains observations
 already delivered. Save Report exports an exact complete capture. Create owns
 the report once its execution settles. A pre-inventory save-folder rejection
-keeps the previous observations identified as Check and retains the latest
-applicable complete Check or stopped report during recovery. The stopped
-report remains available across save-folder choices until a new Create reaches
-inventory or the user confirms a batch change.
+keeps the previous observations identified as Check. A destination change
+invalidates Check approval and retains the latest complete Check capture
+until a new complete Check supersedes it. The stopped report remains
+available across save-folder choices until a new Create reaches inventory
+or the user confirms a batch change.
 
-A pending reset or ingress decision pins the report generation. Only a
-successful write captured for the same decision can accept it automatically.
+Reset and ingress protect the same unsaved capture offered by Save Report.
+The decision names its run. If a replacement Check finishes first, the
+dialog asks for a decision on the newer report. A save already in progress
+keeps its original bytes. Only a successful write for the current decision
+can accept it automatically.
 The controller rejects stale native panel callbacks and waits for exports
 already writing before quitting. [`report_export.rs`](../crates/eml-gui/src/report_export.rs)
 stages and synchronizes the selected report before atomically saving it.

@@ -469,13 +469,23 @@ mod tests {
         use std::path::PathBuf;
 
         let failed = |code| OperationFailure::new(code, ErrorPhase::Read, "Synthetic read failure");
-        let malformed = failed(ErrorCode::Malformed).for_message(Refusal::Malformed);
+        let malformed = OperationFailure::new(
+            ErrorCode::Malformed,
+            ErrorPhase::Prepare,
+            "Synthetic MIME refusal",
+        )
+        .for_message(Refusal::Malformed);
         assert_eq!(malformed.label(), "Damaged email");
         assert_eq!(
             malformed.explanation(),
             "This email’s MIME structure is damaged or incomplete, so it can’t be copied safely."
         );
-        let limit = failed(ErrorCode::LimitExceeded).for_message(Refusal::LimitExceeded);
+        let limit = OperationFailure::new(
+            ErrorCode::LimitExceeded,
+            ErrorPhase::Prepare,
+            "Synthetic MIME refusal",
+        )
+        .for_message(Refusal::LimitExceeded);
         assert_eq!(
             limit.explanation(),
             Outcome::Failed(ErrorCode::LimitExceeded).explanation()

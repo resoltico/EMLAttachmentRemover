@@ -9,19 +9,8 @@ impl ReportExport {
 impl DesktopController {
     pub(super) fn settled_report(&self) -> Option<(u64, Arc<[u8]>)> {
         let runtime = self.runtime.borrow();
-        let batch = &runtime.batch;
-        let report = if let Some(stopped) = batch.retained_stopped_report() {
-            Some(stopped)
-        } else if let Some(create) = &batch.create {
-            create.capture()
-        } else {
-            batch
-                .check
-                .as_ref()
-                .and_then(state::Slot::capture)
-                .or_else(|| batch.previous_check.as_ref().and_then(state::Slot::capture))
-        };
-        report.map(|(generation, bytes)| (generation, bytes.clone()))
+        let report = runtime.batch.exportable_report()?;
+        Some((report.generation, report.bytes.clone()))
     }
 
     pub(super) fn unsaved_report_generation(&self) -> Option<u64> {

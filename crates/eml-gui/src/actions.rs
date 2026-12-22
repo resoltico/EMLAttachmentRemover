@@ -71,7 +71,12 @@ impl DesktopController {
         !self.quit_pending()
             && self.pending_save.borrow().is_none()
             && self.runtime.borrow().export.is_none()
-            && self.settled_report().is_some()
+            && self.settled_report().is_some_and(|(generation, _)| {
+                self.pending_batch
+                    .borrow()
+                    .as_ref()
+                    .is_none_or(|pending| pending.generation == generation)
+            })
     }
 }
 

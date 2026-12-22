@@ -338,8 +338,8 @@ impl DesktopController {
         let effect = runtime.batch.change_destination(destination);
         let retained_report = runtime
             .batch
-            .retained_stopped_report()
-            .map(|(generation, _)| generation);
+            .exportable_report()
+            .map(|report| report.generation);
         drop(runtime);
         self.changed(retained_report);
         self.effect(effect);
@@ -468,7 +468,6 @@ impl DesktopController {
         if !opened.is_empty() {
             self.open_documents(opened);
         }
-        self.poll_export();
         self.poll_open_jobs();
         {
             let mut runtime = self.runtime.borrow_mut();
@@ -488,6 +487,12 @@ impl DesktopController {
             {
                 runtime.retired_check = None;
             }
+        }
+        // A newly settled capture must be visible before a saved report can
+        // approve clearing the batch.
+        self.poll_export();
+        {
+            let mut runtime = self.runtime.borrow_mut();
             if runtime.quitting
                 && (runtime.active.is_none() || runtime.force_exit)
                 && runtime.export.is_none()
@@ -616,14 +621,7 @@ impl DesktopController {
     }
 
     fn request_batch_intent(&self, intent: BatchIntent) {
-        let has_report_to_protect = {
-            let runtime = self.runtime.borrow();
-            matches!(
-                runtime.batch.state(),
-                State::Ready | State::Done | State::Stopped
-            ) || runtime.batch.retained_stopped_report().is_some()
-        };
-        if has_report_to_protect && let Some(generation) = self.unsaved_report_generation() {
+        if let Some(generation) = self.unsaved_report_generation() {
             *self.pending_batch.borrow_mut() = Some(PendingBatch {
                 intent,
                 generation,
@@ -656,11 +654,23 @@ impl DesktopController {
         {
             return;
         }
-        let current = self.settled_report().map(|(generation, _)| generation);
-        let pending = self.pending_batch.borrow_mut().take();
-        if let Some(pending) = pending
-            && current == Some(pending.generation)
-        {
+        let Some((generation, _)) = self.settled_report() else {
+            return;
+        };
+        let approved = {
+            let mut slot = self.pending_batch.borrow_mut();
+            if let Some(pending) = slot.as_mut()
+                && pending.generation != generation
+            {
+                // Reopen the decision for the newer report without disposing of it.
+                pending.generation = generation;
+                pending.token = Rc::new(());
+                None
+            } else {
+                slot.take()
+            }
+        };
+        if let Some(pending) = approved {
             self.apply_batch_intent(pending.intent);
         } else {
             self.refresh();
