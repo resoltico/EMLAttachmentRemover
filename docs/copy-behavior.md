@@ -46,13 +46,17 @@ choosing alternate names. Identical existing copies are verified and
 synchronized, and differing files are left intact. The tool refuses aliases
 to source files.
 
-Missing copy names must be distinguishable under the destination filesystem’s
-rules. On case-insensitive APFS, conservative checking can group compatibility
-spellings such as `alpha.eml` and `ᴬlpha.eml` even where both names could coexist.
-Check and Create can refuse those absent names together. Existing entries can be
-compared by native identity. On Windows, an absent non-ASCII copy name
-can make competing names in the same folder unverified. Run that email
-separately or choose a separate destination for it.
+Check and Create refuse all contenders for the same planned copy or mirror
+name. Missing folders use the naming rule of their closest existing parent.
+Windows compares names without regard to case unless the folder reports that
+it is case-sensitive. On case-insensitive APFS, the comparison can group
+compatibility spellings such as `alpha.eml` and `ᴬlpha.eml` that could coexist.
+Existing entries are compared by native identity.
+
+Where the naming rule is unknown, Check compares exact spellings and can
+miss a clash. If two routes reach the same entry during Create, the first
+copy can be saved and the second is refused. No existing copy is overwritten,
+and two selected source folders cannot merge into one mirror during the run.
 
 ## Limits
 

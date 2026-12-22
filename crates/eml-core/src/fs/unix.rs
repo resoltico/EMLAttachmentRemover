@@ -211,15 +211,15 @@ pub(super) fn local_apfs_key(directory: &Directory) -> Option<super::ApfsWalkKey
 pub(super) fn name_comparison(directory: &Directory) -> super::NameComparison {
     use super::NameComparison;
     if !fs::fstatfs(&directory.0).is_ok_and(|stat| is_apfs(&stat)) {
-        return NameComparison::Unknown;
+        return NameComparison::Exact;
     }
     let Ok(caps) = volume_capabilities(directory) else {
-        return NameComparison::Unknown;
+        return NameComparison::Exact;
     };
     let index = libc::VOL_CAPABILITIES_FORMAT;
     let bit = libc::VOL_CAP_FMT_CASE_SENSITIVE;
     if caps.valid[index] & bit == 0 {
-        NameComparison::Unknown
+        NameComparison::Exact
     } else {
         NameComparison::Apfs {
             case_sensitive: caps.capabilities[index] & bit != 0,
@@ -227,37 +227,33 @@ pub(super) fn name_comparison(directory: &Directory) -> super::NameComparison {
     }
 }
 
-/// Candidate grouping is APFS-only. Case-insensitive grouping uses
-/// compatibility normalization and full case folding to overgroup Apple's
-/// Unicode canonical comparison. Only NFD and ASCII case equivalence are
-/// treated as definite matches by admission.
+/// Case-insensitive grouping uses compatibility normalization and full
+/// case folding and can group more names than APFS aliases.
 #[cfg(target_os = "macos")]
 #[expect(
     unsafe_code,
     reason = "Core Foundation normalization requires a valid mutable string"
 )]
-pub(super) fn apfs_name_keys(name: &OsStr, case_sensitive: bool) -> Option<(OsString, OsString)> {
+pub(super) fn apfs_name_key(name: &OsStr, case_sensitive: bool) -> Option<OsString> {
     use objc2_core_foundation::{
         CFMutableString, CFString, CFStringCompareFlags, CFStringNormalizationForm as Form,
     };
 
     let text = name.to_str()?;
     if text.is_ascii() {
-        let key = if case_sensitive {
+        return Some(if case_sensitive {
             name.to_owned()
         } else {
             name.to_ascii_lowercase()
-        };
-        return Some((key.clone(), key));
+        });
     }
 
     let text = CFString::from_str(text);
     let normalized = CFMutableString::new_copy(None, 0, Some(&text))?;
     // SAFETY: Core Foundation returned an owned mutable string, with no aliases.
     unsafe { CFMutableString::normalize(Some(&normalized), Form::D) };
-    let canonical = normalized.to_string();
     if case_sensitive {
-        return Some((canonical.clone().into(), canonical.into()));
+        return Some(normalized.to_string().into());
     }
 
     // SAFETY: the string is still exclusively held and each form is defined.
@@ -268,32 +264,18 @@ pub(super) fn apfs_name_keys(name: &OsStr, case_sensitive: bool) -> Option<(OsSt
         None,
     );
     unsafe { CFMutableString::normalize(Some(&normalized), Form::D) };
-    Some((
-        normalized.to_string().into(),
-        canonical.to_ascii_lowercase().into(),
-    ))
+    Some(normalized.to_string().into())
 }
 
 #[cfg(target_os = "linux")]
 pub(super) fn name_comparison(directory: &Directory) -> super::NameComparison {
     use super::NameComparison;
-    // ext4 reports case folding as a per-directory inode flag. tmpfs and
-    // other providers can differ by kernel and mount, so require evidence.
-    const EXT_SUPER_MAGIC: u64 = 0xef53;
+    // FS_IOC_GETFLAGS exposes this bit on filesystems that report case folding.
     const FS_CASEFOLD_FL: u32 = 0x4000_0000;
-    match fs::fstatfs(&directory.0) {
-        Ok(stat) if stat.f_type as u64 == EXT_SUPER_MAGIC || stat.f_type as u64 == 0x0102_1994 => {
-            match fs::ioctl_getflags(&directory.0) {
-                Ok(flags) if flags.bits() & FS_CASEFOLD_FL == 0 => NameComparison::Exact,
-                Ok(_) => NameComparison::Ascii {
-                    case_sensitive: false,
-                },
-                Err(_) => NameComparison::Unknown,
-            }
-        }
-        // btrfs compares filenames as byte strings.
-        Ok(stat) if stat.f_type as u64 == 0x9123_683e => NameComparison::Exact,
-        _ => NameComparison::Unknown,
+    if fs::ioctl_getflags(&directory.0).is_ok_and(|flags| flags.bits() & FS_CASEFOLD_FL != 0) {
+        NameComparison::AsciiInsensitive
+    } else {
+        NameComparison::Exact
     }
 }
 

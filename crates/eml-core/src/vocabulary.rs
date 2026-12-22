@@ -934,10 +934,6 @@ fn failure(code: crate::ErrorCode) -> (&'static str, &'static str) {
             "Save folder unconfirmed",
             "The run could not confirm that the save folder is outside the selected source trees.",
         ),
-        DestinationNameUnverified => (
-            "Copy names need checking",
-            "The save folder could not distinguish these planned names. Check them in smaller selections or choose another save folder.",
-        ),
         SourceDestinationAlias => (
             "Would overwrite original",
             "The copy would replace an original, so it was skipped.",

@@ -9,6 +9,7 @@ use std::{
     io,
     mem::{size_of, zeroed},
     os::windows::{
+        ffi::{OsStrExt, OsStringExt},
         fs::FileExt,
         io::{AsRawHandle, FromRawHandle},
     },
@@ -31,6 +32,41 @@ impl super::BoundDirectory {
             information(&self.inner.file, FileCaseSensitiveInfo).ok()?;
         Some(info.Flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR != 0)
     }
+}
+
+pub(super) fn name_key(name: &OsStr) -> OsString {
+    use windows_sys::Wdk::System::SystemServices::RtlUpcaseUnicodeChar;
+
+    // SAFETY: the routine takes and returns a single 16-bit value. It does
+    // not dereference memory or require a valid Unicode scalar.
+    let units: Vec<_> = name
+        .encode_wide()
+        .map(|unit| unsafe { RtlUpcaseUnicodeChar(unit) })
+        .collect();
+    OsString::from_wide(&units)
+}
+
+#[test]
+fn insensitive_name_key_folds_native_units_without_normalizing() {
+    for (left, right, aliases) in [
+        ("abc", "ABC", true),
+        ("ē", "Ē", true),
+        ("ß", "ss", false),
+        // Exclusive creation on NTFS kept dotless i distinct from I.
+        ("ı", "I", false),
+        ("e\u{301}", "é", false),
+    ] {
+        assert_eq!(
+            name_key(OsStr::new(left)) == name_key(OsStr::new(right)),
+            aliases,
+            "{left:?} versus {right:?}"
+        );
+    }
+    let name = OsString::from_wide(&[0xd800, b'a'.into()]);
+    assert_eq!(
+        name_key(&name).encode_wide().collect::<Vec<_>>(),
+        [0xd800, b'A'.into()]
+    );
 }
 
 fn open(path: &Path, access: u32, creation: u32, follow: bool) -> io::Result<File> {

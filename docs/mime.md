@@ -10,9 +10,10 @@ on a direct child authorizes removal of that complete entity. A `Content-ID` or
 possible embedded resource. Inline parts, filename-only parts and parts with
 unrecognized dispositions also stay. If an edit would leave no direct child
 with an absent or inline disposition, it is refused as `NO_SAFE_COPY`.
-Attachment parameters must use valid tokens, quoted strings, or unambiguous
-[RFC 2231 continuations and encoding](https://www.rfc-editor.org/rfc/rfc2231.html).
-Invalid or conflicting attachment parameters cause a `MALFORMED` refusal.
+The disposition word determines whether a part is an attachment. Filename
+parameters supply display metadata. Unusual spelling or invalid filename
+encoding can leave a name escaped or unavailable while the attachment is
+still eligible for removal.
 
 Surviving MIME entities stay byte for byte, including nested mixed and related
 compounds, calendar alternatives, signed or encrypted wrappers, and forwarded

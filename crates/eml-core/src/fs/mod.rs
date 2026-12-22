@@ -80,45 +80,31 @@ impl Identity {
 /// Equality evidence for names which had no directory entry to identify.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NameComparison {
-    #[cfg(target_os = "linux")]
     Exact,
-    #[cfg(any(target_os = "linux", windows))]
-    Ascii {
-        case_sensitive: bool,
-    },
+    #[cfg(target_os = "linux")]
+    AsciiInsensitive,
+    #[cfg(windows)]
+    WindowsInsensitive,
     #[cfg(target_os = "macos")]
     Apfs {
         case_sensitive: bool,
     },
-    Unknown,
 }
 impl NameComparison {
-    pub(crate) fn key(self, name: &OsStr) -> Option<OsString> {
+    /// Equal keys reserve the same name. When no folding rule is available,
+    /// exact spelling is the only equivalence the planner can use.
+    pub(crate) fn key(self, name: &OsStr) -> OsString {
         match self {
+            Self::Exact => name.to_owned(),
             #[cfg(target_os = "linux")]
-            Self::Exact => Some(name.to_owned()),
-            #[cfg(any(target_os = "linux", windows))]
-            Self::Ascii { case_sensitive } if name.is_ascii() => Some(if case_sensitive {
-                name.to_owned()
-            } else {
-                name.to_ascii_lowercase()
-            }),
+            Self::AsciiInsensitive => name.to_ascii_lowercase(),
+            #[cfg(windows)]
+            Self::WindowsInsensitive => backend::name_key(name),
             #[cfg(target_os = "macos")]
             Self::Apfs { case_sensitive } => {
-                backend::apfs_name_keys(name, case_sensitive).map(|(key, _)| key)
+                backend::apfs_name_key(name, case_sensitive).unwrap_or_else(|| name.to_owned())
             }
-            _ => None,
         }
-    }
-    /// Candidate grouping and the spelling whose equality is proven. A
-    /// conservative key can group more names than the provider actually aliases.
-    pub(crate) fn reservation_keys(self, name: &OsStr) -> Option<(OsString, OsString)> {
-        #[cfg(target_os = "macos")]
-        if let Self::Apfs { case_sensitive } = self {
-            return backend::apfs_name_keys(name, case_sensitive);
-        }
-        let key = self.key(name)?;
-        Some((key.clone(), key))
     }
 }
 
@@ -310,10 +296,11 @@ impl BoundDirectory {
     }
     #[cfg(windows)]
     pub(crate) fn name_comparison(&self) -> NameComparison {
-        self.case_sensitive()
-            .map_or(NameComparison::Unknown, |case_sensitive| {
-                NameComparison::Ascii { case_sensitive }
-            })
+        if self.case_sensitive() == Some(true) {
+            NameComparison::Exact
+        } else {
+            NameComparison::WindowsInsensitive
+        }
     }
     /// Synchronize this directory's namespace.
     pub fn sync_namespace(&self) -> SyncReceipt {

@@ -134,19 +134,33 @@ fn comment_nesting_at_and_above_limit() {
 }
 #[test]
 fn continuation_segments_are_bounded_without_large_index_allocation() {
-    let field = |last| {
-        let mut disposition = String::from("Content-Disposition: attachment");
-        for n in 0..=last {
-            disposition.push_str(&format!("; filename*{n}=x"));
+    let boundary = |last: &str| {
+        let mut media = String::from("Content-Type: multipart/mixed; boundary*0=B");
+        for n in 1..128 {
+            media.push_str(&format!("; boundary*{n}=\"\""));
         }
-        multipart(&[
-            b"\r\nbody".to_vec(),
-            format!("Content-Type: application/pdf\r\n{disposition}\r\n\r\nx").into_bytes(),
-        ])
+        format!("{media}{last}\r\n\r\n--B\r\n\r\nbody\r\n--B--\r\n")
     };
-    assert!(prepare_message(&field(127), &RunControl::default()).is_ok());
-    limited(&field(128));
-    limited(&multipart(&[b"\r\nbody".to_vec(),b"Content-Type: application/pdf\r\nContent-Disposition: attachment; filename*999999999999999999999999=x\r\n\r\nx".to_vec()]));
+    accepted(boundary("").as_bytes());
+    limited(boundary("; boundary*128=x").as_bytes());
+    limited(boundary("; boundary*999999999999999999999999=x").as_bytes());
+}
+
+#[test]
+fn filename_continuations_beyond_the_display_limit_do_not_block_removal() {
+    let mut disposition = String::from("Content-Disposition: attachment");
+    for n in 0..129 {
+        disposition.push_str(&format!("; filename*{n}=x"));
+    }
+    let body = b"\r\nbody".to_vec();
+    let input = multipart(&[
+        body.clone(),
+        format!("{disposition}\r\n\r\nfile").into_bytes(),
+    ]);
+    let Preparation::Edited(edit) = prepare_message(&input, &RunControl::default()).unwrap() else {
+        panic!("expected edit");
+    };
+    assert_eq!(edit.as_bytes(), multipart(&[body]));
 }
 #[test]
 fn media_type_tokens_are_bounded_before_metadata() {

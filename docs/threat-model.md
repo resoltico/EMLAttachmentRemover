@@ -32,9 +32,12 @@ email-copy outputs and complete-copy publication within that environment.
   root check blocks publication. An ancestor save root is allowed. Mirroring
   beneath it can place copies back inside a selected tree. Source/destination
   aliases are refused before writes.
-- A missing destination's name equivalence can be unknown. Ambiguous routes are
-  refused before writes. Collection, native paths, source bytes, MIME structure
-  and report storage have explicit resource bounds.
+- Competing names grouped by the destination naming rule are refused before
+  writing. Where the naming rule is unknown, Check compares exact spellings
+  and can miss a clash. Create protects existing copies with native identity
+  checks and no-replace publication. It refuses to use one mirror directory
+  for two source directories in the same run. Collection, native paths, source
+  bytes, MIME structure and report storage have explicit resource bounds.
 - Staging names are recognizable: `.emlattachmentremover-<random>.tmp`. Handled
   failures attempt owned-entry cleanup and report its result. Force kill, crash,
   uncertain addresses or power loss can leave residue. Earlier residue is never

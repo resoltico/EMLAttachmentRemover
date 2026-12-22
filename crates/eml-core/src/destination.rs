@@ -161,16 +161,12 @@ enum Parent {
 struct Reservations {
     edges: HashMap<(Parent, OsString), usize>,
     claims: Vec<Claims>,
-    missing: HashMap<Parent, (usize, bool)>,
 }
 #[derive(Default)]
 struct Claims {
     files: Vec<usize>,
     mirrors: Vec<usize>,
     owner: Option<Identity>,
-    missing_parent: Option<Parent>,
-    first_spelling: Option<OsString>,
-    unverified_match: bool,
     merged: bool,
 }
 impl Reservations {
@@ -182,13 +178,13 @@ impl Reservations {
             .first()
             .copied()
             .map_or(Parent::Unavailable, Parent::Bound);
-        let comparison = (!info.existing_prefix.is_empty()).then_some(info.name_comparison);
+        let comparison = info.name_comparison;
         for (depth, (name, owner)) in info.route.iter().zip(&info.mirror_owners).enumerate() {
             let next = info.existing_prefix.get(depth + 1).copied();
             // Existing mirrors are identified by the child itself, even via aliases.
             let edge = match next {
                 Some(id) => self.edge((Parent::Bound(id), OsString::new())),
-                None => self.reserve_missing(parent, comparison, name),
+                None => self.edge((parent, comparison.key(name))),
             };
             let claims = &mut self.claims[edge];
             claims.mirrors.push(index);
@@ -199,50 +195,9 @@ impl Reservations {
             DestinationObservation::Present(entry) => {
                 self.edge((Parent::Bound(entry.identity), OsString::new()))
             }
-            _ => self.reserve_missing(parent, comparison, info.basename()),
+            _ => self.edge((parent, comparison.key(info.basename()))),
         };
         self.claims[edge].files.push(index);
-    }
-    fn reserve_missing(
-        &mut self,
-        parent: Parent,
-        comparison: Option<crate::fs::NameComparison>,
-        name: &OsStr,
-    ) -> usize {
-        #[cfg(windows)]
-        let case_unknown = matches!(parent, Parent::Missing(_))
-            && matches!(comparison, Some(crate::fs::NameComparison::Ascii { .. }));
-        #[cfg(windows)]
-        let comparison = if case_unknown {
-            // A new directory may have a different case flag. Distinct
-            // ASCII folds remain distinct under either flag.
-            Some(crate::fs::NameComparison::Ascii {
-                case_sensitive: false,
-            })
-        } else {
-            comparison
-        };
-        let keys = comparison.and_then(|comparison| comparison.reservation_keys(name));
-        let uncertain = comparison.is_some() && keys.is_none();
-        let (key, spelling) = keys.unwrap_or_else(|| (name.to_owned(), name.to_owned()));
-        #[cfg(windows)]
-        let spelling = if case_unknown {
-            name.to_owned()
-        } else {
-            spelling
-        };
-        let edge = self.edge((parent, key));
-        let claim = &mut self.claims[edge];
-        if let Some(first) = &claim.first_spelling {
-            claim.unverified_match |= *first != spelling;
-        } else {
-            claim.first_spelling = Some(spelling);
-        }
-        if self.claims[edge].missing_parent.replace(parent).is_none() {
-            self.missing.entry(parent).or_default().0 += 1;
-        }
-        self.missing.entry(parent).or_default().1 |= uncertain;
-        edge
     }
     fn edge(&mut self, key: (Parent, OsString)) -> usize {
         *self.edges.entry(key).or_insert_with(|| {
@@ -387,19 +342,7 @@ pub(super) fn plan_edits<'a>(
     for contenders in existing.values().filter(|group| group.len() > 1) {
         conflicts.extend(contenders.iter().copied());
     }
-    let mut uncertain = HashSet::new();
     for claims in reservations.claims {
-        if claims
-            .missing_parent
-            .and_then(|parent| reservations.missing.get(&parent))
-            .is_some_and(|&(count, unknown)| count > 1 && unknown)
-        {
-            uncertain.extend(claims.mirrors.iter().chain(&claims.files).copied());
-        }
-        if claims.unverified_match {
-            uncertain.extend(claims.mirrors.into_iter().chain(claims.files));
-            continue;
-        }
         if claims.merged
             || claims.files.len() > 1
             || (!claims.files.is_empty() && !claims.mirrors.is_empty())
@@ -408,29 +351,12 @@ pub(super) fn plan_edits<'a>(
             conflicts.extend(claims.mirrors);
         }
     }
-    for index in uncertain.union(&conflicts).copied() {
-        let error = if conflicts.contains(&index) {
-            OperationFailure::new(
-                ErrorCode::DestinationCollision,
-                ErrorPhase::Admission,
-                "Distinct sources may share a destination name, mirror or identity",
-            )
-        } else {
-            let detail = "Native name equivalence could not be established for competing routes";
-            #[cfg(target_os = "macos")]
-            let detail = if result.records[index].destination().is_some_and(|info| {
-                matches!(info.name_comparison, crate::fs::NameComparison::Apfs { .. })
-            }) {
-                "APFS name checks group some Unicode compatibility spellings and cannot certify that these routes are distinct"
-            } else {
-                detail
-            };
-            OperationFailure::new(
-                ErrorCode::DestinationNameUnverified,
-                ErrorPhase::Admission,
-                detail,
-            )
-        };
+    for index in conflicts {
+        let error = OperationFailure::new(
+            ErrorCode::DestinationCollision,
+            ErrorPhase::Admission,
+            "Distinct sources may share a destination name, mirror or identity",
+        );
         match &mut result.records[index].0 {
             Row::Known { failure, .. } => *failure = Some(error),
             Row::Failed(previous) => *previous = error,
@@ -861,7 +787,7 @@ fn plan_unavailable(
             unbound_parents: route.components().count() + 1,
             mirror_owners: mirror_owners(sources, index, control, &route)?,
             route,
-            name_comparison: crate::fs::NameComparison::Unknown,
+            name_comparison: crate::fs::NameComparison::Exact,
             limit: 255,
             existing_prefix: Vec::new(),
             observation: DestinationObservation::Unobserved,
@@ -943,19 +869,6 @@ fn plan_one(
         validate_mirrors(&route, limit)?;
     }
     let name_comparison = directory.name_comparison();
-    #[cfg(target_os = "macos")]
-    if matches!(name_comparison, crate::fs::NameComparison::Apfs { .. })
-        && std::iter::once(basename.as_os_str())
-            .chain(components.iter().skip(prefix.len() - 1).copied())
-            .any(|name| name.to_str().is_none())
-    {
-        return Err(OperationFailure::new(
-            ErrorCode::DestinationNameUnverified,
-            ErrorPhase::Admission,
-            "APFS output names require valid UTF-8",
-        )
-        .into());
-    }
     let display = display_destination(sources, index, &route, &basename);
     let native = native_destination_path(sources, index, &route, &basename)?;
     let observation = if missing {
@@ -1202,6 +1115,10 @@ impl ReadOnlyParent {
     }
 }
 impl DestinationInfo {
+    pub(super) fn mirror_owners(&self) -> &[Identity] {
+        &self.mirror_owners
+    }
+
     pub(super) fn planned_prefix(&self) -> &[Identity] {
         &self.existing_prefix
     }
@@ -1729,24 +1646,6 @@ mod execution_tests {
 #[cfg(test)]
 mod reservation_tests {
     use super::*;
-
-    #[cfg(windows)]
-    #[test]
-    fn missing_mirror_case_flags_cannot_be_inferred_from_a_sensitive_parent() {
-        let mut reservations = Reservations::default();
-        let comparison = crate::fs::NameComparison::Ascii {
-            case_sensitive: true,
-        };
-        let parent = Parent::Missing(0);
-        let first = reservations.reserve_missing(parent, Some(comparison), OsStr::new("One.eml"));
-        let peer = reservations.reserve_missing(parent, Some(comparison), OsStr::new("one.eml"));
-        let distinct =
-            reservations.reserve_missing(parent, Some(comparison), OsStr::new("two.eml"));
-        assert_eq!(first, peer);
-        assert!(reservations.claims[peer].unverified_match);
-        assert_ne!(peer, distinct);
-        assert!(!reservations.claims[distinct].unverified_match);
-    }
 
     #[test]
     fn destination_path_budget_accepts_exact_charge_and_refuses_one_over() {

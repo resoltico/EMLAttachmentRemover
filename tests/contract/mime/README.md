@@ -14,8 +14,9 @@ including line endings.
 The corpus covers transport envelopes, header and disposition syntax, boundary
 length and character rules, message and compound entities, embedded resources,
 calendar alternatives, and opaque forwarded content. It also checks stale
-header removal, exact retained ordering and trailing-content refusals. Mock
-media in fixtures 02 and 03 exercise MIME structure.
+header removal, exact retained ordering, trailing-content refusals and
+attachment filename spellings, including raw bytes, malformed encoding and
+unquoted parameters. Mock media in fixtures 02 and 03 exercise MIME structure.
 
 Run the suite against the executable you intend to verify:
 
