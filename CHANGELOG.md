@@ -35,6 +35,7 @@
 
 ### Contributors
 
+- macOS CI runs the full Clippy and test suite on `macos-15-intel` to avoid hosted ARM64 runner capacity cancellations.
 - Refresh Cargo locks and qualify releases against explicit edited, no-change and typed refusal outcomes.
 
 - Verify shared installer harnesses against the existing source pin. Native Windows tests require a live prior executable during an update.
