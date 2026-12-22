@@ -580,7 +580,10 @@ fn real_core_rows_and_headlines_for_check_done_and_rerun() {
                     .iter()
                     .find(|r| r.name == name)
                     .unwrap();
-                assert_eq!(row.status, item.outcome().label_for(item.failure.as_ref()));
+                assert_eq!(
+                    row.status,
+                    item.outcome().short_label_for(item.failure.as_ref())
+                );
             }
         }
     }
@@ -698,7 +701,7 @@ fn obsolete_check_late_results_are_ignored() {
     );
     assert_eq!(
         c.window().get_rows().row_data(0).unwrap().status,
-        "No removable attachments"
+        "Nothing to remove"
     );
 }
 #[test]
@@ -989,6 +992,12 @@ fn real_missing_invalid_and_qualified_rows_keep_native_selection() {
         "Can’t be read"
     );
     select_first(&c);
+    assert!(
+        c.window()
+            .get_detail()
+            .sentence
+            .contains("The file or folder could not be found.")
+    );
     assert!(c.clipboard_text().unwrap().contains("OS error 2"));
     assert!(!c.window().get_view().can_start);
 }
@@ -1699,6 +1708,94 @@ fn continue_keeps_saved_rows_until_current_core_results_arrive() {
         "Copy already exists"
     );
 }
+#[test]
+fn status_column_fits_the_full_label_at_minimum_and_default_widths() {
+    use eml_core::vocabulary::{EARLIER_COPY, Outcome};
+    use i_slint_core::{
+        item_tree::ItemRc,
+        items::{ComplexText, SimpleText},
+        layout::Orientation,
+        window::WindowInner,
+    };
+    use std::{ops::ControlFlow, rc::Rc};
+
+    init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let input = write(root.path(), "clean.eml", b"Subject: Clean\r\n\r\nBody\r\n");
+    let c = controller(root.path(), eml_core::run);
+    c.stage(vec![input]).unwrap();
+    pump(&c, || !c.is_busy());
+    let ui = c.window();
+    let original = ui.get_rows().row_data(0).unwrap();
+    let statuses = [
+        Outcome::Ready,
+        Outcome::NoChange,
+        Outcome::CopySaved,
+        Outcome::AlreadyExists,
+        Outcome::WillVerify,
+        Outcome::NeedsChecking,
+        Outcome::Unknown,
+        Outcome::Canceled,
+        Outcome::NotProcessed,
+    ]
+    .into_iter()
+    .chain(
+        eml_core::ErrorCode::ALL
+            .iter()
+            .copied()
+            .map(Outcome::Failed),
+    )
+    .map(|outcome| outcome.short_label_for(None))
+    .chain([
+        EARLIER_COPY,
+        "Source folder unavailable",
+        "Save folder unavailable",
+    ]);
+
+    let inner = WindowInner::from_pub(ui.window());
+    for (width, height) in [(760., 520.), (1080., 700.)] {
+        ui.window().set_size(slint::LogicalSize::new(width, height));
+        for status in statuses.clone() {
+            let mut row = original.clone();
+            row.status = status.into();
+            ui.set_rows(Rc::new(slint::VecModel::from(vec![row])).into());
+            mock_elapsed_time(Duration::from_millis(1));
+            let mut measured = None;
+            let _ = ItemRc::new_root(inner.component()).visit_descendants(|item| {
+                if item
+                    .downcast::<ComplexText>()
+                    .is_some_and(|text| text.as_pin_ref().text().as_str() == status)
+                    || item
+                        .downcast::<SimpleText>()
+                        .is_some_and(|text| text.as_pin_ref().text().as_str() == status)
+                {
+                    let size = item.geometry().size;
+                    let required = item
+                        .borrow()
+                        .as_ref()
+                        .layout_info(
+                            Orientation::Horizontal,
+                            size.height,
+                            &inner.window_adapter(),
+                            item,
+                        )
+                        .preferred;
+                    measured = Some((size.width, required));
+                    return ControlFlow::Break(());
+                }
+                ControlFlow::Continue(())
+            });
+            let (allocated, required) =
+                measured.unwrap_or_else(|| panic!("Missing status: {status}"));
+            let tolerance = 1.0 / ui.window().scale_factor();
+            assert!(
+                required > 0. && allocated + tolerance >= required,
+                "{status} at {width}px: allocated {allocated}px, shaped width {required}px"
+            );
+        }
+    }
+}
+
 #[test]
 fn deep_folder_keeps_its_end_and_accessible_full_label() {
     use i_slint_core::{

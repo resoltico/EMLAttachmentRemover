@@ -214,6 +214,10 @@ pub(super) fn review_candidate(
 ) -> Cohort {
     let mut context = RunContext::new(plan.sources());
     context.reviewed = Some(HashMap::new());
+    #[cfg(test)]
+    {
+        context.after_inspection = checks.after_inspection;
+    }
     if plan.state() != DestinationPlanState::Complete {
         return HashMap::new();
     }
@@ -228,8 +232,6 @@ pub(super) fn review_candidate(
         }
         if let Ok(SourcePreparation::Edited(source)) =
             bind_source(plan.sources(), index, control, true)
-            && admit_destination_for(plan, index, &mut context, control, checks, RunMode::DryRun)
-                .is_ok()
         {
             plan_prepared(
                 plan,
@@ -251,7 +253,7 @@ fn changed_item(data: MessageMetadata<'_>) -> ItemResult<'_> {
     ItemResult::Failed(item)
 }
 
-fn unapproved_item<'a>(
+pub(super) fn unapproved_item<'a>(
     plan: &DestinationPlan<'_>,
     index: usize,
     source: &'a PreparedSource,
@@ -260,15 +262,7 @@ fn unapproved_item<'a>(
     checks: &PublicationChecks,
     data: MessageMetadata<'a>,
 ) -> ItemResult<'a> {
-    let result = match admit_destination_for(plan, index, context, control, checks, RunMode::DryRun)
-    {
-        Ok(()) => plan_prepared(plan, index, source, context, control, checks, data),
-        Err(error) => {
-            let mut item = publication_admission_failure(error);
-            item.metadata = Some(data);
-            ItemResult::Failed(item)
-        }
-    };
+    let result = plan_prepared(plan, index, source, context, control, checks, data);
     match result {
         failure @ ItemResult::Failed(_) => failure,
         _ => changed_item(data),
@@ -305,58 +299,6 @@ fn review_drift() -> OperationFailure {
         ErrorPhase::Address,
         "Source or destination differs from the admitted review",
     )
-}
-
-pub(super) fn execute_reviewed_item<'a>(
-    plan: &DestinationPlan<'_>,
-    index: usize,
-    source: &'a PreparedSource,
-    context: &mut RunContext,
-    control: &RunControl,
-    checks: &PublicationChecks,
-    data: MessageMetadata<'a>,
-) -> ItemResult<'a> {
-    if context
-        .admitted
-        .as_ref()
-        .is_none_or(|cohort| !cohort.contains_key(plan.sources().items()[index].native_path()))
-    {
-        return unapproved_item(plan, index, source, context, control, checks, data);
-    }
-    let inspection = match inspect_existing(plan, index, source, context, control, data) {
-        Ok(value) => value,
-        Err(error) => return ItemResult::Failed(error),
-    };
-    #[cfg(test)]
-    (checks.after_inspection)(plan, index);
-    if let Err(error) =
-        require_reviewed_inspection(plan, index, source, &inspection, context, control)
-            .and_then(|()| source_before_publication(source))
-    {
-        let mut item = failure(error);
-        item.metadata = Some(data);
-        item.existing = inspection.existing();
-        return ItemResult::Failed(item);
-    }
-    let frame = match &inspection {
-        Inspection::Missing(frame) => frame,
-        Inspection::Matching(matched) => &matched.frame,
-    };
-    let admission = admit_output_root(plan, context, control, checks, RunMode::Create)
-        .and_then(|()| checks.admit(&frame.directory, RunMode::Create, context, control));
-    if let Err(error) = admission {
-        let mut item = publication_admission_failure(error);
-        item.metadata = Some(data);
-        return ItemResult::Failed(item);
-    }
-    match inspection {
-        Inspection::Missing(frame) => {
-            publish_item(plan, index, source, frame, context, control, data)
-        }
-        Inspection::Matching(matched) => {
-            resynchronize_item(plan, index, source, *matched, context, control, data)
-        }
-    }
 }
 
 #[cfg(test)]
@@ -429,7 +371,6 @@ mod tests {
         PublicationChecks {
             probe: |_, _| panic!("A changed source must be refused before probing"),
             before_binding: |_, _| panic!("A changed source must be refused before write binding"),
-            existing_file_sync: |_, _| panic!("A changed source must be refused before resync"),
             ..PublicationChecks::default()
         }
     }
@@ -524,11 +465,11 @@ mod tests {
             .track_reviewed_mirrors(&approval.mirrors);
         let checks = no_destination_effects();
         context.before_binding = checks.before_binding;
-        context.existing_file_sync = checks.existing_file_sync;
+        context.after_inspection = checks.after_inspection;
 
         // Isolate the per-item gate from cohort admission. Its prepared source
         // has the same native facts as the approval but different bytes.
-        let ItemResult::Failed(item) = execute_reviewed_item(
+        let ItemResult::Failed(item) = execute_prepared(
             &plan,
             index,
             &source,

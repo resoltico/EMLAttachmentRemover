@@ -114,7 +114,7 @@ impl std::error::Error for InvalidRequest {
 pub enum CollectionState {
     /// Read-only inventory and required output separation completed.
     Collected,
-    /// At least one explicit source root could not bind.
+    /// At least one explicit source root could not be ruled out or bound.
     InputAdmissionFailed,
     /// A shared discovery or retained-path resource bound stopped collection.
     InputLimitExceeded,
@@ -182,6 +182,40 @@ pub(super) enum RootKind {
     File(FileSignature, Identity),
     Directory(Identity),
     Failed(OperationFailure),
+}
+impl RootKind {
+    fn path_failure(message: &'static str, error: io::Error) -> Self {
+        let refused = definite_path_refusal(&error);
+        let failure =
+            OperationFailure::io(ErrorCode::ReadFailed, ErrorPhase::Admission, message, error);
+        if refused {
+            Self::RefusedItem(failure)
+        } else {
+            Self::Failed(failure)
+        }
+    }
+}
+
+fn definite_path_refusal(error: &io::Error) -> bool {
+    #[cfg(windows)]
+    if let Some(code) = error.raw_os_error() {
+        use windows_sys::Win32::Foundation::{
+            ERROR_DIRECTORY, ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_PATH_NOT_FOUND,
+        };
+        // A network lookup failure can mean that the whole root is unreachable.
+        return matches!(
+            code as u32,
+            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_INVALID_NAME | ERROR_DIRECTORY
+        );
+    }
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(rustix::io::Errno::NAMETOOLONG.raw_os_error()) {
+        return true;
+    }
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    ) || (error.raw_os_error().is_none() && error.kind() == io::ErrorKind::InvalidInput)
 }
 pub(super) struct Root {
     pub(super) request_index: usize,
@@ -758,9 +792,7 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                                 *reason,
                             )));
                         }
-                        return Err(OperationFailure::io(
-                            ErrorCode::ReadFailed,
-                            ErrorPhase::Admission,
+                        return Ok(RootKind::path_failure(
                             "Selected expression could not be admitted",
                             error,
                         ));
@@ -769,7 +801,10 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                 let observed = match self.context().inspect_operand(&native) {
                     Ok(entry) => entry,
                     Err(crate::fs::InspectionFailure::Unknown(error)) => {
-                        return Err(selection_failure(ErrorPhase::Admission, error.into()));
+                        return Ok(RootKind::path_failure(
+                            "Selected path could not be inspected or opened",
+                            error,
+                        ));
                     }
                     Err(crate::fs::InspectionFailure::Leaf { error, .. }) => {
                         return Ok(RootKind::RefusedItem(selection_failure(

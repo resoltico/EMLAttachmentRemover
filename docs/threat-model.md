@@ -10,15 +10,19 @@ email-copy outputs and complete-copy publication within that environment.
   Tests compare bytes and mtime after creation, refusals, cooperative stop
   and forced termination.
 - Existing email-copy destinations are never replaced or modified. Identical bytes can be
-  reported up to date after verification and synchronization. Different bytes,
+  reported up to date after read-only byte and address verification. Different bytes,
   aliases and conflicting reservations are refused. Exclusive staging creation
   and no-replace publication protect a destination created by another normal run.
 - A final copy name exposes complete prepared bytes. Staging bytes are independently
   verified and file-synchronized before publication. Namespace synchronization
   follows; its result is reported separately. Unix uses no-replace rename, with a
   tested Linux EINVAL link/unlink fallback. Windows uses MoveFileExW without
-  replacement or copy fallback and FlushFileBuffers. A synchronization failure
-  after publication still reports the published copy.
+  replacement or copy fallback and FlushFileBuffers. A folder that does not
+  support namespace synchronization can still receive a verified, file-synchronized
+  copy. The report records the limitation. After power loss, the copy name or
+  newly added mirror folders may disappear. The original stays protected because
+  the tool only reads it. A synchronization failure after publication still
+  reports the published copy and requires checking.
 - An explicitly named output root resolves its final link at admission.
   Destination edges beneath that root refuse links/reparse points. Unix uses held directory
   descriptors and no-follow relative operations. Windows uses reparse-aware opens,
@@ -79,13 +83,12 @@ mirror. Create enforces rights that Check cannot determine, including inherited
 ACLs of missing directories and whether it can rename and remove private probe
 entries. Unresolved probe or item cleanup blocks further writes in the
 directory that holds the unresolved entry for the run. Other directories
-remain eligible. An existing copy in a blocked directory stays in place and
-Create skips its synchronization. In eligible directories, existing copies
-still go through the byte and address checks. Windows checks whether the volume
-is read-only and leaves ACL
+remain eligible. Existing copies still go through read-only byte and address
+checks, including in directories blocked for further writes. For missing
+copies, Windows checks whether the volume is read-only and leaves ACL
 enforcement to Create. Missing or inaccurate capability facts, including on
 network filesystems, can limit this prediction. Create uses a private
-publication probe when an eligible edit first needs each destination filesystem.
+publication probe when an eligible missing copy first needs a destination filesystem.
 No-change sources trigger no capability probes, target inspection, staged writes
 or synchronization. They make no claim on a copy name. The run still checks an
 explicit save root and protects observed source identities.

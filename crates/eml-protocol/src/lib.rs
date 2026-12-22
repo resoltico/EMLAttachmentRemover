@@ -4,7 +4,7 @@
 //! signals and execution. Successful transport is not filesystem admission or a run.
 #![forbid(unsafe_code)]
 
-/// Protocol 2's canonical program identity, shared by both product adapters.
+/// Canonical program identity, shared by both product adapters.
 /// It identifies the wire contract; it does not imply invoking the CLI binary.
 pub const PROGRAM_ID: &str = eml_core::product::CLI_NAME;
 

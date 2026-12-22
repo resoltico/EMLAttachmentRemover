@@ -66,7 +66,6 @@ fn outcomes_preserve_qualified_rules_and_typed_failures() {
     no_change.final_readback = None;
     no_change.cleanup.state = CleanupState::NotNeeded;
     assert_eq!(Outcome::from(&no_change), Outcome::NoChange);
-    let good = facts();
     f.existing = Some(ExistingFacts {
         identity_known: true,
         bytes_equal: Some(true),
@@ -79,11 +78,10 @@ fn outcomes_preserve_qualified_rules_and_typed_failures() {
     assert_eq!(Outcome::from(&f), Outcome::WillVerify);
     f.result = ResultKind::Existing;
     f.plan = None;
-    f.existing.as_mut().unwrap().file_sync = good.file_sync;
-    f.existing.as_mut().unwrap().namespace_sync = good.namespace_sync;
     assert_eq!(Outcome::from(&f), Outcome::AlreadyExists);
     f.result = ResultKind::Failed;
-    f.error = Some(eml_core::ErrorCode::ExistingSyncFailed);
+    f.existing.as_mut().unwrap().stable = false;
+    f.error = Some(eml_core::ErrorCode::AddressUnverified);
     assert_eq!(Outcome::from(&f), Outcome::NeedsChecking);
     f.existing = None;
     for code in eml_core::ErrorCode::ALL {
@@ -169,12 +167,12 @@ fn field_incomplete_qualification_does_not_invent_a_new_write() {
     let mut existing = facts();
     existing.result = ResultKind::Failed;
     existing.publication = Publication::NotPublished;
-    existing.error = Some(eml_core::ErrorCode::ExistingSyncFailed);
+    existing.error = Some(eml_core::ErrorCode::AddressChanged);
     existing.existing = Some(ExistingFacts {
         identity_known: true,
         bytes_equal: Some(true),
         stable: true,
-        address: AddressState::Verified,
+        address: AddressState::Changed,
         file_sync: None,
         namespace_sync: NamespaceObservation {
             receipt: None,
@@ -195,6 +193,10 @@ fn field_incomplete_qualification_does_not_invent_a_new_write() {
         meaning
             .consequences
             .contains(&eml_core::vocabulary::Consequence::ExistingUnqualified)
+    );
+    assert_eq!(
+        Consequence::ExistingUnqualified.text(),
+        "The bytes matched during comparison, but the copy at the requested path couldn’t be verified."
     );
     assert_eq!(
         outcome.explanation(),
@@ -602,7 +604,7 @@ fn failure_wording_preserves_the_specific_cause() {
         (
             TrailingContent,
             "Trailing content",
-            "closing MIME delimiter",
+            "after the end of its MIME structure. No copy was made",
         ),
         (
             LimitExceeded,
@@ -638,12 +640,12 @@ fn failure_wording_preserves_the_specific_cause() {
         (
             StageFailed,
             "Couldn’t save copy",
-            "free space and permissions",
+            "Check the save folder and try again",
         ),
         (
             WriteFailed,
             "Couldn’t save copy",
-            "free space and permissions",
+            "Check the save folder and try again",
         ),
         (Internal, "Couldn’t copy", "internal check failed"),
     ] {

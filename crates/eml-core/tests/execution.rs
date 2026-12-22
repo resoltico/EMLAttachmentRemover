@@ -1,4 +1,4 @@
-//! Real serial copy/resynchronization through the reusable business operation.
+//! Real serial copy publication and verification through the reusable business operation.
 #![cfg(any(unix, windows))]
 use eml_core::{
     AddressState, Counts, ErrorCode, ErrorPhase, Event, EventSink, FailureEffect, ItemResult,
@@ -90,11 +90,8 @@ impl EventSink for Sink {
                         assert_eq!(copy.address, AddressState::Verified);
                         assert!(copy.stable);
                         assert_eq!(copy.bytes_equal, Some(true));
-                        assert_eq!(
-                            copy.file_sync.unwrap().state,
-                            eml_core::fs::SyncState::Succeeded
-                        );
-                        namespace(copy.namespace_sync);
+                        assert!(copy.file_sync.is_none());
+                        assert!(copy.namespace_sync.is_unattempted());
                         Item {
                             status: "up_to_date",
                             code: None,
@@ -173,7 +170,7 @@ impl EventSink for Sink {
     }
 }
 #[test]
-fn real_run_creates_independent_golden_then_resynchronizes_the_existing_copy() {
+fn real_run_creates_independent_golden_then_verifies_the_existing_copy() {
     let root = root();
     let source = root.path().join("a.eml");
     let copy = root.path().join("a.attachments-removed.eml");
@@ -204,7 +201,7 @@ fn real_run_creates_independent_golden_then_resynchronizes_the_existing_copy() {
     assert_eq!(outcome.result(), RunResult::Success, "{:?}", second.items);
     assert_eq!(outcome.counts().up_to_date(), 1);
     assert_eq!(second.items[0].status, "up_to_date");
-    assert_eq!(second.items[0].namespace_edges, 1);
+    assert_eq!(second.items[0].namespace_edges, 0);
     assert_eq!(fs::read(&copy).unwrap(), GOLDEN);
     assert_eq!(fs::read(&source).unwrap(), INPUT);
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
@@ -267,7 +264,8 @@ fn unresolved_staging_cleanup_blocks_only_the_bound_directory_after_admission() 
         )
         .unwrap();
         assert_eq!(outcome.counts().created(), 2);
-        assert_eq!(outcome.counts().failed(), 4);
+        assert_eq!(outcome.counts().up_to_date(), 1);
+        assert_eq!(outcome.counts().failed(), 3);
         assert!(outcome.run_error().is_none());
         let later_refusal = Some((ErrorCode::CleanupFailed, ErrorPhase::Admission));
         assert_eq!(
@@ -277,13 +275,14 @@ fn unresolved_staging_cleanup_blocks_only_the_bound_directory_after_admission() 
                 Some((ErrorCode::WriteFailed, ErrorPhase::Publish)),
                 later_refusal,
                 later_refusal,
-                later_refusal,
+                None,
                 None
             ],
         );
         let [first, later @ ..] = sink.failed_cleanup.as_slice() else {
             panic!("Missing failed-item cleanup receipts");
         };
+        assert_eq!(sink.items[4].status, "up_to_date");
         assert_eq!(first.state, CleanupState::Residual);
         for cleanup in later {
             assert_eq!(cleanup.state, CleanupState::NotNeeded);
@@ -384,7 +383,7 @@ fn new_multilevel_mirrors_have_all_required_namespace_edges_and_no_staging_resid
     let mut second = Sink::default();
     let outcome = run(&req, &RunControl::default(), &mut second).unwrap();
     assert_eq!(outcome.result(), RunResult::Success, "{:?}", second.items);
-    assert_eq!(second.items[0].namespace_edges, 1);
+    assert_eq!(second.items[0].namespace_edges, 0);
     root.close().unwrap();
 }
 #[test]
@@ -567,9 +566,37 @@ fn refused_namespaces_are_not_opened_and_do_not_suppress_a_walk() {
 }
 
 #[test]
-fn missing_explicit_root_prevents_every_other_copy_before_processing() {
+fn missing_explicit_path_fails_independently_but_an_unknown_root_prevents_copies() {
     let root = root();
     fs::write(root.path().join("a.eml"), INPUT).unwrap();
+    let copy = root.path().join("a.attachments-removed.eml");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("loop.eml", root.path().join("loop.eml")).unwrap();
+        let mut sink = Sink::default();
+        let outcome = run(
+            &request(root.path(), &["a.eml", "loop.eml"], None),
+            &RunControl::default(),
+            &mut sink,
+        )
+        .unwrap();
+        assert_eq!(outcome.result(), RunResult::Failure);
+        assert!(!outcome.collection_complete());
+        assert_eq!(
+            outcome.run_error().unwrap().code(),
+            ErrorCode::InputAdmissionFailed
+        );
+        assert_eq!(outcome.counts().failed(), 1);
+        assert_eq!(outcome.counts().not_processed(), 1);
+        assert_eq!(sink.items.len(), 1);
+        assert_eq!(
+            sink.items[0].code,
+            Some((ErrorCode::ReadFailed, ErrorPhase::Admission))
+        );
+        assert!(!copy.exists());
+        assert_eq!(fs::read(root.path().join("a.eml")).unwrap(), INPUT);
+        fs::remove_file(root.path().join("loop.eml")).unwrap();
+    }
     let mut sink = Sink::default();
     let outcome = run(
         &request(root.path(), &["a.eml", "missing.eml"], None),
@@ -577,13 +604,20 @@ fn missing_explicit_root_prevents_every_other_copy_before_processing() {
         &mut sink,
     )
     .unwrap();
-    assert_eq!(
-        outcome.run_error().unwrap().code(),
-        ErrorCode::InputAdmissionFailed
-    );
+    assert_eq!(outcome.result(), RunResult::Failure);
+    assert!(outcome.collection_complete());
+    assert!(outcome.run_error().is_none());
     assert_eq!(outcome.counts().failed(), 1);
-    assert_eq!(outcome.counts().not_processed(), 1);
-    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    assert_eq!(outcome.counts().created(), 1);
+    assert_eq!(outcome.counts().not_processed(), 0);
+    assert_eq!(sink.items.len(), 2);
+    assert_eq!(sink.items[0].status, "created");
+    assert_eq!(
+        sink.items[1].code,
+        Some((ErrorCode::ReadFailed, ErrorPhase::Admission))
+    );
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+    assert_eq!(fs::read(copy).unwrap(), GOLDEN);
     assert_eq!(fs::read(root.path().join("a.eml")).unwrap(), INPUT);
     root.close().unwrap();
 }
@@ -595,6 +629,7 @@ fn identical_readonly_copy_retains_equality_and_never_clears_its_attribute() {
     let copy = root.path().join("a.attachments-removed.eml");
     fs::write(&source, INPUT).unwrap();
     fs::write(&copy, GOLDEN).unwrap();
+    let modified = fs::metadata(&copy).unwrap().modified().unwrap();
     let permissions = fs::metadata(&copy).unwrap().permissions();
     let mut readonly = permissions.clone();
     readonly.set_readonly(true);
@@ -608,21 +643,11 @@ fn identical_readonly_copy_retains_equality_and_never_clears_its_attribute() {
     .unwrap();
     let stayed_readonly = fs::metadata(&copy).unwrap().permissions().readonly();
     fs::set_permissions(&copy, permissions).unwrap();
-    #[cfg(unix)]
-    {
-        assert_eq!(outcome.result(), RunResult::Success, "{:?}", sink.items);
-        assert_eq!(outcome.counts().up_to_date(), 1);
-    }
-    #[cfg(windows)]
-    {
-        assert_eq!(outcome.result(), RunResult::Failure);
-        assert_eq!(
-            sink.items[0].code,
-            Some((ErrorCode::ExistingSyncFailed, ErrorPhase::Existing))
-        );
-    }
+    assert_eq!(outcome.result(), RunResult::Success, "{:?}", sink.items);
+    assert_eq!(outcome.counts().up_to_date(), 1);
     assert_eq!(sink.items[0].equality, Some(true));
     assert!(stayed_readonly);
+    assert_eq!(fs::metadata(&copy).unwrap().modified().unwrap(), modified);
     assert_eq!(fs::read(&copy).unwrap(), GOLDEN);
     assert_eq!(fs::read(&source).unwrap(), INPUT);
     root.close().unwrap();
@@ -667,7 +692,7 @@ fn multiple_items_keep_frozen_missing_layout_provenance_without_retaining_batch_
 #[path = "support/directory_alias.rs"]
 mod directory_alias;
 #[test]
-fn selected_aliases_keep_requested_paths_through_real_publication_and_resynchronization() {
+fn selected_aliases_keep_requested_paths_through_real_publication_and_verification() {
     for output in [None, Some("out")] {
         let root = root();
         let target = root.path().join("target");

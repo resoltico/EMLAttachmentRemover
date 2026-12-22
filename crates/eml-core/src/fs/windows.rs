@@ -2,6 +2,7 @@
 pub(super) mod path;
 use super::{
     BoundFileError, EntryKind, EntryObservation, FileSignature, Identity, PublicationCapability,
+    SyncReceipt, SyncState, sync_receipt,
 };
 use std::{
     ffi::{OsStr, OsString},
@@ -270,7 +271,16 @@ pub(super) fn entry_creation_access(
     PublicationCapability::from_access(Ok(()))
 }
 
-pub(super) fn sync_directory(directory: &Directory) -> io::Result<()> {
+pub(super) fn sync_directory(directory: &Directory) -> SyncReceipt {
+    match open_directory_for_sync(directory) {
+        Ok(writer) => sync_receipt(&flush(&writer), true),
+        Err(error) => SyncReceipt {
+            state: SyncState::Failed,
+            ..sync_receipt(&Err(error), false)
+        },
+    }
+}
+fn open_directory_for_sync(directory: &Directory) -> io::Result<File> {
     let writer = open(
         &directory.path,
         GENERIC_WRITE | FILE_READ_ATTRIBUTES,
@@ -285,7 +295,7 @@ pub(super) fn sync_directory(directory: &Directory) -> io::Result<()> {
             "Directory changed before synchronization",
         ));
     }
-    flush(&writer)
+    Ok(writer)
 }
 pub(super) fn entries(directory: &Directory) -> io::Result<Entries> {
     current_address(directory)?;
@@ -371,31 +381,6 @@ pub(super) fn open_file(directory: &Directory, name: &OsStr, follow: bool) -> io
 }
 pub(super) fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
     file.seek_read(buffer, offset)
-}
-pub(super) fn sync_existing(
-    _: &File,
-    directory: &Directory,
-    name: &OsStr,
-    expected: Identity,
-) -> io::Result<()> {
-    current_address(directory)?;
-    let writer = open(
-        &directory.path.join(name),
-        GENERIC_WRITE | FILE_READ_ATTRIBUTES,
-        OPEN_EXISTING,
-        false,
-    )?;
-    if signature(&writer)
-        .map_err(BoundFileError::into_io_error)?
-        .identity
-        != expected
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Existing destination changed before synchronization",
-        ));
-    }
-    flush(&writer)
 }
 pub(super) fn create_directory(directory: &Directory, name: &OsStr) -> io::Result<()> {
     current_address(directory)?;

@@ -39,12 +39,11 @@ struct RunContext {
     #[cfg(test)]
     after_staging: fn(&DestinationPlan<'_>, usize),
     #[cfg(test)]
+    after_inspection: fn(&DestinationPlan<'_>, usize),
+    #[cfg(test)]
     after_destination_sync: fn(&DestinationPlan<'_>, usize),
     #[cfg(test)]
     read_existing: fn(&DestinationPlan<'_>, &BoundFile, &mut [u8], u64) -> std::io::Result<usize>,
-    #[cfg(test)]
-    existing_file_sync:
-        fn(&DestinationPlan<'_>, &crate::ComparedExisting) -> crate::fs::SyncReceipt,
 }
 impl RunContext {
     fn new(sources: &crate::CollectedSources<'_>) -> Self {
@@ -62,11 +61,11 @@ impl RunContext {
             #[cfg(test)]
             after_staging: |_, _| {},
             #[cfg(test)]
+            after_inspection: |_, _| {},
+            #[cfg(test)]
             after_destination_sync: |_, _| {},
             #[cfg(test)]
             read_existing: |_, file, buffer, offset| file.read_at(buffer, offset),
-            #[cfg(test)]
-            existing_file_sync: |_, compared| compared.sync_file(),
         }
     }
 }
@@ -317,8 +316,12 @@ fn execute_prepared<'a>(
             data,
         );
     }
-    if context.admitted.is_some() {
-        return execute_reviewed_item(
+    if context
+        .admitted
+        .as_ref()
+        .is_some_and(|cohort| !cohort.contains_key(plan.sources().items()[index].native_path()))
+    {
+        return unapproved_item(
             plan,
             index,
             source,
@@ -332,14 +335,34 @@ fn execute_prepared<'a>(
         Ok(value) => value,
         Err(error) => return ItemResult::Failed(error),
     };
-    #[cfg(test)]
-    (publication_checks.after_inspection)(plan, index);
+    if context.admitted.is_some()
+        && let Err(error) =
+            require_reviewed_inspection(plan, index, source, &inspection, context, control)
+                .and_then(|()| source_before_publication(source))
+    {
+        let mut item = failure(error);
+        item.metadata = Some(data);
+        item.existing = inspection.existing();
+        return ItemResult::Failed(item);
+    }
     match inspection {
-        Inspection::Missing(frame) => {
-            publish_item(plan, index, source, frame, context, control, data)
-        }
         Inspection::Matching(matched) => {
-            resynchronize_item(plan, index, source, *matched, context, control, data)
+            settle_existing(plan, index, source, &matched, context, control, data)
+        }
+        Inspection::Missing(frame) => {
+            if let Err(error) = admit_destination_for(
+                plan,
+                &frame.directory,
+                context,
+                control,
+                publication_checks,
+                RunMode::Create,
+            ) {
+                let mut item = publication_admission_failure(error);
+                item.metadata = Some(data);
+                return ItemResult::Failed(item);
+            }
+            publish_item(plan, index, source, frame, context, control, data)
         }
     }
 }
@@ -364,8 +387,6 @@ fn plan_prepared<'a>(
         Ok(value) => value,
         Err(error) => return ItemResult::Failed(error),
     };
-    #[cfg(test)]
-    (publication_checks.after_inspection)(plan, index);
     if let Err(error) = checkpoint(control, ErrorPhase::Read).and_then(|()| {
         source
             .revalidate()
@@ -375,23 +396,30 @@ fn plan_prepared<'a>(
         item.existing = inspection.existing();
         return ItemResult::Failed(item);
     }
-    let action = match &inspection {
+    let (action, existing) = match &inspection {
         Inspection::Missing(frame) => {
             let entry = if frame.complete {
                 EntryToCreate::File
             } else {
                 EntryToCreate::Directory
             };
-            if let Err(error) =
-                publication_checks.check_entry_creation_access(&frame.directory, entry)
+            if let Err(error) = admit_destination_for(
+                plan,
+                &frame.directory,
+                context,
+                control,
+                publication_checks,
+                RunMode::DryRun,
+            )
+            .and_then(|()| publication_checks.check_entry_creation_access(&frame.directory, entry))
             {
-                let mut item = failure(error);
+                let mut item = publication_admission_failure(error);
                 item.metadata = Some(data);
                 return ItemResult::Failed(item);
             }
-            PlanAction::Create
+            (PlanAction::Create, None)
         }
-        Inspection::Matching(_) => PlanAction::VerifyExisting,
+        Inspection::Matching(_) => (PlanAction::VerifyExisting, inspection.existing()),
     };
     if let Some(reviewed) = &mut context.reviewed {
         let edit = match ReviewedEdit::observe(plan, index, source, &inspection, control) {
@@ -403,7 +431,7 @@ fn plan_prepared<'a>(
     ItemResult::Planned(PlannedCopy {
         action,
         metadata: data,
-        existing: inspection.existing(),
+        existing,
     })
 }
 
@@ -683,9 +711,9 @@ fn run_with_review(
     {
         context.before_binding = publication_checks.before_binding;
         context.after_staging = publication_checks.after_staging;
+        context.after_inspection = publication_checks.after_inspection;
         context.after_destination_sync = publication_checks.after_destination_sync;
         context.read_existing = publication_checks.read_existing;
-        context.existing_file_sync = publication_checks.existing_file_sync;
     }
     for (index, classification) in classified.into_iter().enumerate() {
         if control.is_stopped() {
@@ -793,25 +821,6 @@ fn run_with_review(
             }
             continue;
         }
-        if context.admitted.is_none() && plan.sources().output_failure.is_none() {
-            let admission =
-                admit_edit_destination(&plan, index, &mut context, control, publication_checks);
-            if let Err(error) = admission {
-                let mut item = publication_admission_failure(error);
-                item.metadata = Some(data);
-                if !finish_item(
-                    &plan,
-                    index,
-                    ItemResult::Failed(item),
-                    true,
-                    &mut outcome,
-                    sink,
-                ) {
-                    break;
-                }
-                continue;
-            }
-        }
         if request.mode == RunMode::Create
             && context
                 .admitted
@@ -854,36 +863,16 @@ fn run_with_review(
     Ok(outcome)
 }
 
-// This boundary is reached only with a verified edit and a conflict-free reservation.
-fn admit_edit_destination(
-    plan: &DestinationPlan<'_>,
-    index: usize,
-    context: &mut RunContext,
-    control: &RunControl,
-    checks: &PublicationChecks,
-) -> Result<(), OperationFailure> {
-    admit_destination_for(
-        plan,
-        index,
-        context,
-        control,
-        checks,
-        plan.sources().request.mode,
-    )
-}
-
 fn admit_destination_for(
     plan: &DestinationPlan<'_>,
-    index: usize,
+    parent: &BoundDirectory,
     context: &mut RunContext,
     control: &RunControl,
     checks: &PublicationChecks,
     mode: RunMode,
 ) -> Result<(), OperationFailure> {
-    let root = admit_output_root(plan, context, control, checks, mode);
-    root?;
-    let parent = plan.read_parent(index, control)?;
-    checks.admit(&parent.directory, mode, context, control)
+    admit_output_root(plan, context, control, checks, mode)?;
+    checks.admit(parent, mode, context, control)
 }
 
 fn admit_output_root(
@@ -1032,12 +1021,7 @@ fn lost_save_folder(
 
 fn item_touched_destination(item: &ItemFailure<'_>) -> bool {
     match item.effect() {
-        FailureEffect::NotPublished { cleanup, .. } => {
-            cleanup.state != CleanupState::NotNeeded
-                || item.existing().is_some_and(|existing| {
-                    existing.file_sync.is_some() || existing.namespace_sync.receipt.is_some()
-                })
-        }
+        FailureEffect::NotPublished { cleanup, .. } => cleanup.state != CleanupState::NotNeeded,
         FailureEffect::Published(_) | FailureEffect::Unknown(_) => true,
     }
 }

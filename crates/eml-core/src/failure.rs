@@ -41,6 +41,7 @@ pub(super) enum FailureContext {
     LostSourceFolder(PathBuf),
     WorkingFolder(PathBuf),
     Discovery(PathBuf),
+    SharedMirror,
     #[cfg(windows)]
     WindowsPath(crate::fs::PathRefusal),
 }
@@ -57,6 +58,10 @@ pub struct OperationFailure {
     cleanup: Option<Arc<crate::CleanupReceipt>>,
 }
 impl OperationFailure {
+    pub(super) fn for_shared_mirror(mut self) -> Self {
+        self.context = FailureContext::SharedMirror;
+        self
+    }
     pub(super) fn at_discovery(mut self, path: PathBuf) -> Self {
         self.context = FailureContext::Discovery(path);
         self
@@ -472,6 +477,65 @@ mod tests {
                 io::Error::from_raw_os_error(code),
             );
             assert_eq!(staging.explanation(), expected);
+        }
+    }
+
+    #[test]
+    fn read_explanations_name_the_native_cause() {
+        #[cfg(windows)]
+        let cases: &[(&[i32], &str)] = &[
+            (&[2, 3], "could not be found"),
+            (&[123], "not a valid Windows path"),
+            (&[32, 33], "open in another program"),
+            (&[5], "denied permission"),
+            (&[50], "does not support what the tool needs"),
+            (&[53, 67], "server or network path could not be reached"),
+            (&[1117], "operation could not be completed"),
+        ];
+        #[cfg(unix)]
+        use rustix::io::Errno;
+        #[cfg(unix)]
+        let cases: &[(&[i32], &str)] = &[
+            (&[Errno::NOENT.raw_os_error()], "could not be found"),
+            (
+                &[Errno::ACCESS.raw_os_error(), Errno::PERM.raw_os_error()],
+                "denied permission",
+            ),
+            (
+                &[Errno::NOTSUP.raw_os_error()],
+                "does not support what the tool needs",
+            ),
+            (
+                &[
+                    Errno::HOSTUNREACH.raw_os_error(),
+                    Errno::NETUNREACH.raw_os_error(),
+                ],
+                "server or network path could not be reached",
+            ),
+            (
+                &[Errno::IO.raw_os_error()],
+                "operation could not be completed",
+            ),
+        ];
+        for &(codes, fragment) in cases {
+            for &code in codes {
+                let failure = OperationFailure::io(
+                    ErrorCode::ReadFailed,
+                    ErrorPhase::Read,
+                    "Synthetic native read failure",
+                    io::Error::from_raw_os_error(code),
+                );
+                let explanation = failure.explanation();
+                assert!(explanation.contains(fragment), "{code}: {explanation}");
+                assert_eq!(
+                    explanation.contains("permission"),
+                    fragment.contains("permission")
+                );
+                assert_eq!(
+                    failure.native_diagnostic(),
+                    Some(NativeDiagnostic::OsCode(code))
+                );
+            }
         }
     }
 }

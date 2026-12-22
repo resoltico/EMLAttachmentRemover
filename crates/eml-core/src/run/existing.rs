@@ -122,6 +122,8 @@ pub(super) fn inspect_existing<'a>(
             .revalidate()
             .map_err(|error| fail(source_error(error, ErrorPhase::Read), None))?;
         checkpoint(control, ErrorPhase::Existing).map_err(|error| fail(error, None))?;
+        #[cfg(test)]
+        (context.after_inspection)(plan, index);
         return Ok(Inspection::Missing(frame));
     };
     let initial = Some(observation(entry.identity, None, false));
@@ -155,7 +157,7 @@ pub(super) fn inspect_existing<'a>(
         Some(compared.bytes_equal()),
         true,
     );
-    let final_check = qualify_inspected_existing(
+    if let Err(error) = qualify_inspected_existing(
         plan,
         index,
         &frame,
@@ -163,8 +165,7 @@ pub(super) fn inspect_existing<'a>(
         source,
         control,
         &mut observed,
-    );
-    if let Err(error) = final_check {
+    ) {
         observed.address = unpublished_address(error.code());
         return Err(fail(error, Some(observed)));
     }
@@ -178,6 +179,8 @@ pub(super) fn inspect_existing<'a>(
             Some(observed),
         ));
     }
+    #[cfg(test)]
+    (context.after_inspection)(plan, index);
     Ok(Inspection::Matching(Box::new(MatchingInspection {
         frame,
         comparison: compared,
@@ -213,30 +216,6 @@ pub(super) fn check_existing_observation(
 pub(super) fn comparison_failure(error: crate::ExistingComparisonFailure) -> OperationFailure {
     // Into-error preserves native causes without formatting source/header payload.
     existing_error(error.into_error())
-}
-pub(super) fn existing_failure<'a>(
-    error: OperationFailure,
-    data: MessageMetadata<'a>,
-    observed: ExistingObservation,
-) -> ItemResult<'a> {
-    let mut item = failure(error);
-    item.metadata = Some(data);
-    item.existing = Some(observed);
-    ItemResult::Failed(item)
-}
-pub(super) fn sync_access_error(error: OperationFailure) -> OperationFailure {
-    if matches!(
-        error.code(),
-        ErrorCode::BindFailed | ErrorCode::NamespaceSyncFailed
-    ) {
-        error.with_context(
-            ErrorCode::ExistingSyncFailed,
-            ErrorPhase::Existing,
-            "Existing copy synchronization access or namespace operation failed",
-        )
-    } else {
-        error
-    }
 }
 pub(super) fn final_address_error(error: OperationFailure) -> OperationFailure {
     match error.code() {
@@ -276,132 +255,73 @@ pub(super) fn guard_existing_identity(
         Ok(())
     }
 }
-pub(super) fn qualify_existing_address(
+fn qualify_matching<'a>(
     plan: &DestinationPlan<'_>,
     index: usize,
-    binding: &crate::binding::DestinationBinding,
-    compared: &crate::ComparedExisting,
     source: &PreparedSource,
+    matched: &MatchingInspection,
     control: &RunControl,
-    observed: &mut ExistingObservation,
-) -> Result<(), OperationFailure> {
-    checkpoint(control, ErrorPhase::Existing)?;
-    binding.check_held(control, false)?;
-    let frame = plan.read_parent(index, control)?.qualify(
-        &binding.identities(),
-        "Existing copy route differs from the retained destination",
-    )?;
-    let info = plan.records()[index]
-        .destination()
-        .expect("known destination");
-    let entry = frame
-        .directory()
-        .observe_child_if_present(info.basename())
-        .map_err(|error| {
-            observed.stable = false;
-            OperationFailure::io(
-                ErrorCode::AddressUnverified,
-                ErrorPhase::Address,
-                "Existing copy address cannot be inspected",
-                error,
+    data: MessageMetadata<'a>,
+) -> Result<crate::ExistingCopy, Box<ItemFailure<'a>>> {
+    let compared = &matched.comparison;
+    let mut observed = observation(compared.signature().identity, Some(true), true);
+    let qualification =
+        rebind_source_root(plan.sources(), index, ErrorPhase::Read).and_then(|_| {
+            qualify_inspected_existing(
+                plan,
+                index,
+                &matched.frame,
+                compared,
+                source,
+                control,
+                &mut observed,
             )
-        })?;
-    check_existing_observation(compared.signature(), entry)
-        .inspect_err(|_| observed.stable = false)?;
-    compared.revalidate().map_err(|error| {
-        observed.stable = false;
-        existing_error(ExistingComparisonError::Existing(error))
-    })?;
-    source
-        .revalidate()
-        .map_err(|error| source_error(error, ErrorPhase::Read))?;
-    checkpoint(control, ErrorPhase::Existing)
+        });
+    if let Err(error) = qualification {
+        observed.address = unpublished_address(error.code());
+        let mut item = failure(error);
+        item.metadata = Some(data);
+        item.existing = Some(observed);
+        return Err(item);
+    }
+    observed.address = AddressState::Verified;
+    Ok(crate::ExistingCopy::qualify(observed).expect("qualified read-only comparison"))
 }
-pub(super) fn resynchronize_item<'a>(
+
+pub(super) fn settle_existing<'a>(
     plan: &DestinationPlan<'_>,
     index: usize,
-    source: &'a PreparedSource,
-    matched: MatchingInspection,
+    source: &PreparedSource,
+    matched: &MatchingInspection,
     context: &mut RunContext,
     control: &RunControl,
     data: MessageMetadata<'a>,
 ) -> ItemResult<'a> {
-    let mut observed = observation(matched.comparison.signature().identity, Some(true), true);
-    if let Err(error) = rebind_source_root(plan.sources(), index, ErrorPhase::Read) {
-        return existing_failure(error, data, observed);
-    }
-    #[cfg(test)]
-    (context.before_binding)(plan, index);
-    let mut binding = match crate::binding::DestinationBinding::acquire(
-        plan,
-        index,
-        &matched.frame,
-        control,
-        &mut context.publication_directories,
-    ) {
-        Ok(binding) => binding,
-        Err(error) => {
-            observed.namespace_sync = error.namespace;
-            let mut result = existing_failure(sync_access_error(error.error), data, observed);
-            if let ItemResult::Failed(item) = &mut result
-                && let FailureEffect::NotPublished { cleanup, .. } = &mut item.effect
-            {
-                *cleanup = error.cleanup;
-            }
-            return result;
-        }
+    let copy = match qualify_matching(plan, index, source, matched, control, data) {
+        Ok(copy) => copy,
+        Err(item) => return ItemResult::Failed(item),
     };
-    observed.namespace_sync = binding.namespace();
-    let compared = matched.comparison;
-    if let Err(error) = guard_existing_identity(
-        compared.signature().identity,
-        &context.source_ids,
-        &context.reserved_outputs,
-        ErrorPhase::Existing,
-    ) {
-        return existing_failure(error, data, observed);
-    }
-    #[cfg(not(test))]
-    let sync_file = || compared.sync_file();
-    #[cfg(test)]
-    let sync_file = || (context.existing_file_sync)(plan, &compared);
-    if let Err(error) =
-        synchronize_existing_storage(&mut binding, control, &mut observed, sync_file)
+    let info = plan.records()[index]
+        .destination()
+        .expect("known destination");
+    for (&mirror, &owner) in matched
+        .frame
+        .prefix
+        .iter()
+        .skip(1)
+        .zip(info.mirror_owners())
     {
-        return existing_failure(error, data, observed);
-    }
-    #[cfg(test)]
-    (context.after_destination_sync)(plan, index);
-    if let Err(error) = qualify_existing_address(
-        plan,
-        index,
-        &binding,
-        &compared,
-        source,
-        control,
-        &mut observed,
-    ) {
-        observed.address = unpublished_address(error.code());
-        return existing_failure(error, data, observed);
-    }
-    observed.address = AddressState::Verified;
-    match crate::ExistingCopy::qualify(observed) {
-        Ok(copy) => {
-            context
-                .reserved_outputs
-                .insert(compared.signature().identity);
-            ItemResult::UpToDate(copy, data)
+        if let Err(error) = context.publication_directories.claim_mirror(mirror, owner) {
+            let mut item = failure(error);
+            item.metadata = Some(data);
+            item.existing = Some(copy.observation().clone());
+            return ItemResult::Failed(item);
         }
-        Err(observed) => existing_failure(
-            OperationFailure::new(
-                ErrorCode::ExistingSyncFailed,
-                ErrorPhase::Existing,
-                "Existing copy did not meet every qualification requirement",
-            ),
-            data,
-            observed,
-        ),
     }
+    context
+        .reserved_outputs
+        .insert(matched.comparison.signature().identity);
+    ItemResult::UpToDate(copy, data)
 }
 
 fn bind_inspected_existing(
@@ -459,7 +379,7 @@ fn bind_inspected_existing(
     Ok(bound)
 }
 
-fn qualify_inspected_existing(
+pub(super) fn qualify_inspected_existing(
     plan: &DestinationPlan<'_>,
     index: usize,
     frame: &crate::destination::ReadOnlyParent,
@@ -498,31 +418,6 @@ fn qualify_inspected_existing(
         .revalidate()
         .map_err(|error| source_error(error, ErrorPhase::Read))?;
     checkpoint(control, ErrorPhase::Existing)
-}
-
-fn synchronize_existing_storage(
-    binding: &mut crate::binding::DestinationBinding,
-    control: &RunControl,
-    observed: &mut ExistingObservation,
-    sync_file: impl FnOnce() -> crate::fs::SyncReceipt,
-) -> Result<(), OperationFailure> {
-    checkpoint(control, ErrorPhase::Existing)?;
-    let receipt = sync_file();
-    observed.file_sync = Some(receipt);
-    if receipt.state != crate::fs::SyncState::Succeeded {
-        return Err(OperationFailure::new(
-            ErrorCode::ExistingSyncFailed,
-            ErrorPhase::Existing,
-            "Existing copy file synchronization failed or is unsupported",
-        ));
-    }
-    checkpoint(control, ErrorPhase::Existing)?;
-    if let Err(error) = binding.final_sync() {
-        observed.namespace_sync = binding.namespace();
-        return Err(sync_access_error(error));
-    }
-    observed.namespace_sync = binding.namespace();
-    Ok(())
 }
 
 #[test]

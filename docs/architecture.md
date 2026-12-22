@@ -117,7 +117,7 @@ One raw-sized allocation remains. An edit selected for execution incurs a
 second source read and preparation. A no-change result has no candidate or
 destination.
 Create probes the configured save folder and each destination filesystem only
-for eligible edits. Check predicts those probes. When inspection
+when an eligible copy is missing. Check predicts those probes. When inspection
 finds a copy is missing, Check looks for the right to create a file or the
 next missing mirror in the deepest existing parent. Core rechecks selected root
 identities during execution and before accepting item results. If a selected
@@ -138,9 +138,10 @@ A fresh `.emlattachmentremover-<random>.tmp` file is written and verified in the
 destination directory, synchronized, then published without replacement. Mirror
 directories are created only during Create. Cleanup removes owned staging entries
 on handled failures and reports uncertainty or residue when it cannot finish.
-No startup sweep deletes abandoned staging files. Identical existing destinations
-are compared and synchronized; different bytes are refused. Publication, address,
-file sync, namespace sync and cleanup remain separate reported observations.
+No startup sweep deletes abandoned staging files. Existing destinations are
+compared and qualified read-only. Capability checks and publication probes
+apply when a copy is missing. Publication, address, file sync, namespace sync
+and cleanup remain separate reported observations.
 See the [threat model](threat-model.md) for the supported environment.
 
 ## Desktop boundary

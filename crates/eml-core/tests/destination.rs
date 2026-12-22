@@ -137,9 +137,9 @@ fn collisions_mark_all_contenders_even_when_existing_type_already_failed() {
 #[test]
 fn missing_mirror_tail_reservations_use_the_bound_prefix_for_all_contenders() {
     let root = scratch();
-    for parent in ["left", "right"] {
+    for (parent, name) in [("left", "a.eml"), ("right", "b.eml")] {
         fs::create_dir_all(root.path().join(parent).join("Inbox")).unwrap();
-        fs::write(root.path().join(parent).join("Inbox/a.eml"), b"owned").unwrap();
+        fs::write(root.path().join(parent).join("Inbox").join(name), b"owned").unwrap();
     }
     fs::create_dir(root.path().join("out")).unwrap();
     let req = request(root.path(), &["left/Inbox", "right/Inbox"], Some("out"));
@@ -154,13 +154,26 @@ fn missing_mirror_tail_reservations_use_the_bound_prefix_for_all_contenders() {
             record.failure().unwrap().code(),
             ErrorCode::DestinationCollision
         );
+        assert_eq!(record.failure().unwrap().label(), "Save folder conflict");
+        assert!(
+            record
+                .failure()
+                .unwrap()
+                .explanation()
+                .contains("Two selected folders would put copies in the same save folder.")
+        );
         assert_eq!(
             record.destination().unwrap().observation(),
             DestinationObservation::MissingParent
         );
         assert_eq!(
             plan.display_path(index).unwrap().as_path(),
-            Path::new("out/Inbox/a.attachments-removed.eml")
+            Path::new(
+                [
+                    "out/Inbox/a.attachments-removed.eml",
+                    "out/Inbox/b.attachments-removed.eml"
+                ][index]
+            )
         );
     }
     assert!(!root.path().join("out/Inbox").exists());
@@ -272,49 +285,52 @@ fn planning_stop_retains_all_sources_and_completed_discovery_without_planning_ro
 }
 
 #[test]
-fn blocked_collection_and_its_exact_native_failure_survive_planning_and_stop() {
+fn explicit_refusals_and_unknown_roots_keep_their_native_failures_through_planning() {
     let root = scratch();
-    let req = request(root.path(), &["missing.eml"], None);
-    let sources = collect_sources(&req, &RunControl::default()).unwrap();
-    let plan = plan_destinations(sources, &RunControl::default());
-    assert_eq!(plan.state(), DestinationPlanState::CollectionBlocked);
-    assert_eq!(
-        plan.sources().run_error().unwrap().code(),
-        ErrorCode::InputAdmissionFailed
-    );
-    assert!(!plan.sources().collection_complete());
-    assert_eq!(plan.records().len(), 1);
-    assert_eq!(
-        plan.records()[0]
-            .failure()
-            .unwrap()
-            .native_error()
-            .unwrap()
-            .raw_os_error(),
-        Some(2)
-    );
-    drop(plan);
-    let control = RunControl::default();
-    control.request_stop();
-    let plan = plan_destinations(
-        collect_sources(&req, &RunControl::default()).unwrap(),
-        &control,
-    );
-    assert_eq!(plan.state(), DestinationPlanState::Interrupted);
-    assert_eq!(
-        plan.sources().run_error().unwrap().code(),
-        ErrorCode::InputAdmissionFailed
-    );
-    assert_eq!(
-        plan.records()[0]
-            .failure()
-            .unwrap()
-            .native_error()
-            .unwrap()
-            .raw_os_error(),
-        Some(2)
-    );
-    drop(plan);
+    fs::write(root.path().join("good.eml"), b"owned source").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("loop.eml", root.path().join("loop.eml")).unwrap();
+    for (name, complete, native_code) in [
+        ("missing.eml", true, 2),
+        #[cfg(unix)]
+        ("loop.eml", false, rustix::io::Errno::LOOP.raw_os_error()),
+    ] {
+        let req = request(root.path(), &[name, "good.eml"], None);
+        for stopped in [false, true] {
+            let sources = collect_sources(&req, &RunControl::default()).unwrap();
+            let control = RunControl::default();
+            if stopped {
+                control.request_stop();
+            }
+            let plan = plan_destinations(sources, &control);
+            assert_eq!(plan.sources().collection_complete(), complete);
+            assert_eq!(
+                plan.sources().run_error().map(|error| error.code()),
+                (!complete).then_some(ErrorCode::InputAdmissionFailed)
+            );
+            assert_eq!(
+                plan.state(),
+                match (stopped, complete) {
+                    (true, _) => DestinationPlanState::Interrupted,
+                    (false, true) => DestinationPlanState::Complete,
+                    (false, false) => DestinationPlanState::CollectionBlocked,
+                }
+            );
+            assert_eq!(plan.records().len(), 2);
+            let failed_index = (0..plan.records().len())
+                .find(|&index| plan.sources().request_index(index) == Some(0))
+                .unwrap();
+            let failure = plan.records()[failed_index].failure().unwrap();
+            assert_eq!(failure.code(), ErrorCode::ReadFailed);
+            assert_eq!(
+                failure.native_error().unwrap().raw_os_error(),
+                Some(native_code)
+            );
+            let good = &plan.records()[1 - failed_index];
+            assert_eq!(good.destination().is_some(), complete && !stopped);
+            assert_eq!(good.is_unplanned(), !complete || stopped);
+        }
+    }
     root.close().unwrap();
 }
 

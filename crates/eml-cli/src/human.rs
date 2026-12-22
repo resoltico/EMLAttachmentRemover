@@ -1,7 +1,10 @@
 //! Human rendering of core outcomes; never a GUI protocol.
 use eml_core::{
     Event, EventSink,
-    vocabulary::{HeadlineMode, Outcome, OutcomeFacts, Removals, Severity, fields, format_bytes},
+    vocabulary::{
+        HeadlineMode, Outcome, OutcomeFacts, RemovalMode, Removals, Severity, classify, fields,
+        format_bytes,
+    },
 };
 use eml_protocol::{BoundedEventBuffer, MAX_LINE_BYTES};
 use std::io::{self, Write};
@@ -247,7 +250,10 @@ fn write_item(writer: &mut impl Write, value: &eml_core::ItemEvent<'_>) -> io::R
             eml_core::vocabulary::omitted_removal_detail(data.omitted_removal_count())
         )?;
     }
-    if let Some(reduction) = data.and_then(|data| data.copy_size_reduction()) {
+    let meaning = classify(&facts);
+    if meaning.removal_mode != RemovalMode::Selected
+        && let Some(reduction) = data.and_then(|data| data.copy_size_reduction())
+    {
         writeln!(
             writer,
             "{:PATH_COLUMN$}{}: {}",
@@ -264,7 +270,7 @@ fn write_item(writer: &mut impl Write, value: &eml_core::ItemEvent<'_>) -> io::R
             failure.error().explanation()
         )?;
         write_error(writer, failure.error())?;
-        for consequence in eml_core::vocabulary::classify(&facts).consequences {
+        for consequence in meaning.consequences {
             writeln!(writer, "{:PATH_COLUMN$}{}", "", consequence.text())?;
         }
         write_item_cleanup(writer, &facts.cleanup, failure.error().cleanup())?;
@@ -471,15 +477,20 @@ mod tests {
         let mut sink = HumanSink::new(Vec::new());
         let outcome = run(&req, &RunControl::default(), &mut sink).unwrap();
         assert_eq!(outcome.result(), RunResult::Failure);
+        assert!(outcome.run_error().is_none());
+        assert_eq!(outcome.counts().failed(), 1);
+        assert_eq!(outcome.counts().no_change(), 1);
         let text = String::from_utf8(sink.into_inner()).unwrap();
         assert!(!text.contains('\u{1b}'));
         assert!(!text.contains('\u{2028}'));
         assert!(!text.contains("No new copy was"));
+        assert!(text.contains("missing<U+2028><U+001B>.eml"), "{text:?}");
+        assert!(!text.contains("Discovery stopped"), "{text:?}");
         assert!(
-            text.contains("No copies saved · 1 not processed · 1 can’t be copied.")
-                && text.lines().last() == Some("Exit 1"),
-            "{text}"
+            text.contains("No copies saved · 1 with no removable attachments · 1 can’t be copied."),
+            "{text:?}"
         );
+        assert!(text.trim_end().ends_with("Exit 1"), "{text:?}");
         assert_eq!(
             fs::read(root.path().join("a.attachments-removed.eml")).unwrap(),
             b"different"

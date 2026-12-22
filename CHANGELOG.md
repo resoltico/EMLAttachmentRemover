@@ -23,7 +23,10 @@
 
 - Selected local APFS directory routes share one walk when native evidence proves case or normalization aliases.
 - Desktop preview retains attachment evidence and spelling-only copy predictions for a missing save folder. Native destination checks wait until the folder is available.
-- Save batches with unrelated ASCII and Unicode copy names in the same folder. Where name rules are unknown, Create refuses clashes that Check cannot predict.
+- A selected path that does not exist fails alone. Other selected emails are still processed.
+- An identical earlier copy counts as done when it is read-only, open in another program or in a folder without write access.
+- Copies saved to Windows network folders count as saved when the folder does not offer a flush. Reports retain the unavailable flush and its system code.
+- Read failures explain whether the path is missing or invalid, the file is open elsewhere, access is denied, the location is unsupported or the network is unreachable.
 - Selections of the same directory through proved relative and absolute routes share discovery. A stop during classification reports the active attempt and preserves completed observations.
 - A save folder lost before settlement now fails the run even when the last emails need no copy. Earlier verified copies remain in the report.
 - Desktop keeps the last complete Check or stopped report during save-folder recovery. If a newer report arrives during a save or discard decision, it gets its own confirmation.

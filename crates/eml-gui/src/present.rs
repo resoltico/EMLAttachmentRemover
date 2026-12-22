@@ -6,7 +6,7 @@ use crate::{
 };
 use eml_core::{
     OperationFailure, SettledItem,
-    vocabulary::{BatchTotals, Outcome, Severity, fields, format_bytes},
+    vocabulary::{BatchTotals, Outcome, RemovalMode, Severity, classify, fields, format_bytes},
 };
 use slint::{Model, VecModel};
 use std::{
@@ -87,7 +87,7 @@ impl Row {
             return eml_core::vocabulary::EARLIER_COPY;
         }
         match self.status {
-            RowStatus::Settled(outcome) => outcome.label_for(self.item.failure.as_ref()),
+            RowStatus::Settled(outcome) => outcome.short_label_for(self.item.failure.as_ref()),
             _ => self.status.label(),
         }
     }
@@ -194,7 +194,9 @@ impl Row {
         if let Some(n) = self.item.copy_bytes.as_ref() {
             text += &format!("{}: {n}\n", fields::COPY_BYTES);
         }
-        if let Some(reduction) = self.item.copy_size_reduction() {
+        if classify(&self.item.facts).removal_mode != RemovalMode::Selected
+            && let Some(reduction) = self.item.copy_size_reduction()
+        {
             text += &format!("{}: {}\n", fields::NET_REDUCTION, format_bytes(reduction));
         }
         for part in &self.item.removed {

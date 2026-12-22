@@ -42,7 +42,10 @@ including internal spaces and no trailing space. Transport padding on delimiter
 lines remains supported. CRLF, LF and bare CR are accepted when delimiters and
 retained spans are unambiguous. Structural controls with competing values or
 malformed continuation sequences are refused. Display-only parameter decoding
-does not authorize removal and may leave a filename unavailable. Limits include
+does not authorize removal and may leave a filename unavailable. For a
+filename assembled from RFC 2231 continuations, the display uses at most
+the first 128 segments. The reported name can therefore be a prefix.
+Limits include
 256 MiB per raw message, 10,000 inspected entities including the root, and
 separate field, header byte and parameter budgets. Opaque descendants do not
 count toward the inspected-entity limit.

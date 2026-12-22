@@ -16,8 +16,8 @@ pub fn omitted_removal_detail(count: usize) -> String {
 /// Explain the bounded facts established by the shallow inspection.
 pub fn retention_notices(retention: crate::Retention) -> impl Iterator<Item = &'static str> {
     [
-        (retention.opaque_root, "Only direct children of an outer multipart/mixed can be removed. This message’s body was preserved as supplied."),
-        (retention.opaque_compounds > 0, "Compound entities were kept intact. Their contents were not inspected."),
+        (retention.opaque_root, "This email has no separately removable attachments. It was left as it is."),
+        (retention.opaque_compounds > 0, "Some parts contain other parts, such as a forwarded email. They were kept whole without searching them for attachments."),
         (retention.possible_resources > 0, "Possible embedded resources were kept because they have a Content-ID or Content-Location field."),
         (retention.unknown_dispositions > 0, "Parts with unrecognized dispositions were kept."),
         (retention.filename_only > 0, "Named parts without an attachment disposition were kept."),
@@ -165,7 +165,7 @@ pub enum Consequence {
     PublicationUnknown,
     /// No new copy was published.
     NoPublication,
-    /// Matching existing bytes do not imply synchronization.
+    /// Matching bytes were observed without verifying the copy at the requested path.
     ExistingUnqualified,
     /// Requested address is not verified.
     AddressUnqualified,
@@ -193,7 +193,7 @@ impl Consequence {
             }
             Self::NoPublication => "No new copy was written.",
             Self::ExistingUnqualified => {
-                "A matching copy already exists, but its save to disk couldn’t be confirmed."
+                "The bytes matched during comparison, but the copy at the requested path couldn’t be verified."
             }
             Self::AddressUnqualified => "The destination folder couldn’t be confirmed.",
             Self::DurabilityUnqualified => "Saving to disk couldn’t be confirmed.",
@@ -478,7 +478,7 @@ mod tests {
         assert_eq!(malformed.label(), "Damaged email");
         assert_eq!(
             malformed.explanation(),
-            "This email’s MIME structure is damaged or incomplete, so it can’t be copied safely."
+            "This email’s structure is damaged or incomplete. No copy was made."
         );
         let limit = OperationFailure::new(
             ErrorCode::LimitExceeded,
@@ -499,6 +499,12 @@ mod tests {
 
         let discovery = failed(ErrorCode::BindFailed).at_discovery(PathBuf::from("folder"));
         assert_eq!(discovery.label(), "Discovery incomplete");
+        assert!(discovery.explanation().contains("The total is incomplete."));
+        assert!(
+            !failed(ErrorCode::BindFailed)
+                .explanation()
+                .contains("The total is incomplete.")
+        );
         assert_eq!(
             Outcome::NeedsChecking.label_for(Some(&discovery)),
             "Saved, needs checking"
@@ -729,7 +735,6 @@ mod tests {
         f.namespace_sync = NamespaceObservation::unattempted();
         assert_eq!(classify(&f).kind, MeaningKind::Prepared);
         assert_eq!(classify(&f).removal_mode, RemovalMode::Selected);
-        let qualified = facts();
         f.existing = Some(ExistingFacts {
             identity_known: true,
             bytes_equal: Some(true),
@@ -742,13 +747,12 @@ mod tests {
         assert_eq!(classify(&f).kind, MeaningKind::Comparison);
         f.result = ResultKind::Existing;
         f.plan = None;
-        f.existing.as_mut().unwrap().file_sync = qualified.file_sync;
-        f.existing.as_mut().unwrap().namespace_sync = qualified.namespace_sync;
         assert_eq!(classify(&f).kind, MeaningKind::ExistingVerified);
         assert_eq!(classify(&f).removal_mode, RemovalMode::Absent);
 
         f.result = ResultKind::Failed;
-        f.existing.as_mut().unwrap().file_sync = None;
+        f.error = Some(crate::ErrorCode::AddressUnverified);
+        f.existing.as_mut().unwrap().address = AddressState::Unknown;
         assert_eq!(classify(&f).kind, MeaningKind::ExistingMatched);
         assert_eq!(classify(&f).removal_mode, RemovalMode::Selected);
     }
@@ -818,6 +822,16 @@ impl Outcome {
             (_, Some(failure)) if failure.is_lost_save_folder() => failure.label(),
             (Self::Failed(code), Some(failure)) if code == failure.code() => failure.label(),
             _ => self.label(),
+        }
+    }
+    /// Compact status for a narrow column. Spoken status keeps the full wording.
+    pub fn short_label_for(self, failure: Option<&crate::OperationFailure>) -> &'static str {
+        if self == Self::NoChange
+            && !failure.is_some_and(crate::OperationFailure::is_lost_save_folder)
+        {
+            "Nothing to remove"
+        } else {
+            self.label_for(failure)
         }
     }
     /// Spoken status clause for the accessible row.
@@ -896,7 +910,7 @@ fn failure(code: crate::ErrorCode) -> (&'static str, &'static str) {
         ),
         Malformed => (
             "Damaged email",
-            "This email’s MIME structure is damaged or incomplete, so it can’t be copied safely.",
+            "This email’s structure is damaged or incomplete. No copy was made.",
         ),
         NoSafeCopy => (
             "No safe copy",
@@ -904,7 +918,7 @@ fn failure(code: crate::ErrorCode) -> (&'static str, &'static str) {
         ),
         TrailingContent => (
             "Trailing content",
-            "Data follows the outer closing MIME delimiter, so the email was preserved as supplied.",
+            "This email contains data after the end of its MIME structure. No copy was made.",
         ),
         LimitExceeded => (
             "Too large or complex",
@@ -912,7 +926,7 @@ fn failure(code: crate::ErrorCode) -> (&'static str, &'static str) {
         ),
         ReadFailed | BindFailed => (
             "Can’t be read",
-            "The file couldn’t be read. Check that it still exists and that you have permission to open it.",
+            "The file couldn’t be read. Check that it is still accessible and try again.",
         ),
         SourceNotRegular => (
             "Not a file",
@@ -944,7 +958,7 @@ fn failure(code: crate::ErrorCode) -> (&'static str, &'static str) {
         ),
         StageFailed | WriteFailed => (
             "Couldn’t save copy",
-            "The copy couldn’t be written. Check free space and permissions in the save folder.",
+            "The copy couldn’t be written. Check the save folder and try again.",
         ),
         Internal => (
             "Couldn’t copy",
@@ -1026,7 +1040,12 @@ pub(super) fn operation_explanation(
             {
                 output_not_directory(path, matches!(context, Context::SaveFolderLink(_)))
             } else {
-                output_folder_unavailable(path)
+                let unavailable = output_folder_unavailable(path);
+                if let Some(cause) = failure.native_error().and_then(native_cause) {
+                    format!("{unavailable} {cause}")
+                } else {
+                    unavailable
+                }
             }
         }
         Context::LostSourceFolder(path) => {
@@ -1038,10 +1057,13 @@ pub(super) fn operation_explanation(
         Context::WorkingFolder(path) => working_folder_unavailable(path),
         Context::Discovery(path) => {
             let path = DisplayPath::new(path);
+            let cause = failure.native_error().and_then(native_cause)
+                .unwrap_or("Check that the path is accessible and try again.");
             format!(
-                "Discovery stopped at {path}. The total is incomplete. Check that the path is accessible and try again."
+                "Discovery stopped at {path}. The total is incomplete. {cause}"
             )
         }
+        Context::SharedMirror => "Two selected folders would put copies in the same save folder. Select one of those folders or save copies beside their originals.".into(),
         #[cfg(windows)]
         Context::WindowsPath(crate::fs::PathRefusal::DeviceName) =>
             "Windows reserves this name for a device. Rename the file or select its containing folder.".into(),
@@ -1051,7 +1073,7 @@ pub(super) fn operation_explanation(
         Context::Message(Refusal::HeaderSyntax { line }, Some(section)) => {
             let line = format_count(*line);
             format!(
-                "Line {line} of the headers in MIME part {section} isn’t a valid header, so this email can’t be copied safely."
+                "Line {line} of the headers in MIME part {section} isn’t a valid header. No copy was made."
             )
         }
         Context::Message(refusal, Some(section)) if *refusal != Refusal::MessageTooLarge => {
@@ -1061,7 +1083,7 @@ pub(super) fn operation_explanation(
         Context::Message(Refusal::HeaderSyntax { line }, _) => {
             let line = format_count(*line);
             format!(
-                "Line {line} of this email’s headers isn’t a valid header, so it can’t be copied safely."
+                "Line {line} of this email’s headers isn’t a valid header. No copy was made."
             )
         }
         Context::Message(Refusal::NotEmail, _) => {
@@ -1083,6 +1105,9 @@ pub(super) fn operation_explanation(
             ) || failure.phase() == ErrorPhase::Stage)
                 && let Some(sentence) = failure.native_error().and_then(write_cause)
             {
+                return sentence.into();
+            }
+            if let Some(sentence) = failure.native_error().and_then(native_cause) {
                 return sentence.into();
             }
             if matches!(
@@ -1116,6 +1141,7 @@ pub(super) fn operation_label(
         Context::LostSaveFolder(_) => return "Save folder unavailable",
         Context::LostSourceFolder(_) => return "Source folder unavailable",
         Context::Discovery(_) => return "Discovery incomplete",
+        Context::SharedMirror => return "Save folder conflict",
         #[cfg(windows)]
         Context::WindowsPath(crate::fs::PathRefusal::DeviceName) => return "Reserved device name",
         #[cfg(windows)]
@@ -1575,6 +1601,73 @@ pub fn write_cause(error: &std::io::Error) -> Option<&'static str> {
         return Some("You don’t have permission to save in this folder.");
     }
     None
+}
+fn native_cause(error: &std::io::Error) -> Option<&'static str> {
+    let code = error.raw_os_error()?;
+    #[cfg(unix)]
+    use rustix::io::Errno;
+    let causes: &[(&[i32], &str)] = &[
+        (
+            &[
+                #[cfg(windows)]
+                2,
+                #[cfg(windows)]
+                3,
+                #[cfg(unix)]
+                Errno::NOENT.raw_os_error(),
+            ],
+            "The file or folder could not be found.",
+        ),
+        #[cfg(windows)]
+        (&[123], "This is not a valid Windows path."),
+        #[cfg(windows)]
+        (
+            &[32, 33],
+            "The file is open in another program. Close it and try again.",
+        ),
+        (
+            &[
+                #[cfg(windows)]
+                5,
+                #[cfg(unix)]
+                Errno::ACCESS.raw_os_error(),
+                #[cfg(unix)]
+                Errno::PERM.raw_os_error(),
+            ],
+            "The system denied permission to access this location.",
+        ),
+        (
+            &[
+                #[cfg(windows)]
+                50,
+                #[cfg(unix)]
+                Errno::NOTSUP.raw_os_error(),
+            ],
+            "This location does not support what the tool needs.",
+        ),
+        (
+            &[
+                #[cfg(windows)]
+                53,
+                #[cfg(windows)]
+                67,
+                #[cfg(unix)]
+                Errno::HOSTUNREACH.raw_os_error(),
+                #[cfg(unix)]
+                Errno::NETUNREACH.raw_os_error(),
+            ],
+            "The server or network path could not be reached.",
+        ),
+    ];
+    Some(
+        causes
+            .iter()
+            .find(|(codes, _)| codes.contains(&code))
+            .map_or(
+                "The operation could not be completed at this location. Try again.",
+                |(_, sentence)| *sentence,
+            ),
+    )
 }
 #[cfg(any(windows, test))]
 fn windows_write_cause(code: i32) -> (bool, bool, bool) {

@@ -4,9 +4,9 @@ use crate::{
     AddressState, CleanupReceipt, NamespaceObservation, SyncReceipt, vocabulary::Publication,
 };
 
-/// Both the file and every required namespace operation consistently succeeded.
+/// The file flush succeeded and each namespace request succeeded or was unavailable.
 pub fn synchronized(file: Option<SyncReceipt>, namespace: NamespaceObservation) -> bool {
-    file.is_some_and(SyncReceipt::succeeded) && namespace.succeeded()
+    file.is_some_and(SyncReceipt::succeeded) && namespace.permits_publication()
 }
 /// Qualify observed publication receipts, independently of final readback and errors.
 pub fn publication(
@@ -23,7 +23,7 @@ pub fn publication(
         && synchronized(file, namespace)
         && cleanup.succeeded()
 }
-/// Qualify stable matching existing bytes and their address/synchronization receipts.
+/// Qualify stable matching bytes and their address through read-only observation.
 pub fn existing(
     identity_known: bool,
     bytes_equal: Option<bool>,
@@ -36,5 +36,6 @@ pub fn existing(
         && bytes_equal == Some(true)
         && stable
         && address == AddressState::Verified
-        && synchronized(file, namespace)
+        && file.is_none()
+        && namespace.is_unattempted()
 }

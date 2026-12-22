@@ -85,9 +85,6 @@ pub struct ComparedExisting {
     equal: bool,
 }
 impl ComparedExisting {
-    pub(super) fn sync_file(&self) -> crate::fs::SyncReceipt {
-        self.file.sync_file()
-    }
     /// Original native signature qualified before and after the bounded comparison.
     pub fn signature(&self) -> FileSignature {
         self.file.initial_signature()

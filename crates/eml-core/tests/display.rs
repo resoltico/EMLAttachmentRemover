@@ -7,15 +7,19 @@ use std::{ffi::OsString, path::PathBuf};
 #[test]
 fn display_path_matches_hand_authored_control_and_printable_oracles() {
     let path = Path::new("mail/\n\r\t\u{1b}[31m\u{85}\u{2028}\u{2029}\u{202e}\u{2066}.eml");
-    assert_eq!(
-        DisplayPath::new(path).to_string(),
-        r"mail/<U+000A><U+000D><U+0009><U+001B>[31m<U+0085><U+2028><U+2029><U+202E><U+2066>.eml"
-    );
+    #[cfg(unix)]
+    let expected =
+        r"mail/<U+000A><U+000D><U+0009><U+001B>[31m<U+0085><U+2028><U+2029><U+202E><U+2066>.eml";
+    #[cfg(windows)]
+    let expected =
+        r"mail\<U+000A><U+000D><U+0009><U+001B>[31m<U+0085><U+2028><U+2029><U+202E><U+2066>.eml";
+    assert_eq!(DisplayPath::new(path).to_string(), expected);
     let printable = "mail/日本語/👩\u{200d}💻/a\\b-'\".eml";
-    assert_eq!(
-        DisplayPath::new(Path::new(printable)).to_string(),
-        r#"mail/日本語/👩<U+200D>💻/a\b-'".eml"#
-    );
+    #[cfg(unix)]
+    let expected = r#"mail/日本語/👩<U+200D>💻/a\b-'".eml"#;
+    #[cfg(windows)]
+    let expected = r#"mail\日本語\👩<U+200D>💻\a\b-'".eml"#;
+    assert_eq!(DisplayPath::new(Path::new(printable)).to_string(), expected);
 }
 
 #[test]
@@ -75,6 +79,10 @@ fn display_path_preserves_surrogate_pairs_and_distinguishes_unpaired_units() {
         (vec![0xD801], "<U+D801>"),
         (vec![0xFFFD], "�"),
         ("<U+D800>".encode_utf16().collect(), "<<U+D800>"),
+        (
+            r"C:\ordinary/folder/a.eml".encode_utf16().collect(),
+            r"C:\ordinary\folder\a.eml",
+        ),
         (
             vec![0x43, 0x3A, 0x5C, 0xD83D, 0xDC69, 0x200D, 0xD83D, 0xDCBB],
             "C:\\👩<U+200D>💻",

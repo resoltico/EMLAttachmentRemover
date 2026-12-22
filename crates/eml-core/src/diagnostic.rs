@@ -11,7 +11,7 @@ pub enum ErrorPhase {
     Read,
     /// Pure MIME preparation and independent verification.
     Prepare,
-    /// Existing-copy comparison and resynchronization.
+    /// Existing-copy comparison and address verification.
     Existing,
     /// Private candidate resource creation.
     Stage,
@@ -124,7 +124,6 @@ error_codes! {
     AddressChanged => "ADDRESS_CHANGED", [Address], "The requested address now resolves differently.";
     AddressUnverified => "ADDRESS_UNVERIFIED", [Address], "The requested address could not be qualified.";
     CleanupFailed => "CLEANUP_FAILED", [Admission, Cleanup], "Owned resource cleanup did not complete.";
-    ExistingSyncFailed => "EXISTING_SYNC_FAILED", [Existing], "Existing-copy resynchronization failed.";
     Interrupted => "INTERRUPTED", [Admission, Read, Prepare, Existing, Stage, Write, Sync, Address, Publish], "A started item stopped before its atomic publication edge.";
     OutputFailed => "OUTPUT_FAILED", [Delivery], "Frontend delivery failed and further work must stop.";
 }

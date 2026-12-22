@@ -19,12 +19,12 @@ pub enum AddressState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NamespaceObservation {
     /// Aggregate method/outcome qualified across the counted edge set, retaining
-    /// a failed edge's receipt. A last-edge success alone cannot establish this
-    /// aggregate. None means no synchronization was attempted.
+    /// a failed edge's receipt, or the first unsupported receipt when none failed.
+    /// None means no synchronization was attempted.
     pub receipt: Option<SyncReceipt>,
     /// Number of required ordered operations.
     pub required_edges: u16,
-    /// Successfully completed operations, never more than required_edges.
+    /// Operations settled by success or an unsupported result.
     pub completed_edges: u16,
     /// Failed operation's zero-based index, if one was attempted and failed.
     pub failed_edge_index: Option<u16>,
@@ -34,11 +34,21 @@ pub const MAX_NAMESPACE_EDGES: u16 = 513;
 impl NamespaceObservation {
     /// Whether all required operations consistently succeeded.
     pub fn succeeded(self) -> bool {
+        self.all_edges_completed() && self.receipt.is_some_and(SyncReceipt::succeeded)
+    }
+
+    pub(crate) fn permits_publication(self) -> bool {
+        self.all_edges_completed()
+            && self
+                .receipt
+                .is_some_and(|receipt| receipt.succeeded() || receipt.namespace_unsupported())
+    }
+
+    fn all_edges_completed(self) -> bool {
         self.required_edges > 0
             && self.required_edges <= MAX_NAMESPACE_EDGES
             && self.completed_edges == self.required_edges
             && self.failed_edge_index.is_none()
-            && self.receipt.is_some_and(SyncReceipt::succeeded)
     }
     /// Whether no namespace operation was required or attempted.
     pub fn is_unattempted(self) -> bool {
@@ -144,8 +154,8 @@ impl CreatedCopy {
         &self.0
     }
 }
-/// Successful existing-copy qualification, privately constructed after real sync
-/// and address checks. Byte comparison alone cannot construct this value.
+/// Successful existing-copy qualification, privately constructed after read-only
+/// comparison and address checks.
 #[derive(Debug)]
 pub struct ExistingCopy(ExistingObservation);
 impl ExistingCopy {
@@ -358,7 +368,7 @@ pub enum ItemResult<'a> {
     NoChange(NoChange),
     /// Qualified new publication.
     Created(CreatedCopy, MessageMetadata<'a>),
-    /// Qualified byte-identical resynchronized existing copy.
+    /// Qualified byte-identical existing copy.
     UpToDate(ExistingCopy, MessageMetadata<'a>),
     /// Verified read-only plan.
     Planned(PlannedCopy<'a>),
@@ -718,8 +728,28 @@ mod tests {
         publication.namespace_sync.completed_edges = 514;
         assert!(CreatedCopy::qualify(publication).is_err());
     }
+
     #[test]
-    fn byte_equality_does_not_qualify_existing_without_sync_and_address() {
+    fn publication_qualifies_when_namespace_flush_is_unavailable() {
+        let mut publication = published();
+        let unsupported = SyncReceipt {
+            method: crate::SyncMethod::FlushFileBuffers,
+            state: crate::SyncState::Unsupported,
+            native_code: Some(1),
+        };
+        publication.namespace_sync.receipt = Some(unsupported);
+        assert!(CreatedCopy::qualify(publication).is_ok());
+
+        let mut publication = published();
+        publication.namespace_sync.receipt = Some(SyncReceipt {
+            state: crate::SyncState::Failed,
+            native_code: Some(5),
+            ..unsupported
+        });
+        assert!(CreatedCopy::qualify(publication).is_err());
+    }
+    #[test]
+    fn existing_copy_requires_identity_stable_equal_bytes_and_a_verified_address() {
         let observed = ExistingObservation {
             identity: Some(Identity::Posix {
                 device: 1,
@@ -728,8 +758,8 @@ mod tests {
             bytes_equal: Some(true),
             stable: true,
             address: AddressState::Verified,
-            file_sync: Some(success()),
-            namespace_sync: complete_namespace(),
+            file_sync: None,
+            namespace_sync: NamespaceObservation::unattempted(),
         };
         assert!(ExistingCopy::qualify(observed.clone()).is_ok());
         for missing in 0..9 {
@@ -738,9 +768,9 @@ mod tests {
                 0 => copy.bytes_equal = None,
                 1 => copy.stable = false,
                 2 => copy.address = AddressState::NotChecked,
-                3 => copy.file_sync = None,
+                3 => copy.file_sync = Some(success()),
                 4 => copy.namespace_sync.failed_edge_index = Some(0),
-                5 => copy.namespace_sync.required_edges = 0,
+                5 => copy.namespace_sync.required_edges = 1,
                 6 => copy.identity = None,
                 7 => copy.bytes_equal = Some(false),
                 _ => {

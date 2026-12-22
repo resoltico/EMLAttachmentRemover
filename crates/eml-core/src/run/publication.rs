@@ -15,9 +15,6 @@ pub(super) struct PublicationChecks {
     #[cfg(test)]
     pub(super) read_existing:
         fn(&DestinationPlan<'_>, &BoundFile, &mut [u8], u64) -> std::io::Result<usize>,
-    #[cfg(test)]
-    pub(super) existing_file_sync:
-        fn(&DestinationPlan<'_>, &crate::ComparedExisting) -> crate::fs::SyncReceipt,
     pub(super) filesystem: fn(&BoundDirectory) -> u64,
     pub(super) probe: fn(&BoundDirectory, &RunControl) -> Result<(), OperationFailure>,
     pub(super) mount_access:
@@ -42,8 +39,6 @@ impl Default for PublicationChecks {
             after_destination_sync: |_, _| {},
             #[cfg(test)]
             read_existing: |_, file, buffer, offset| file.read_at(buffer, offset),
-            #[cfg(test)]
-            existing_file_sync: |_, compared| compared.sync_file(),
             filesystem: |directory| directory.identity().filesystem(),
             probe: probe_destination,
             mount_access: BoundDirectory::publication_mount_access,
@@ -558,7 +553,7 @@ fn reconcile_winner<'a>(
         });
     let mut result = match inspected {
         Ok(Inspection::Matching(matched)) => {
-            resynchronize_item(plan, index, source, *matched, context, control, data)
+            settle_existing(plan, index, source, &matched, context, control, data)
         }
         Ok(Inspection::Missing(_)) => {
             return ItemResult::Failed(new_copy_failure(
@@ -576,7 +571,7 @@ fn reconcile_winner<'a>(
         }
         Err(item) => ItemResult::Failed(item),
     };
-    // A matched winner has a complete mirror, so resynchronizing it creates no edges to clean up.
+    // Observing a matching winner creates no entries to clean up.
     if let ItemResult::Failed(item) = &mut result
         && let FailureEffect::NotPublished {
             cleanup: receipt, ..
