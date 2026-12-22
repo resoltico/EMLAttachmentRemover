@@ -176,28 +176,37 @@ fn fat_identity(file: &File) -> io::Result<Identity> {
         return Err(io::Error::last_os_error());
     }
     let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-    if index == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "FAT volume did not supply a usable file index",
-        ));
-    }
     // A legacy serial alone is not a unique volume identifier. Require a local
     // volume GUID for the same handle. This also excludes SMB filesystem labels.
     let name = final_path(file, VOLUME_NAME_GUID | FILE_NAME_OPENED)?;
-    let volume = volume_guid(&name).ok_or_else(|| {
+    let (volume, root) = volume_guid(&name).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::Unsupported,
             "FAT volume GUID could not be established",
         )
     })?;
+    // The local volume root has no directory entry and can report index zero.
+    // Accept zero only when the held native directory is that exact volume root.
+    if index == 0 && !(root && info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "FAT volume did not supply a usable file index",
+        ));
+    }
     Ok(Identity::WindowsFat { volume, index })
 }
 
-fn volume_guid(name: &[u16]) -> Option<u128> {
+fn volume_guid(name: &[u16]) -> Option<(u128, bool)> {
     const PREFIX: &str = r"\\?\Volume{";
-    let header = String::from_utf16(name.get(..PREFIX.len() + 38)?).ok()?;
-    let text = header.strip_prefix(PREFIX)?.strip_suffix("}\\")?;
+    let (header, tail) = name.split_at_checked(PREFIX.len() + 37)?;
+    const SEPARATOR: u16 = b'\\' as u16;
+    let root = match tail {
+        [] | [SEPARATOR] => true,
+        [SEPARATOR, ..] => false,
+        _ => return None,
+    };
+    let header = String::from_utf16(header).ok()?;
+    let text = header.strip_prefix(PREFIX)?.strip_suffix('}')?;
     if !text.bytes().enumerate().all(|(offset, byte)| {
         if matches!(offset, 8 | 13 | 18 | 23) {
             byte == b'-'
@@ -210,6 +219,7 @@ fn volume_guid(name: &[u16]) -> Option<u128> {
     u128::from_str_radix(&text.replace('-', ""), 16)
         .ok()
         .filter(|&value| value != 0)
+        .map(|volume| (volume, root))
 }
 
 fn basic(file: &File) -> io::Result<FILE_BASIC_INFO> {
@@ -623,8 +633,17 @@ fn volume_guid_requires_a_local_guid_prefix_and_ignores_path_units() {
     let parse = |text: &str| volume_guid(&text.encode_utf16().collect::<Vec<_>>());
     assert_eq!(
         parse(r"\\?\Volume{04e07369-0000-0000-0000-010000000000}\file"),
-        Some(0x04e07369_0000_0000_0000_010000000000),
+        Some((0x04e07369_0000_0000_0000_010000000000, false)),
     );
+    for root in [
+        r"\\?\Volume{04e07369-0000-0000-0000-010000000000}",
+        r"\\?\Volume{04e07369-0000-0000-0000-010000000000}\",
+    ] {
+        assert_eq!(
+            parse(root),
+            Some((0x04e07369_0000_0000_0000_010000000000, true))
+        );
+    }
     for path in [
         r"\\?\UNC\server\folder\file",
         r"\\?\Volume{00000000-0000-0000-0000-000000000000}\file",
