@@ -1,4 +1,4 @@
-Remove identifiable attachments from EML messages.
+Remove attachments from EML messages.
 Preserve message content and originals.
 
 Usage: emlattachmentremover [OPTIONS] [PATH]...

@@ -50,7 +50,7 @@ pub const CLI_NAME: &str = "emlattachmentremover";
 pub const DISPLAY_NAME: &str = "EML Attachment Remover";
 /// Shared description of the product's message and original-preservation capability.
 pub const PURPOSE: &str =
-    "Remove identifiable attachments from EML messages.\nPreserve message content and originals.";
+    "Remove attachments from EML messages.\nPreserve message content and originals.";
 /// Project source and documentation.
 pub const WEBSITE: &str = "https://github.com/resoltico/EMLAttachmentRemover";
 
