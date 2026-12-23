@@ -566,7 +566,7 @@ fn refused_namespaces_are_not_opened_and_do_not_suppress_a_walk() {
 }
 
 #[test]
-fn missing_explicit_path_fails_independently_but_an_unknown_root_prevents_copies() {
+fn missing_paths_and_symlink_loops_fail_independently_of_other_copies() {
     let root = root();
     fs::write(root.path().join("a.eml"), INPUT).unwrap();
     let copy = root.path().join("a.attachments-removed.eml");
@@ -581,19 +581,18 @@ fn missing_explicit_path_fails_independently_but_an_unknown_root_prevents_copies
         )
         .unwrap();
         assert_eq!(outcome.result(), RunResult::Failure);
-        assert!(!outcome.collection_complete());
-        assert_eq!(
-            outcome.run_error().unwrap().code(),
-            ErrorCode::InputAdmissionFailed
-        );
+        assert!(outcome.collection_complete());
+        assert!(outcome.run_error().is_none());
         assert_eq!(outcome.counts().failed(), 1);
-        assert_eq!(outcome.counts().not_processed(), 1);
-        assert_eq!(sink.items.len(), 1);
+        assert_eq!(outcome.counts().not_processed(), 0);
+        assert_eq!(outcome.counts().created(), 1);
+        assert_eq!(sink.items.len(), 2);
         assert_eq!(
-            sink.items[0].code,
+            sink.items[1].code,
             Some((ErrorCode::ReadFailed, ErrorPhase::Admission))
         );
-        assert!(!copy.exists());
+        assert_eq!(fs::read(&copy).unwrap(), GOLDEN);
+        fs::remove_file(&copy).unwrap();
         assert_eq!(fs::read(root.path().join("a.eml")).unwrap(), INPUT);
         fs::remove_file(root.path().join("loop.eml")).unwrap();
     }
