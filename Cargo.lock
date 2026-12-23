@@ -1234,6 +1234,7 @@ dependencies = [
  "unicode-case-mapping",
  "unicode-general-category",
  "unicode-normalization",
+ "unicode-segmentation",
  "windows-sys 0.101.0",
 ]
 

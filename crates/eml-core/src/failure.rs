@@ -37,6 +37,7 @@ pub(super) enum FailureContext {
     DepthLimit,
     Message(Refusal, Option<String>),
     SaveFolder(PathBuf),
+    UnsupportedSaveFolder(PathBuf),
     SaveFolderLink(PathBuf),
     LostSaveFolder(PathBuf),
     LostSourceFolder(PathBuf),
@@ -226,6 +227,22 @@ impl OperationFailure {
     pub(super) fn for_save_folder(mut self, path: PathBuf) -> Self {
         self.context = FailureContext::SaveFolder(path);
         self
+    }
+    pub(super) fn unsupported_save_folder(path: PathBuf) -> Self {
+        let mut failure = Self::new(
+            ErrorCode::DestinationUnsupported,
+            ErrorPhase::Admission,
+            "Save folder filesystem lacks no-replace renames",
+        );
+        failure.context = FailureContext::UnsupportedSaveFolder(path);
+        failure
+    }
+    /// Directory whose observed capabilities preclude publishing new copies.
+    pub fn unsupported_save_folder_path(&self) -> Option<&std::path::Path> {
+        match &self.context {
+            FailureContext::UnsupportedSaveFolder(path) => Some(path),
+            _ => None,
+        }
     }
     pub(super) fn for_output_binding(mut self, path: PathBuf, link: bool) -> Self {
         self.context = if link {

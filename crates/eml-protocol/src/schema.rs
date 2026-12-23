@@ -279,6 +279,12 @@ record! { /// One leftover staging file observed in a planned output directory.
 record! { /// Observed residual staging files in one directory.
     ResidueRecord {directory:ReportPathRecord,count:u32,paths:Vec<ResidualFileRecord>}
 }
+record! { /// One save directory whose filesystem cannot safely publish copies.
+    FolderRefusalRecord {ordinal:u32,directory:ReportPathRecord,error:RunErrorRecord,count:u32}
+}
+record! { /// An unattempted discovery position affected by a folder refusal.
+    FolderRefusedSourceRecord {ordinal:u32,index:u32,source:ReportPathRecord}
+}
 /// Current event records. Unknown event kinds and versions are refused.
 #[derive(Clone, Debug, Serialize)]
 #[cfg_attr(any(test, feature = "decode"), derive(Deserialize))]
@@ -296,6 +302,10 @@ pub enum EventRecord {
     KeptDetail(KeptDetailRecord),
     /// Leftover temporary files observed in one directory.
     Residue(ResidueRecord),
+    /// One reason all the following source positions could not start.
+    FolderRefusal(Box<FolderRefusalRecord>),
+    /// One position associated with the preceding folder refusal.
+    FolderRefusedSource(FolderRefusedSourceRecord),
     /// Closing summary.
     Summary(Box<SummaryRecord>),
 }
@@ -378,8 +388,27 @@ pub fn decode_record(bytes: &[u8]) -> Result<EventRecord, serde_json::Error> {
         {
             return Err(wire_error("Inconsistent residual file counts"));
         }
+        EventRecord::FolderRefusal(folder) => {
+            if folder.ordinal == 0
+                || folder.count == 0
+                || folder.count as usize > eml_core::MAX_COLLECTED_ITEMS
+                || folder.error.code != eml_core::ErrorCode::DestinationUnsupported.as_str()
+                || folder.error.phase != eml_core::ErrorPhase::Admission
+                || folder.error.section.value().is_some()
+            {
+                return Err(wire_error("Invalid save-folder refusal"));
+            }
+            validate_mime_limit(&folder.error.code, &folder.error.limit)?;
+        }
+        EventRecord::FolderRefusedSource(source)
+            if source.ordinal == 0 || source.index as usize >= eml_core::MAX_COLLECTED_ITEMS =>
+        {
+            return Err(wire_error("Invalid folder-refused source position"));
+        }
         EventRecord::Start(start)
-            if start.run.ordinal == 0 || start.check != (start.run.kind == RunKind::Check) =>
+            if start.run.ordinal == 0
+                || start.check != (start.run.kind == RunKind::Check)
+                || start.total as usize > eml_core::MAX_COLLECTED_ITEMS =>
         {
             return Err(wire_error("Inconsistent run description"));
         }
@@ -473,6 +502,9 @@ struct RunValidation {
     current: Option<StartRecord>,
     details: Option<PendingDetails>,
     last_index: Option<u32>,
+    claimed_positions: Vec<bool>,
+    folder_ordinal: u32,
+    folder_sources_left: u32,
     counts: CountRecord,
     runs: u32,
 }
@@ -504,10 +536,13 @@ impl RunValidation {
                     not_processed: start.total,
                     ..CountRecord::default()
                 };
+                self.claimed_positions = vec![false; start.total as usize];
                 self.current = Some(start);
                 self.last_index = None;
+                self.folder_ordinal = 0;
+                self.folder_sources_left = 0;
             }
-            EventRecord::Item(item) if self.complete_details() => {
+            EventRecord::Item(item) if self.folder_ordinal == 0 && self.complete_details() => {
                 let start = self
                     .current
                     .as_ref()
@@ -518,6 +553,7 @@ impl RunValidation {
                     return Err(wire_error("Item outside the discovered inventory order"));
                 }
                 self.last_index = Some(item.index);
+                self.claimed_positions[item.index as usize] = true;
                 let count = match item.outcome {
                     ItemOutcomeRecord::NoChange(_) => Some(&mut self.counts.no_change),
                     ItemOutcomeRecord::Created(_) => Some(&mut self.counts.created),
@@ -587,10 +623,43 @@ impl RunValidation {
                     return Err(wire_error("Kept detail outside item order"));
                 }
             }
-            EventRecord::Residue(_) if self.current.is_some() && self.complete_details() => {
+            EventRecord::Residue(_)
+                if self.current.is_some()
+                    && self.folder_ordinal == 0
+                    && self.complete_details() =>
+            {
                 self.details = None;
             }
-            EventRecord::Summary(summary) if self.current.is_some() && self.complete_details() => {
+            EventRecord::FolderRefusal(folder)
+                if self.current.is_some()
+                    && self.complete_details()
+                    && self.folder_sources_left == 0
+                    && folder.ordinal == self.folder_ordinal + 1 =>
+            {
+                if folder.count > self.counts.not_processed {
+                    return Err(wire_error("Folder refusal exceeds unprocessed work"));
+                }
+                self.details = None;
+                self.folder_ordinal = folder.ordinal;
+                self.folder_sources_left = folder.count;
+            }
+            EventRecord::FolderRefusedSource(source)
+                if self.folder_sources_left > 0 && source.ordinal == self.folder_ordinal =>
+            {
+                let position = self
+                    .claimed_positions
+                    .get_mut(source.index as usize)
+                    .ok_or_else(|| wire_error("Folder-refused source outside the inventory"))?;
+                if std::mem::replace(position, true) {
+                    return Err(wire_error("Folder-refused source already has a claim"));
+                }
+                self.folder_sources_left -= 1;
+            }
+            EventRecord::Summary(summary)
+                if self.current.is_some()
+                    && self.folder_sources_left == 0
+                    && self.complete_details() =>
+            {
                 let start = self.current.take().expect("start checked above");
                 if self.counts != summary.counts
                     || start.collection_complete != summary.collection_complete
@@ -598,6 +667,14 @@ impl RunValidation {
                     return Err(wire_error(
                         "Summary disagrees with discovered and emitted work",
                     ));
+                }
+                let folder_result = if summary.interrupted {
+                    ResultValue::Interrupted
+                } else {
+                    ResultValue::Failure
+                };
+                if self.folder_ordinal != 0 && summary.result != folder_result {
+                    return Err(wire_error("Summary result disagrees with folder refusals"));
                 }
                 self.details = None;
                 self.runs += 1;

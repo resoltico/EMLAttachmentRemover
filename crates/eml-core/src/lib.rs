@@ -29,10 +29,10 @@ pub use existing_copy::{
 #[cfg(any(unix, windows))]
 pub use outcome::{
     AddressState, Counts, CreatedCopy, DeliveryFailure, DeliveryPhase, Event, EventSink,
-    ExistingCopy, ExistingObservation, FailureEffect, ItemEvent, ItemFailure, ItemOutcome,
-    KnownSource, MAX_NAMESPACE_EDGES, MessageMetadata, NamespaceObservation, NoChange, PlanAction,
-    PlannedCopy, ProblemClass, PublishedCopy, ReportPath, RunOutcome, RunResult, RunStart,
-    UnknownPublication,
+    ExistingCopy, ExistingObservation, FailureEffect, FolderRefusal, ItemEvent, ItemFailure,
+    ItemOutcome, KnownSource, MAX_NAMESPACE_EDGES, MessageMetadata, NamespaceObservation, NoChange,
+    PlanAction, PlannedCopy, ProblemClass, PublishedCopy, ReportPath, RunOutcome, RunResult,
+    RunStart, UnknownPublication,
 };
 #[cfg(any(unix, windows))]
 pub use run::{

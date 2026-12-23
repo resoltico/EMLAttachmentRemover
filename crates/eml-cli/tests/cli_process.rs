@@ -1879,6 +1879,32 @@ fn malformed_headers_report_the_failing_direct_or_forwarded_section() {
 }
 
 #[test]
+fn long_status_rows_keep_both_absolute_paths_on_separate_lines() {
+    let root = root();
+    let folder = root.path().join("long-folder-".repeat(10));
+    fs::create_dir(&folder).unwrap();
+    let source = folder.join("mail.eml");
+    let destination = folder.join("mail.attachments-removed.eml");
+    fs::write(&source, INPUT).unwrap();
+    let source = source.to_str().unwrap();
+    let destination = destination.to_str().unwrap();
+    let result = invoke(root.path(), &["--check", "--", source], None);
+    assert!(result.status.success());
+    let output = String::from_utf8(result.stdout).unwrap();
+    let row = output
+        .lines()
+        .find(|line| line.starts_with("Ready"))
+        .unwrap();
+    assert!(row.ends_with(source), "{output}");
+    assert!(
+        output
+            .lines()
+            .any(|line| line.trim_start().starts_with(&format!("→ {destination}"))),
+        "{output}"
+    );
+}
+
+#[test]
 fn directory_at_copy_name_is_described_as_an_existing_entry() {
     let root = root();
     fs::write(root.path().join("mail.eml"), INPUT).unwrap();
@@ -1892,6 +1918,13 @@ fn directory_at_copy_name_is_described_as_an_existing_entry() {
         "{output}"
     );
     assert!(!output.contains("different file"), "{output}");
+    assert!(
+        output
+            .lines()
+            .any(|line| line.contains("mail.eml") && line.contains("1 attachment")),
+        "{output}"
+    );
+    assert!(!output.contains("report.pdf"), "{output}");
 
     let result = invoke(root.path(), &["--format", "json", "--", "mail.eml"], None);
     assert_eq!(result.status.code(), Some(1));

@@ -177,10 +177,19 @@ fn rows<C>(batch: &Batch<C>) -> Vec<Row> {
         };
         handle.with_report(|report| {
             if !previous && let Some(start) = report.start() {
+                let blocked: std::collections::HashSet<_> = report
+                    .summary()
+                    .into_iter()
+                    .flat_map(crate::RunOutcome::folder_refusals)
+                    .flat_map(|refusal| &refusal.items)
+                    .map(|item| item.index)
+                    .collect();
                 for source in start.known.iter() {
                     let key = source.native.clone();
                     order.insert(key.clone(), (kind, source.index));
-                    let status = if kind == Kind::Create {
+                    let status = if blocked.contains(&source.index) {
+                        RowStatus::WaitingForSaveFolder
+                    } else if kind == Kind::Create {
                         if batch.state() == State::Removing && report.copying == Some(source.index)
                         {
                             RowStatus::Copying
@@ -329,6 +338,7 @@ fn banner<C>(batch: &Batch<C>) -> String {
     }
     if batch.review_changed {
         return match run_failure(batch) {
+            Some(error) if error.unsupported_save_folder_path().is_some() => error.explanation(),
             Some(error) => format!("{} {}", crate::catalog::REVIEW_CHANGED, error.explanation()),
             None => crate::catalog::REVIEW_CHANGED.into(),
         };
@@ -347,7 +357,17 @@ fn banner<C>(batch: &Batch<C>) -> String {
     {
         return crate::catalog::RUN_INCOMPLETE.into();
     }
-    String::new()
+    slot.report.as_ref().map_or_else(String::new, |handle| {
+        handle.with_report(|report| {
+            report
+                .summary()
+                .into_iter()
+                .flat_map(crate::RunOutcome::folder_refusals)
+                .map(|refusal| refusal.error.explanation())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+    })
 }
 
 /// Label of the action that renews a save-folder review.

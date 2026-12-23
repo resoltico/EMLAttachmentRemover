@@ -1123,6 +1123,10 @@ pub(crate) fn operation_explanation(
             let path = DisplayPath::new(path);
             format!("The run couldn’t confirm that the save folder {path} is outside the selected source trees.")
         }
+        Context::UnsupportedSaveFolder(path) => {
+            let path = DisplayPath::new(path);
+            format!("The drive for {path} can’t save copies safely because it doesn’t support no-overwrite renames. Save the copies to another drive, then copy them across.")
+        }
         Context::SaveFolder(path) | Context::SaveFolderLink(path) => failure.native_error().map_or_else(
             || output_folder_unavailable(path),
             |error| output_binding_error(path, error, matches!(context, Context::SaveFolderLink(_))),

@@ -25,9 +25,10 @@ operational paths. [Input and execution limits](architecture.md#execution)
 ## Events
 
 The CLI streams one `start`, item records with their detail when requested,
-optional residual-file observations and a terminal `summary`. A saved desktop
-batch prepends `batch` and concatenates the complete observed run streams in
-order. The `batch.runs` count equals the number of complete streams. Every
+optional residual-file observations, optional save-folder refusal groups and a
+terminal `summary`. A saved desktop batch prepends `batch` and concatenates the
+complete observed run streams in order. The `batch.runs` count equals the number
+of complete streams. Every
 `start.run` has a `kind` of `check`, `create` or `continue` and a one-based
 `ordinal`. A standalone CLI run has ordinal one.
 
@@ -39,6 +40,8 @@ order. The `batch.runs` count equals the number of complete streams. Every
 | `removal_detail` | `index`, `offset`, `part` |
 | `kept_detail` | `index`, `offset`, `part` |
 | `residue` | `directory`, `count`, `paths` |
+| `folder_refusal` | `ordinal`, `directory`, `error`, `count` |
+| `folder_refused_source` | `ordinal`, `index`, `source` |
 | `summary` | `counts`, `interrupted`, `collection_complete`, `run_error`, `additional_folder_loss`, `result` |
 
 | `outcome` | Additional item fields |
@@ -70,6 +73,16 @@ and class. Omitted values count entries the stream did not deliver, including
 when bounded detail is exhausted. Aggregate counts remain exact. A residue
 record gives the count observed for a planned directory and up to 64 paths with
 byte lengths. Residue is reported without deleting it.
+
+When a save directory cannot safely publish copies, one `folder_refusal`
+record reports its path and `DESTINATION_UNSUPPORTED` admission diagnostic.
+Each group has a one-based `ordinal` within the run and is followed by exactly
+`count` `folder_refused_source` records with that ordinal. Each group has at
+least one source. The record gives each source's original discovery index and
+path. These positions have
+no `item` record and count toward `not_processed`. Groups follow any item,
+detail and residue records, so their indices can precede settled item indices.
+Any folder refusal makes the summary result `failure` or `interrupted`.
 
 `skipped` contains `hidden`, `link`, `reserved_name` and `other_extension` from
 walked directories. `counts` includes `created`, `verified`, `planned`,

@@ -3,6 +3,7 @@ use std::{
     fmt::{self, Write},
     path::Path,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Human display of a native path, preserving printable Unicode and exposing
 /// invalid native units: Unix bytes as `<0xFF>`, unpaired UTF-16 as `<U+D800>`.
@@ -42,6 +43,7 @@ impl fmt::Display for DisplayPath<'_> {
 pub struct DisplayText<'a> {
     bytes: &'a [u8],
     malformed: &'a [std::ops::Range<usize>],
+    limit: Option<usize>,
 }
 impl<'a> DisplayText<'a> {
     /// Borrow untrusted Unicode text for human presentation.
@@ -54,6 +56,7 @@ impl<'a> DisplayText<'a> {
         Self {
             bytes,
             malformed: &[],
+            limit: None,
         }
     }
     /// Borrow a filename together with the spans rejected by its decoder.
@@ -61,11 +64,18 @@ impl<'a> DisplayText<'a> {
         Self {
             bytes: filename.as_bytes(),
             malformed: filename.malformed_ranges(),
+            limit: None,
         }
     }
-}
-impl fmt::Display for DisplayText<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+
+    /// Bound the rendered text, including any ellipsis, in Unicode characters.
+    /// A shortened value ends at a grapheme boundary.
+    pub fn with_character_limit(mut self, limit: usize) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    fn write_text(&self, formatter: &mut impl Write) -> fmt::Result {
         let mut start = 0;
         for range in self.malformed {
             write_bytes(&self.bytes[start..range.start], formatter)?;
@@ -78,7 +88,53 @@ impl fmt::Display for DisplayText<'_> {
     }
 }
 
-fn write_bytes(bytes: &[u8], formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl fmt::Display for DisplayText<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Some(limit) = self.limit else {
+            return self.write_text(formatter);
+        };
+        let mut rendered = String::new();
+        self.write_text(&mut rendered)?;
+        if rendered.chars().nth(limit).is_none() {
+            return formatter.write_str(&rendered);
+        }
+        if limit == 0 {
+            return Ok(());
+        }
+        let mut remaining = limit - 1;
+        let mut end = 0;
+        let mut graphemes = rendered.grapheme_indices(true).peekable();
+        while let Some((start, grapheme)) = graphemes.next() {
+            let mut unit_end = start + grapheme.len();
+            // Escape markers and doubled less-than signs stay intact.
+            let tail = &rendered[start..];
+            let escape_end = if tail.starts_with("<<") {
+                start + 2
+            } else if tail.starts_with('<') {
+                start + tail.find('>').map_or(grapheme.len(), |index| index + 1)
+            } else {
+                unit_end
+            };
+            while let Some(&(offset, next)) = graphemes.peek() {
+                if offset >= escape_end {
+                    break;
+                }
+                graphemes.next();
+                unit_end = offset + next.len();
+            }
+            let Some(left) = remaining.checked_sub(rendered[start..unit_end].chars().count())
+            else {
+                break;
+            };
+            remaining = left;
+            end = unit_end;
+        }
+        formatter.write_str(&rendered[..end])?;
+        formatter.write_char('…')
+    }
+}
+
+fn write_bytes(bytes: &[u8], formatter: &mut impl Write) -> fmt::Result {
     for chunk in bytes.utf8_chunks() {
         for character in chunk.valid().chars() {
             display_character(character, formatter)?;
@@ -90,7 +146,7 @@ fn write_bytes(bytes: &[u8], formatter: &mut fmt::Formatter<'_>) -> fmt::Result 
     Ok(())
 }
 
-fn display_character(character: char, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+fn display_character(character: char, formatter: &mut impl Write) -> fmt::Result {
     use unicode_general_category::{GeneralCategory, get_general_category};
     if character == '<' {
         formatter.write_str("<<")
@@ -104,5 +160,29 @@ fn display_character(character: char, formatter: &mut fmt::Formatter<'_>) -> fmt
         write!(formatter, "<U+{:04X}>", u32::from(character))
     } else {
         formatter.write_char(character)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DisplayText;
+
+    #[test]
+    fn name_limit_respects_graphemes_and_preserves_escapes() {
+        for (text, limit, expected) in [
+            ("abcde\u{301}rest", 6, "abcd…"),
+            ("abcde\u{301}rest", 7, "abcde\u{301}…"),
+            ("ab\r\nrest", 7, "ab…"),
+            ("a<\u{301}rest", 4, "a…"),
+            ("a<\u{301}rest", 5, "a<<\u{301}…"),
+            ("abc", 3, "abc"),
+        ] {
+            assert_eq!(
+                DisplayText::new(text)
+                    .with_character_limit(limit)
+                    .to_string(),
+                expected
+            );
+        }
     }
 }

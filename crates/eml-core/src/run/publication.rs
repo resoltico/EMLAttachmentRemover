@@ -20,6 +20,7 @@ pub(super) struct PublicationChecks {
     pub(super) mount_access:
         fn(&BoundDirectory) -> std::io::Result<crate::fs::PublicationCapability>,
     pub(super) capability: fn(&BoundDirectory) -> std::io::Result<crate::fs::PublicationCapability>,
+    pub(super) unsupported_folder: Option<fn(&BoundDirectory) -> bool>,
     pub(super) entry_creation_access:
         fn(&BoundDirectory, EntryToCreate) -> std::io::Result<crate::fs::PublicationCapability>,
 }
@@ -43,6 +44,15 @@ impl Default for PublicationChecks {
             probe: probe_destination,
             mount_access: BoundDirectory::publication_mount_access,
             capability: BoundDirectory::publication_capability,
+            #[cfg(target_os = "macos")]
+            unsupported_folder: Some(|directory| {
+                matches!(
+                    directory.publication_capability(),
+                    Ok(crate::fs::PublicationCapability::Unsupported)
+                )
+            }),
+            #[cfg(not(target_os = "macos"))]
+            unsupported_folder: None,
             entry_creation_access: BoundDirectory::entry_creation_access,
         }
     }

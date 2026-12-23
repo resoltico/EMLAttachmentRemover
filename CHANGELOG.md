@@ -12,6 +12,8 @@
 
 - Copies include a removal note that names the removed attachments and records SHA-256 values when their contents can be decoded.
 - Check shows attachments and the expected copy size. Reports explain kept attachments, referenced files that cannot be shown, copy size changes and leftover temporary files.
+- CLI attachment names use up to 120 characters, long status rows wrap before the destination, and failures show counts when known.
+- Check and Create report an unsupported save folder once and skip emails that would need a new copy there.
 - The app shows how many emails it is rechecking before it starts saving copies.
 - Use **Check Again** after restoring a missing save folder. The app keeps the attachment facts on screen while recovering the batch.
 - Save Report exports a complete desktop batch, including runs before Continue. Start Over prompts when a copy-making run has an unsaved report. [Protocol](docs/protocol.md)

@@ -3,9 +3,9 @@
 use crate::records::*;
 use eml_core::{
     AddressState, AdmissionLimit, CleanupReceipt, CleanupState, Counts, Event, ExistingObservation,
-    FailureEffect, Identity, ItemEvent, ItemOutcome, KeptPart, MessageMetadata, MimeBound,
-    NamespaceObservation, OperationFailure, PlanAction, PublishedCopy, RemovedPart, RunOutcome,
-    RunStart, SyncMethod, SyncReceipt, SyncState,
+    FailureEffect, FolderRefusal, Identity, ItemEvent, ItemOutcome, KeptPart, KnownSource,
+    MessageMetadata, MimeBound, NamespaceObservation, OperationFailure, PlanAction, PublishedCopy,
+    RemovedPart, RunOutcome, RunStart, SyncMethod, SyncReceipt, SyncState,
 };
 use std::fmt::Write as _;
 use std::io;
@@ -495,6 +495,37 @@ pub(super) fn write_residue(
                     bytes: file.bytes,
                 })
                 .collect(),
+        }),
+    )
+}
+
+pub(super) fn write_folder_refusal(
+    writer: &mut impl io::Write,
+    ordinal: u32,
+    refusal: &FolderRefusal,
+) -> serde_json::Result<()> {
+    write_ascii(
+        writer,
+        &EventRecord::FolderRefusal(Box::new(FolderRefusalRecord {
+            ordinal,
+            directory: ReportPathRecord::encode(&refusal.directory, &refusal.directory),
+            error: run_error(&refusal.error),
+            count: count(refusal.items.len()),
+        })),
+    )
+}
+
+pub(super) fn write_folder_refused_source(
+    writer: &mut impl io::Write,
+    ordinal: u32,
+    source: &KnownSource,
+) -> serde_json::Result<()> {
+    write_ascii(
+        writer,
+        &EventRecord::FolderRefusedSource(FolderRefusedSourceRecord {
+            ordinal,
+            index: count(source.index),
+            source: ReportPathRecord::encode(&source.native, &source.display),
         }),
     )
 }

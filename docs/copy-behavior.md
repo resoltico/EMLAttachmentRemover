@@ -74,7 +74,10 @@ folders and conflicting existing outputs are checked by native identity.
 
 On macOS, FAT32 and exFAT cannot serve as Create destinations because they lack
 the no-replace rename primitive. They can still hold the originals when the save
-folder is on a supported filesystem.
+folder is on a supported filesystem. Check and Create report a save folder
+once when admission can establish that it lacks this primitive. Emails whose
+copies are missing there remain unprocessed. Existing copies still qualify by
+the usual read-only checks, and other save folders remain eligible.
 
 ## Limits
 

@@ -206,6 +206,17 @@ impl<W: Write> EventSink for JsonSink<W> {
                     for residue in summary.residue() {
                         self.deliver(|buffer| event::write_residue(buffer, residue))?;
                     }
+                    for (index, refusal) in summary.folder_refusals().iter().enumerate() {
+                        let ordinal = event::count(index + 1);
+                        self.deliver(|buffer| {
+                            event::write_folder_refusal(buffer, ordinal, refusal)
+                        })?;
+                        for source in &refusal.items {
+                            self.deliver(|buffer| {
+                                event::write_folder_refused_source(buffer, ordinal, source)
+                            })?;
+                        }
+                    }
                     self.deliver(|buffer| {
                         event::write_json(
                             buffer,

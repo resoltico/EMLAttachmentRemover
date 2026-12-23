@@ -2,8 +2,8 @@
 mod residue;
 use crate::fs::{BoundDirectory, EntryKind, EntryObservation, Identity};
 use crate::{
-    CollectedObservation, CollectedSources, CollectionState, ErrorCode, ErrorPhase,
-    OperationFailure, OutputLocation, RunControl, SourceOrigin,
+    CollectedObservation, CollectedSources, CollectionState, ErrorCode, ErrorPhase, FolderRefusal,
+    KnownSource, OperationFailure, OutputLocation, RunControl, SourceOrigin,
     collection::{RootKind, path_total},
     copy_basename,
     request::{native_bytes, validate_native_path},
@@ -83,6 +83,7 @@ impl DestinationInfo {
 }
 enum Row {
     Unplanned,
+    FolderRefused,
     Failed(OperationFailure),
     Known {
         info: Box<DestinationInfo>,
@@ -105,12 +106,15 @@ impl DestinationRecord {
         match &self.0 {
             Row::Failed(error) => Some(error),
             Row::Known { failure, .. } => failure.as_ref(),
-            Row::Unplanned => None,
+            Row::Unplanned | Row::FolderRefused => None,
         }
     }
     /// Whether this position has not reached destination planning.
     pub fn is_unplanned(&self) -> bool {
         matches!(self.0, Row::Unplanned)
+    }
+    pub(super) fn folder_refused(&self) -> bool {
+        matches!(self.0, Row::FolderRefused)
     }
 }
 /// Owns the single inventory and bounded structural records. It cannot be
@@ -123,6 +127,8 @@ pub struct DestinationPlan<'a> {
     error: Option<OperationFailure>,
     labels: HashMap<usize, Option<OsString>>,
     residue: Vec<Residue>,
+    pub(super) folder_refusals: Vec<FolderRefusal>,
+    pub(super) interrupted_item: Option<usize>,
     mirrors_into_source_tree: bool,
     possible_copy_aliases: bool,
 }
@@ -284,14 +290,25 @@ pub(super) fn plan_with_leaf_observation<'a>(
     observe_leaf: bool,
 ) -> DestinationPlan<'a> {
     sources.order_for_run();
-    plan_edits(sources, control, observe_leaf, |_, _| true)
+    plan_edits(sources, control, observe_leaf, None, |_, _| {
+        EditObservation {
+            editable: true,
+            started: false,
+        }
+    })
+}
+
+pub(super) struct EditObservation {
+    pub(super) editable: bool,
+    pub(super) started: bool,
 }
 
 pub(super) fn plan_edits<'a>(
     sources: CollectedSources<'a>,
     control: &RunControl,
     observe_leaf: bool,
-    mut editable: impl FnMut(&CollectedSources<'_>, usize) -> bool,
+    unsupported_folder: Option<fn(&BoundDirectory) -> bool>,
+    mut classify: impl FnMut(&CollectedSources<'_>, usize) -> EditObservation,
 ) -> DestinationPlan<'a> {
     let path_bytes = sources.source_path_bytes();
     let records = sources
@@ -316,6 +333,8 @@ pub(super) fn plan_edits<'a>(
         error: None,
         labels: HashMap::new(),
         residue: Vec::new(),
+        folder_refusals: Vec::new(),
+        interrupted_item: None,
         mirrors_into_source_tree: false,
         possible_copy_aliases: false,
     };
@@ -331,26 +350,85 @@ pub(super) fn plan_edits<'a>(
     let mut reservations = Reservations::default();
     let mut residue_scan = ResidueScan::default();
     let mut blocked: HashMap<Identity, Vec<usize>> = HashMap::new();
+    let mut folder_capability = HashMap::new();
+    let mut folder_groups = HashMap::new();
     for index in 0..result.records.len() {
         if control.is_stopped() {
             result.state = DestinationPlanState::Interrupted;
             break;
         }
-        if result.records[index].failure().is_some() || !editable(&result.sources, index) {
+        if result.records[index].failure().is_some() {
+            continue;
+        }
+        let parent = unsupported_folder
+            .filter(|_| result.sources.output_failure.is_none())
+            .map(|_| destination_folder(&result.sources, index, control, &mut result.labels));
+        if control.is_stopped() {
+            result.state = DestinationPlanState::Interrupted;
+            break;
+        }
+        if let (Some(check), Some(Ok(parent))) = (unsupported_folder, &parent) {
+            let directory = &parent.directory;
+            let identity = directory.identity();
+            let refused = *folder_capability
+                .entry(identity)
+                .or_insert_with(|| check(directory))
+                && known_missing_destination(&result.sources, index, parent);
+            if control.is_stopped() {
+                result.state = DestinationPlanState::Interrupted;
+                break;
+            }
+            if refused {
+                let position = *folder_groups.entry(identity).or_insert_with(|| {
+                    let directory = directory.requested_path().to_owned();
+                    let error = OperationFailure::unsupported_save_folder(directory.clone());
+                    result.folder_refusals.push(FolderRefusal {
+                        directory,
+                        error,
+                        items: Vec::new(),
+                    });
+                    result.folder_refusals.len() - 1
+                });
+                result.folder_refusals[position].items.push(KnownSource {
+                    index,
+                    native: result.sources.items()[index].native_path().to_owned(),
+                    display: result
+                        .sources
+                        .display_path(index)
+                        .expect("known source")
+                        .into_owned(),
+                });
+                result.records[index] = DestinationRecord(Row::FolderRefused);
+                continue;
+            }
+        }
+        let observation = classify(&result.sources, index);
+        if control.is_stopped() {
+            result.interrupted_item = observation.started.then_some(index);
+            result.state = DestinationPlanState::Interrupted;
+            break;
+        }
+        if !observation.editable {
             continue;
         }
         let planned = if result.sources.output_failure.is_some() {
             plan_unavailable(&result.sources, index, control, &mut result.labels)
                 .map_err(PlanningFailure::from)
         } else {
-            plan_one(
-                &result.sources,
-                index,
-                control,
-                &mut result.labels,
-                observe_leaf,
-                &mut residue_scan,
-            )
+            parent
+                .unwrap_or_else(|| {
+                    destination_folder(&result.sources, index, control, &mut result.labels)
+                })
+                .and_then(|parent| {
+                    plan_one(
+                        &result.sources,
+                        index,
+                        control,
+                        parent,
+                        observe_leaf,
+                        &mut residue_scan,
+                    )
+                })
         };
         match planned {
             Ok(planned) => {
@@ -361,11 +439,15 @@ pub(super) fn plan_edits<'a>(
                     &mut reservations,
                     control,
                 ) {
+                    if control.is_stopped() {
+                        result.interrupted_item = observation.started.then_some(index);
+                    }
                     break;
                 }
             }
             Err(error) => {
                 if control.is_stopped() {
+                    result.interrupted_item = observation.started.then_some(index);
                     result.state = DestinationPlanState::Interrupted;
                     break;
                 }
@@ -418,7 +500,7 @@ pub(super) fn plan_edits<'a>(
         match &mut result.records[index].0 {
             Row::Known { failure, .. } => *failure = Some(error),
             Row::Failed(previous) => *previous = error,
-            Row::Unplanned => {}
+            Row::Unplanned | Row::FolderRefused => {}
         }
     }
     if control.is_stopped() {
@@ -873,14 +955,19 @@ fn plan_unavailable(
         None,
     ))
 }
-fn plan_one(
+struct DestinationFolder {
+    directory: BoundDirectory,
+    route: PathBuf,
+    prefix: Vec<Identity>,
+    unbound_parents: usize,
+}
+
+fn destination_folder(
     sources: &CollectedSources<'_>,
     index: usize,
     control: &RunControl,
     labels: &mut HashMap<usize, Option<OsString>>,
-    observe_leaf: bool,
-    residue: &mut ResidueScan,
-) -> Result<(DestinationInfo, PathBuf, Option<OperationFailure>), PlanningFailure> {
+) -> Result<DestinationFolder, PlanningFailure> {
     checkpoint(control)?;
     let item = &sources.items()[index];
     let mut route = PathBuf::new();
@@ -915,37 +1002,55 @@ fn plan_one(
             )),
         })
         .collect::<Result<_, _>>()?;
-    let (current, prefix, missing) =
+    let (current, prefix, _) =
         inspect_mirrored_route(base, &components, control, BoundDirectory::open_child)?;
-    let mut failure = None;
-    let directory = current.as_ref().unwrap_or(base);
-    if prefix.len() == components.len() + 1 {
-        residue.inspect(directory, control);
+    let unbound_parents = components.len() + 1 - prefix.len();
+    Ok(DestinationFolder {
+        directory: current.unwrap_or_else(|| base.clone()),
+        route,
+        prefix,
+        unbound_parents,
+    })
+}
+
+fn known_missing_destination(
+    sources: &CollectedSources<'_>,
+    index: usize,
+    parent: &DestinationFolder,
+) -> bool {
+    let Ok((limit, basename)) = destination_name(sources, index, &parent.directory) else {
+        return false;
+    };
+    if parent.unbound_parents != 0 {
+        return validate_mirrors(&parent.route, limit).is_ok();
     }
-    let limit = directory.name_limit().map_err(|error| {
-        native_failure(
-            ErrorPhase::Admission,
-            "Destination component limit could not be queried",
-            error,
-        )
-    })?;
-    let basename = copy_basename(
-        sources.source_basename(index).ok_or_else(|| {
-            native_failure(
-                ErrorPhase::Admission,
-                "Source has no filename component",
-                io::Error::from(io::ErrorKind::InvalidInput),
-            )
-        })?,
-        limit,
+    matches!(
+        parent.directory.observe_child_if_present(&basename),
+        Ok(None)
     )
-    .map_err(|error| {
-        native_failure(
-            ErrorPhase::Admission,
-            "Copy name cannot fit the destination",
-            io::Error::new(io::ErrorKind::InvalidInput, error),
-        )
-    })?;
+}
+
+fn plan_one(
+    sources: &CollectedSources<'_>,
+    index: usize,
+    control: &RunControl,
+    parent: DestinationFolder,
+    observe_leaf: bool,
+    residue: &mut ResidueScan,
+) -> Result<(DestinationInfo, PathBuf, Option<OperationFailure>), PlanningFailure> {
+    checkpoint(control)?;
+    let DestinationFolder {
+        directory,
+        route,
+        prefix,
+        unbound_parents,
+    } = parent;
+    let missing = unbound_parents != 0;
+    let mut failure = None;
+    if !missing {
+        residue.inspect(&directory, control);
+    }
+    let (limit, basename) = destination_name(sources, index, &directory)?;
     if missing {
         validate_mirrors(&route, limit)?;
     }
@@ -973,7 +1078,6 @@ fn plan_one(
     } else {
         DestinationObservation::Unobserved
     };
-    let unbound_parents = components.len() + 1 - prefix.len();
     Ok((
         DestinationInfo {
             native,
@@ -988,6 +1092,34 @@ fn plan_one(
         display,
         failure,
     ))
+}
+fn destination_name(
+    sources: &CollectedSources<'_>,
+    index: usize,
+    directory: &BoundDirectory,
+) -> Result<(usize, OsString), OperationFailure> {
+    let limit = directory.name_limit().map_err(|error| {
+        native_failure(
+            ErrorPhase::Admission,
+            "Destination component limit could not be queried",
+            error,
+        )
+    })?;
+    let source = sources.source_basename(index).ok_or_else(|| {
+        native_failure(
+            ErrorPhase::Admission,
+            "Source has no filename component",
+            io::Error::from(io::ErrorKind::InvalidInput),
+        )
+    })?;
+    let basename = copy_basename(source, limit).map_err(|error| {
+        native_failure(
+            ErrorPhase::Admission,
+            "Copy name cannot fit the destination",
+            io::Error::new(io::ErrorKind::InvalidInput, error),
+        )
+    })?;
+    Ok((limit, basename))
 }
 fn validate_mirrors(_route: &Path, _limit: usize) -> Result<(), OperationFailure> {
     #[cfg(windows)]
@@ -1771,11 +1903,13 @@ mod reservation_tests {
             let sources = crate::collect_sources(&request, &control).unwrap();
             let source_entries = SourceReservations::new(&sources);
             let mut plan = plan_with_leaf_observation(sources, &control, false);
+            let parent = destination_folder(plan.sources(), 0, &control, &mut HashMap::new())
+                .unwrap_or_else(|_| panic!("Expected a destination folder"));
             let proposed = plan_one(
                 plan.sources(),
                 0,
                 &control,
-                &mut HashMap::new(),
+                parent,
                 false,
                 &mut ResidueScan::default(),
             )

@@ -14,8 +14,8 @@ The planned, created and up-to-date attachment fixtures use
 
 The data covers native paths, planned creation and matching-copy verification,
 no-change outcomes, separate failed and refused totals, full-detail framing,
-interrupted or incomplete work, and independent publication, synchronization
-and cleanup observations. A partial
+grouped save-folder refusals, interrupted or incomplete work, and independent
+publication, synchronization and cleanup observations. A partial
 namespace receipt or an unattempted required edge cannot qualify success.
 A malformed request has no event stream and exits 2.
 

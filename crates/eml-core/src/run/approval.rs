@@ -267,7 +267,7 @@ pub(super) fn review_candidate(
     if !complete_review(plan, outcome) {
         return Err(outcome.run_error().cloned().unwrap_or_else(review_drift));
     }
-    check_approved_sources(approved, plan, classified, control)?;
+    check_approved_sources(approved, plan, outcome, classified, control)?;
     let mut context = RunContext::new(plan.sources());
     #[cfg(test)]
     {
@@ -315,6 +315,7 @@ pub(super) fn review_candidate(
 fn check_approved_sources(
     approved: &ReviewedPlan,
     plan: &DestinationPlan<'_>,
+    outcome: &RunOutcome,
     classified: &[Option<Classification>],
     control: &RunControl,
 ) -> Result<(), OperationFailure> {
@@ -325,6 +326,13 @@ fn check_approved_sources(
             && (!matches!(classified[index], Some(Classification::Edit))
                 || plan.records()[index].failure().is_some())
         {
+            if let Some(refusal) = outcome
+                .folder_refusals()
+                .iter()
+                .find(|refusal| refusal.items.iter().any(|item| item.index == index))
+            {
+                return Err(refusal.error.clone());
+            }
             return Err(review_drift().for_review_source(row.native_path().to_owned()));
         }
     }
