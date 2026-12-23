@@ -56,6 +56,16 @@ pub(super) fn directory_identity(directory: &Directory) -> io::Result<Identity> 
     }
     identity(&stat)
 }
+pub(super) fn parent_directory(directory: &Directory) -> io::Result<Option<Directory>> {
+    let parent = open_directory(Some(directory), Path::new(".."), false)?;
+    if directory_identity(&parent)? == directory_identity(directory)?
+        && same_mount_view(&parent, directory)
+    {
+        return Ok(None);
+    }
+    Ok(Some(parent))
+}
+
 #[cfg(target_os = "linux")]
 pub(super) fn same_mount_view(left: &Directory, right: &Directory) -> bool {
     use rustix::fs::StatxFlags;
@@ -426,16 +436,31 @@ pub(super) fn observe(
     path: &Path,
     follow: bool,
 ) -> Result<EntryObservation, super::InspectionFailure> {
-    let stat = fs::statat(
-        &directory.0,
-        path,
-        if follow {
-            AtFlags::empty()
-        } else {
-            AtFlags::SYMLINK_NOFOLLOW
-        },
-    )
-    .map_err(io::Error::from)?;
+    let flags = if follow {
+        AtFlags::empty()
+    } else {
+        AtFlags::SYMLINK_NOFOLLOW
+    };
+    let stat = match fs::statat(&directory.0, path, flags) {
+        Err(error)
+            if follow
+                && error == rustix::io::Errno::ACCESS
+                && fs::statat(&directory.0, path, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(
+                    |entry| {
+                        !matches!(
+                            FileType::from_raw_mode(entry.st_mode),
+                            FileType::Directory | FileType::Symlink
+                        )
+                    },
+                ) =>
+        {
+            return Err(super::InspectionFailure::Leaf {
+                error: error.into(),
+                hidden: false,
+            });
+        }
+        result => result.map_err(io::Error::from)?,
+    };
     let kind = match FileType::from_raw_mode(stat.st_mode) {
         FileType::RegularFile => EntryKind::File,
         FileType::Directory => EntryKind::Directory,

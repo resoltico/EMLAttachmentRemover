@@ -18,8 +18,8 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, GENERIC_READ, GENERIC_WRITE,
-        INVALID_HANDLE_VALUE,
+        ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, GENERIC_READ,
+        GENERIC_WRITE, INVALID_HANDLE_VALUE,
     },
     Storage::FileSystem::*,
 };
@@ -179,7 +179,7 @@ fn fat_identity(file: &File) -> io::Result<Identity> {
     // A legacy serial alone is not a unique volume identifier. Require a local
     // volume GUID for the same handle. This also excludes SMB filesystem labels.
     let name = final_path(file, VOLUME_NAME_GUID | FILE_NAME_OPENED)?;
-    let (volume, root) = volume_guid(&name).ok_or_else(|| {
+    let (volume, root) = path::volume_guid(&name).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::Unsupported,
             "FAT volume GUID could not be established",
@@ -194,32 +194,6 @@ fn fat_identity(file: &File) -> io::Result<Identity> {
         ));
     }
     Ok(Identity::WindowsFat { volume, index })
-}
-
-fn volume_guid(name: &[u16]) -> Option<(u128, bool)> {
-    const PREFIX: &str = r"\\?\Volume{";
-    let (header, tail) = name.split_at_checked(PREFIX.len() + 37)?;
-    const SEPARATOR: u16 = b'\\' as u16;
-    let root = match tail {
-        [] | [SEPARATOR] => true,
-        [SEPARATOR, ..] => false,
-        _ => return None,
-    };
-    let header = String::from_utf16(header).ok()?;
-    let text = header.strip_prefix(PREFIX)?.strip_suffix('}')?;
-    if !text.bytes().enumerate().all(|(offset, byte)| {
-        if matches!(offset, 8 | 13 | 18 | 23) {
-            byte == b'-'
-        } else {
-            byte.is_ascii_hexdigit()
-        }
-    }) {
-        return None;
-    }
-    u128::from_str_radix(&text.replace('-', ""), 16)
-        .ok()
-        .filter(|&value| value != 0)
-        .map(|volume| (volume, root))
 }
 
 fn basic(file: &File) -> io::Result<FILE_BASIC_INFO> {
@@ -389,6 +363,71 @@ fn final_path(file: &File, flags: u32) -> io::Result<Vec<u16>> {
     Ok(name)
 }
 
+fn ancestry_path(file: &File) -> io::Result<PathBuf> {
+    if let Ok(name) = final_path(file, VOLUME_NAME_GUID)
+        && path::volume_guid(&name).is_some()
+    {
+        return Ok(PathBuf::from(OsString::from_wide(&name)));
+    }
+    // SMB shares have no local volume GUID. A normalized UNC path has a
+    // share root we can reopen and compare without inventing a drive mapping.
+    let unc = PathBuf::from(OsString::from_wide(&final_path(file, VOLUME_NAME_DOS)?));
+    if matches!(unc.components().next(), Some(std::path::Component::Prefix(prefix))
+        if matches!(prefix.kind(), std::path::Prefix::VerbatimUNC(..)))
+    {
+        return Ok(unc);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Held save folder has no verified volume or share path",
+    ))
+}
+
+pub(super) fn parent_directory(directory: &Directory) -> io::Result<Option<Directory>> {
+    let identity = current_address(directory)?;
+    let address = ancestry_path(&directory.file)?;
+    let mut addressable = address.clone();
+    if addressable.file_name().is_none()
+        && !addressable.as_os_str().as_encoded_bytes().ends_with(b"\\")
+    {
+        addressable.as_mut_os_string().push(r"\");
+    }
+    let confirmed = open_directory(None, &addressable, true)?;
+    if directory_identity(&confirmed)? != identity {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Held save-folder path changed",
+        ));
+    }
+    if address.file_name().is_none() {
+        return Ok(None);
+    }
+    let mut parent_path = address
+        .parent()
+        .ok_or(io::ErrorKind::InvalidData)?
+        .to_owned();
+    if parent_path.file_name().is_none()
+        && !parent_path.as_os_str().as_encoded_bytes().ends_with(b"\\")
+    {
+        parent_path.as_mut_os_string().push(r"\");
+    }
+    let parent = open_directory(None, &parent_path, true)?;
+    if ancestry_path(&directory.file)? != address || current_address(directory)? != identity {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Held save-folder ancestry changed",
+        ));
+    }
+    Ok(Some(parent))
+}
+
+pub(super) fn native_entry_name(file: &File) -> io::Result<OsString> {
+    let path = PathBuf::from(OsString::from_wide(&final_path(file, VOLUME_NAME_DOS)?));
+    path.file_name()
+        .map(OsStr::to_owned)
+        .ok_or_else(|| io::ErrorKind::InvalidData.into())
+}
+
 fn zone_path(file: &File) -> io::Result<PathBuf> {
     let mut name = final_path(file, FILE_NAME_OPENED | VOLUME_NAME_DOS)?;
     name.extend(ZONE_STREAM.encode_utf16());
@@ -501,6 +540,21 @@ pub(super) fn signature(file: &File) -> Result<FileSignature, BoundFileError> {
         changed_native: [basic.ChangeTime, 0],
     })
 }
+fn parent_reports_non_directory(path: &Path) -> Option<bool> {
+    let path = path::openable(path).ok()?;
+    // SAFETY: this ABI structure permits zero initialization. The validated,
+    // terminated native path and writable output live throughout the call.
+    let mut entry: WIN32_FIND_DATAW = unsafe { zeroed() };
+    let search = unsafe { FindFirstFileW(path.as_ptr(), &mut entry) };
+    if search == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    // SAFETY: FindFirstFileW returned a live search handle owned by this scope.
+    unsafe { FindClose(search) };
+    (entry.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+        .then_some(entry.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN != 0)
+}
+
 pub(super) fn observe(
     directory: &Directory,
     expression: &Path,
@@ -509,12 +563,16 @@ pub(super) fn observe(
     if !expression.is_absolute() {
         current_address(directory)?;
     }
-    let file = open(
-        &directory.path.join(expression),
-        FILE_READ_ATTRIBUTES,
-        OPEN_EXISTING,
-        follow,
-    )?;
+    let path = directory.path.join(expression);
+    let file = match open(&path, FILE_READ_ATTRIBUTES, OPEN_EXISTING, follow) {
+        Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
+            return match parent_reports_non_directory(&path) {
+                Some(hidden) => Err(super::InspectionFailure::Leaf { error, hidden }),
+                None => Err(error.into()),
+            };
+        }
+        result => result?,
+    };
     let attributes = basic(&file)?.FileAttributes;
     let kind = if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         EntryKind::Reparse

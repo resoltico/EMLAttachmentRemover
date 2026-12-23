@@ -20,7 +20,7 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
         let entries = match directory.read_entries() {
             Ok(entries) => entries,
             Err(error) => {
-                self.discovery_error(
+                self.directory_access_error(
                     root,
                     suffix,
                     "Selected directory could not be enumerated",
@@ -105,7 +105,7 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                 });
             match opened {
                 Ok(directory) => self.walk(route.root, directory, route.suffix, false, route.depth),
-                Err(error) => self.discovery_error(
+                Err(error) => self.directory_access_error(
                     route.root,
                     route.suffix,
                     "Hidden directory could not be rebound for output separation",
@@ -125,6 +125,33 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                 detail,
             ),
         );
+    }
+
+    fn directory_access_error(
+        &mut self,
+        root: usize,
+        suffix: PathBuf,
+        detail: &'static str,
+        error: io::Error,
+    ) {
+        if error.kind() != io::ErrorKind::PermissionDenied {
+            self.discovery_error(root, suffix, detail, error);
+            return;
+        }
+        if !self.separation.qualifying {
+            self.unknown = true;
+            self.push(
+                root,
+                suffix,
+                SourceOrigin::Walked,
+                CollectedObservation::Failed(OperationFailure::io(
+                    ErrorCode::ReadFailed,
+                    ErrorPhase::Collection,
+                    detail,
+                    error,
+                )),
+            );
+        }
     }
 
     fn discovery_error(
@@ -431,7 +458,7 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                     );
                 }
             }
-            Err(error) => self.discovery_error(
+            Err(error) => self.directory_access_error(
                 root,
                 child_suffix,
                 "Discovered directory could not be opened",

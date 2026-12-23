@@ -1102,21 +1102,14 @@ pub(crate) fn operation_explanation(
             let path = DisplayPath::new(path);
             format!("The save folder {path} changed while it was being checked. Try again.")
         }
-        Context::SaveFolder(path) | Context::SaveFolderLink(path) => {
-            if failure
-                .native_error()
-                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotADirectory)
-            {
-                output_not_directory(path, matches!(context, Context::SaveFolderLink(_)))
-            } else {
-                let unavailable = output_folder_unavailable(path);
-                if let Some(cause) = failure.native_error().and_then(native_cause) {
-                    format!("{unavailable} {cause}")
-                } else {
-                    unavailable
-                }
-            }
+        Context::SaveFolder(path) if failure.code() == ErrorCode::OutputSeparationUnverified => {
+            let path = DisplayPath::new(path);
+            format!("The run couldn’t confirm that the save folder {path} is outside the selected source trees.")
         }
+        Context::SaveFolder(path) | Context::SaveFolderLink(path) => failure.native_error().map_or_else(
+            || output_folder_unavailable(path),
+            |error| output_binding_error(path, error, matches!(context, Context::SaveFolderLink(_))),
+        ),
         Context::LostSourceFolder(path) => {
             let path = DisplayPath::new(path);
             format!(
@@ -1132,14 +1125,24 @@ pub(crate) fn operation_explanation(
                 "Discovery stopped at {path}. The total is incomplete. {cause}"
             )
         }
+        Context::BlockedMirror(path, link) => {
+            let path = DisplayPath::new(path);
+            if *link {
+                format!("The mirror folder {path} is a link. Use another save folder or move the link.")
+            } else {
+                format!("The mirror folder {path} is occupied by a non-directory entry. Use another save folder or move the entry.")
+            }
+        }
         Context::SharedMirror => "Two selected folders would put copies in the same save folder. Select one of those folders or save copies beside their originals.".into(),
         #[cfg(windows)]
         Context::UnmatchedPattern => "No .eml files match this pattern.".into(),
         #[cfg(windows)]
-        Context::WindowsPath(crate::fs::PathRefusal::DeviceName) =>
+        Context::WindowsPath(reason, Some(path)) => windows_save_folder_error(path, *reason),
+        #[cfg(windows)]
+        Context::WindowsPath(crate::fs::PathRefusal::DeviceName, None) =>
             "Windows reserves this name for a device. Rename the file or select its containing folder.".into(),
         #[cfg(windows)]
-        Context::WindowsPath(crate::fs::PathRefusal::Namespace) =>
+        Context::WindowsPath(crate::fs::PathRefusal::Namespace, None) =>
             "Choose a DOS or UNC file path without device namespaces, streams or unsupported extended components.".into(),
         Context::Message(Refusal::HeaderSyntax { line }, Some(section)) => {
             let line = format_count(*line);
@@ -1223,14 +1226,17 @@ pub(crate) fn operation_label(
         Context::LostSaveFolder(_) => return "Save folder unavailable",
         Context::LostSourceFolder(_) => return "Source folder unavailable",
         Context::Discovery(_) => return "Discovery incomplete",
+        Context::BlockedMirror(..) => return "Mirror folder blocked",
         Context::SharedMirror => return "Save folder conflict",
         Context::ExistingCopy => return "Can’t read existing copy",
         #[cfg(windows)]
         Context::UnmatchedPattern => return "No matching emails",
         #[cfg(windows)]
-        Context::WindowsPath(crate::fs::PathRefusal::DeviceName) => return "Reserved device name",
+        Context::WindowsPath(crate::fs::PathRefusal::DeviceName, _) => {
+            return "Reserved device name";
+        }
         #[cfg(windows)]
-        Context::WindowsPath(crate::fs::PathRefusal::Namespace) => return "Unsupported path",
+        Context::WindowsPath(crate::fs::PathRefusal::Namespace, _) => return "Unsupported path",
         _ => {}
     }
     if phase == ErrorPhase::Admission
@@ -1679,6 +1685,46 @@ pub(crate) fn output_not_directory(path: &std::path::Path, link: bool) -> String
     }
 }
 
+pub(super) fn output_binding_error(
+    path: &std::path::Path,
+    error: &std::io::Error,
+    link: bool,
+) -> String {
+    use std::io::ErrorKind;
+    if error.kind() == ErrorKind::NotADirectory {
+        return output_not_directory(path, link);
+    }
+    let display = crate::display::DisplayPath::new(path);
+    match error.kind() {
+        ErrorKind::NotFound | ErrorKind::HostUnreachable | ErrorKind::NetworkUnreachable => {
+            output_folder_unavailable(path)
+        }
+        ErrorKind::PermissionDenied => format!(
+            "The system denied access to the save folder {display}. Check its permissions or use another folder."
+        ),
+        _ => format!(
+            "The save folder {display} couldn’t be opened. {}",
+            native_cause(error).unwrap_or("Use another folder for the copies.")
+        ),
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn windows_save_folder_error(
+    path: &std::path::Path,
+    reason: crate::fs::PathRefusal,
+) -> String {
+    let path = crate::display::DisplayPath::new(path);
+    match reason {
+        crate::fs::PathRefusal::DeviceName => format!(
+            "Windows reserves the save folder name {path} for a device. Choose another folder."
+        ),
+        crate::fs::PathRefusal::Namespace => format!(
+            "Windows cannot use {path} as a save folder. Choose a DOS, volume GUID or UNC folder without device namespaces or streams."
+        ),
+    }
+}
+
 /// Canonical save-folder recovery wording for both front ends.
 pub fn output_folder_unavailable(path: &std::path::Path) -> String {
     let path = crate::display::DisplayPath::new(path);
@@ -1727,6 +1773,11 @@ fn native_cause(error: &std::io::Error) -> Option<&'static str> {
                 Errno::NOENT.raw_os_error(),
             ],
             "The file or folder could not be found.",
+        ),
+        #[cfg(unix)]
+        (
+            &[Errno::LOOP.raw_os_error()],
+            "The path resolves through too many symbolic links. Fix the links or select the original file.",
         ),
         #[cfg(windows)]
         (&[123], "This is not a valid Windows path."),

@@ -47,11 +47,14 @@ email-copy outputs and complete-copy publication within that environment.
 - Observed source identity, size or mtime changes across a read cause refusal.
   Metadata comparison detects ordinary concurrent changes; it cannot identify
   every possible rewrite that preserves all observed metadata.
-- Before writing, the tool refuses an explicit save root whose resolved identity
-  matches a selected directory or a directory reached beneath one. An unverified
-  root check blocks publication. An ancestor save root is allowed. Mirroring
-  beneath it can place copies back inside a selected tree. Source/destination
-  aliases are refused before writes.
+- Before writing, the tool walks upward from the held save folder and compares
+  each ancestor with selected directory identities and directory identities found
+  during discovery. Unix opens each parent relative to the held descriptor.
+  Windows reopens parents from a handle-derived local volume GUID path or UNC
+  share path and verifies the held directory identity. A matching identity or an
+  unresolved save-folder ancestor blocks publication. An ancestor save folder is
+  allowed. The planner reports when mirroring places copies inside the selected
+  tree. Source/destination aliases are refused before writes.
 - Competing names grouped by the destination naming rule are refused before
   writing. Where the naming rule is unknown, Check compares exact spellings
   and can miss a clash. Create protects existing copies with native identity
@@ -82,6 +85,12 @@ Hostile concurrent local actors, other users changing the same folders, ACL
 manipulation, reparse conversion races and administrator/root interference are
 outside this model. Held-handle and identity checks serve ordinary ownership and
 change detection; hostile namespace containment requires a different design.
+
+An unreadable source subfolder does not block unrelated work when output ancestry
+is verifiable. The directory is reported as a failed discovery item. An output
+reached through a bind mount, second volume mount or directory hard link to an
+alias inside that unreadable subtree may remain undetected. The comparison has
+no identity observation for the nested alias.
 
 Filesystem bugs and power-loss behavior beyond the platform's synchronization
 semantics are outside the guarantee. Network filesystems can violate those

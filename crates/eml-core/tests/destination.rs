@@ -237,7 +237,7 @@ fn selected_reserved_names_and_hardlink_identities_protect_sources() {
 }
 
 #[test]
-fn truncated_copy_names_collide_without_counter_or_hash_retries() {
+fn shortened_copy_names_use_their_full_stems_for_distinct_hashes() {
     let root = scratch();
     fs::create_dir(root.path().join("out")).unwrap();
     let a = format!("{}A.eml", "x".repeat(250));
@@ -251,12 +251,13 @@ fn truncated_copy_names_collide_without_counter_or_hash_retries() {
     );
     assert_eq!(plan.state(), DestinationPlanState::Complete);
     for record in plan.records() {
-        assert_eq!(
-            record.failure().unwrap().code(),
-            ErrorCode::DestinationCollision
-        );
+        assert!(record.failure().is_none());
+        let basename = record.destination().unwrap().basename().as_encoded_bytes();
+        assert_eq!(basename.len(), 255);
+        assert_eq!(basename[222], b'~');
+        assert!(basename[223..231].iter().all(u8::is_ascii_hexdigit));
     }
-    assert_eq!(
+    assert_ne!(
         plan.records()[0].destination().unwrap().basename(),
         plan.records()[1].destination().unwrap().basename()
     );
@@ -285,15 +286,15 @@ fn planning_stop_retains_all_sources_and_completed_discovery_without_planning_ro
 }
 
 #[test]
-fn explicit_refusals_and_unknown_roots_keep_their_native_failures_through_planning() {
+fn explicit_path_refusals_keep_their_native_failures_through_planning() {
     let root = scratch();
     fs::write(root.path().join("good.eml"), b"owned source").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink("loop.eml", root.path().join("loop.eml")).unwrap();
-    for (name, complete, native_code) in [
-        ("missing.eml", true, 2),
+    for (name, native_code) in [
+        ("missing.eml", 2),
         #[cfg(unix)]
-        ("loop.eml", false, rustix::io::Errno::LOOP.raw_os_error()),
+        ("loop.eml", rustix::io::Errno::LOOP.raw_os_error()),
     ] {
         let req = request(root.path(), &[name, "good.eml"], None);
         for stopped in [false, true] {
@@ -303,17 +304,14 @@ fn explicit_refusals_and_unknown_roots_keep_their_native_failures_through_planni
                 control.request_stop();
             }
             let plan = plan_destinations(sources, &control);
-            assert_eq!(plan.sources().collection_complete(), complete);
-            assert_eq!(
-                plan.sources().run_error().map(|error| error.code()),
-                (!complete).then_some(ErrorCode::InputAdmissionFailed)
-            );
+            assert!(plan.sources().collection_complete());
+            assert!(plan.sources().run_error().is_none());
             assert_eq!(
                 plan.state(),
-                match (stopped, complete) {
-                    (true, _) => DestinationPlanState::Interrupted,
-                    (false, true) => DestinationPlanState::Complete,
-                    (false, false) => DestinationPlanState::CollectionBlocked,
+                if stopped {
+                    DestinationPlanState::Interrupted
+                } else {
+                    DestinationPlanState::Complete
                 }
             );
             assert_eq!(plan.records().len(), 2);
@@ -327,11 +325,23 @@ fn explicit_refusals_and_unknown_roots_keep_their_native_failures_through_planni
                 Some(native_code)
             );
             let good = &plan.records()[1 - failed_index];
-            assert_eq!(good.destination().is_some(), complete && !stopped);
-            assert_eq!(good.is_unplanned(), !complete || stopped);
+            assert_eq!(good.destination().is_some(), !stopped);
+            assert_eq!(good.is_unplanned(), stopped);
         }
     }
     root.close().unwrap();
+}
+
+#[test]
+fn ancestor_save_folder_reports_mirroring_into_a_selected_tree() {
+    let root = scratch();
+    fs::create_dir(root.path().join("mail")).unwrap();
+    fs::write(root.path().join("mail/a.eml"), b"ordinary source").unwrap();
+    let req = request(root.path(), &["mail"], Some("."));
+    let control = RunControl::default();
+    let plan = plan_destinations(collect_sources(&req, &control).unwrap(), &control);
+    assert_eq!(plan.state(), DestinationPlanState::Complete);
+    assert!(plan.mirrors_into_source_tree());
 }
 
 #[test]

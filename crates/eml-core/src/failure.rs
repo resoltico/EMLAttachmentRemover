@@ -43,9 +43,10 @@ pub(super) enum FailureContext {
     Discovery(PathBuf),
     ReviewSource(PathBuf),
     SharedMirror,
+    BlockedMirror(PathBuf, bool),
     ExistingCopy,
     #[cfg(windows)]
-    WindowsPath(crate::fs::PathRefusal),
+    WindowsPath(crate::fs::PathRefusal, Option<PathBuf>),
     #[cfg(windows)]
     UnmatchedPattern,
 }
@@ -93,6 +94,10 @@ impl OperationFailure {
             _ => None,
         }
     }
+    pub(super) fn for_blocked_mirror(mut self, path: PathBuf, link: bool) -> Self {
+        self.context = FailureContext::BlockedMirror(path, link);
+        self
+    }
     pub(super) fn at_discovery(mut self, path: PathBuf) -> Self {
         self.context = FailureContext::Discovery(path);
         self
@@ -116,7 +121,13 @@ impl OperationFailure {
                 crate::fs::PathRefusal::Namespace => "Unsupported Windows path expression",
             },
         );
-        failure.context = FailureContext::WindowsPath(reason);
+        failure.context = FailureContext::WindowsPath(reason, None);
+        failure
+    }
+    #[cfg(windows)]
+    pub(super) fn windows_save_folder(reason: crate::fs::PathRefusal, path: PathBuf) -> Self {
+        let mut failure = Self::windows_path(reason);
+        failure.context = FailureContext::WindowsPath(reason, Some(path));
         failure
     }
     /// A frontend event/report adapter failed. This grants no publication facts

@@ -48,7 +48,7 @@ pub use crate::fs::{CleanupReceipt, CleanupState, Identity, SyncMethod, SyncRece
 #[cfg(any(unix, windows))]
 pub use destination::{
     DestinationInfo, DestinationObservation, DestinationPlan, DestinationPlanState,
-    DestinationRecord, plan_destinations,
+    DestinationRecord, ResidualFile, Residue, plan_destinations,
 };
 #[cfg(any(unix, windows))]
 pub use failure::{NativeDiagnostic, OperationFailure, report_cleanup_failure};

@@ -175,8 +175,8 @@ impl WorkingContext {
         }
         Ok(observed.identity)
     }
-    /// Use a native leaf spelling only when it proves the same captured entry.
-    /// Failure leaves spelling conservative: long/unreadable paths gain no new error.
+    /// Use the leaf of the held native file after checking both identities.
+    #[cfg(windows)]
     pub(super) fn entry_name(
         &self,
         expression: &Path,
@@ -184,21 +184,15 @@ impl WorkingContext {
         parent: crate::fs::Identity,
     ) -> Option<std::ffi::OsString> {
         let operand = self.operand(expression, Path::new("")).ok()?;
-        if self.cwd.observe_entry(&operand).ok()?.kind != EntryKind::File {
+        let directory = self.directory(operand.parent()?).ok()?;
+        if directory.identity() != parent {
             return None;
         }
-        let absolute = if operand.is_absolute() {
-            operand
-        } else {
-            self.cwd.requested_path().join(operand)
-        };
-        let canonical = std::fs::canonicalize(absolute).ok()?;
-        if self.parent_identity(&canonical).ok()? != parent
-            || self.observe(&canonical).ok()?.file != Some(signature)
-        {
+        let file = directory.open_file(operand.file_name()?, false).ok()?;
+        if file.initial_signature() != signature {
             return None;
         }
-        canonical.file_name().map(std::ffi::OsStr::to_owned)
+        file.native_entry_name().ok()
     }
     pub(super) fn check_working_address(&self) -> io::Result<bool> {
         #[cfg(unix)]
@@ -257,6 +251,7 @@ fn append_preserves_existing_separators_and_platform_drive_spelling() {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn native_leaf_spelling_requires_the_captured_parent_and_file() {
     let root = tempfile::tempdir().unwrap();

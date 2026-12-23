@@ -254,7 +254,7 @@ fn differing_existing_bytes_keep_the_comparison_and_fail_without_overwrite() {
     root.close().unwrap();
 }
 #[test]
-fn definite_path_refusals_do_not_hide_plans_but_unknown_roots_leave_gaps() {
+fn missing_paths_and_symlink_loops_do_not_hide_other_plans() {
     let root = root();
     fs::write(root.path().join("a.eml"), INPUT).unwrap();
     fs::write(root.path().join("b.eml"), INPUT).unwrap();
@@ -262,10 +262,10 @@ fn definite_path_refusals_do_not_hide_plans_but_unknown_roots_leave_gaps() {
     #[cfg(unix)]
     std::os::unix::fs::symlink("absent-loop.eml", root.path().join("absent-loop.eml")).unwrap();
     let before = fs::read_dir(root.path()).unwrap().count();
-    for (second, complete) in [
-        ("absent", true),
+    for second in [
+        "absent",
         #[cfg(unix)]
-        ("absent-loop.eml", false),
+        "absent-loop.eml",
     ] {
         let mut sink = Sink::default();
         let outcome = check(
@@ -280,20 +280,14 @@ fn definite_path_refusals_do_not_hide_plans_but_unknown_roots_leave_gaps() {
         .unwrap();
         assert_eq!(outcome.result(), RunResult::Failure);
         assert_eq!(outcome.total(), 4);
-        assert_eq!(outcome.collection_complete(), complete);
-        assert_eq!(
-            outcome.run_error().map(|error| error.code()),
-            (!complete).then_some(ErrorCode::InputAdmissionFailed)
-        );
+        assert!(outcome.collection_complete());
+        assert!(outcome.run_error().is_none());
         assert_eq!(outcome.counts().failed(), 2);
-        assert_eq!(outcome.counts().planned(), if complete { 2 } else { 0 });
-        assert_eq!(
-            outcome.counts().not_processed(),
-            if complete { 0 } else { 2 }
-        );
+        assert_eq!(outcome.counts().planned(), 2);
+        assert_eq!(outcome.counts().not_processed(), 0);
         assert_eq!(
             sink.items.iter().map(|item| item.index).collect::<Vec<_>>(),
-            if complete { &[0, 1, 2, 3][..] } else { &[1, 3] }
+            [0, 1, 2, 3]
         );
         for item in &sink.items {
             if matches!(item.index, 1 | 3) {
