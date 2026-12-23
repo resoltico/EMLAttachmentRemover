@@ -770,6 +770,10 @@ pub struct RunOutcome {
     pub(super) delivery_failure: Option<DeliveryFailure>,
 }
 impl RunOutcome {
+    /// Regular selected email items, excluding directory and path refusals.
+    pub fn email_count(&self) -> usize {
+        self.email_count
+    }
     /// Leftover temporary files observed in planned output directories.
     pub fn residue(&self) -> &[crate::Residue] {
         &self.residue

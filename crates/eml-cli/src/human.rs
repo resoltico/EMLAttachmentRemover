@@ -150,7 +150,7 @@ fn write_human(writer: &mut impl Write, event: &Event<'_>, checking: bool) -> io
                     HeadlineMode::Stopped
                 } else if checking {
                     HeadlineMode::Check {
-                        total: Some(totals.emails),
+                        total: Some(value.email_count()),
                     }
                 } else {
                     HeadlineMode::Done {
