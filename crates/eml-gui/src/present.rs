@@ -62,7 +62,15 @@ impl RowPresentation for Row {
     fn explanation(&self) -> String {
         let base = if self.status == RowStatus::Settled(self.item.outcome()) {
             self.item.failure.as_ref().map_or_else(
-                || self.status.explanation().to_owned(),
+                || {
+                    if self.kind == Kind::Check
+                        && let RowStatus::Settled(outcome) = self.status
+                    {
+                        outcome.check_explanation().to_owned()
+                    } else {
+                        self.status.explanation().to_owned()
+                    }
+                },
                 |failure| match self.kind {
                     Kind::Check => failure.check_explanation(),
                     Kind::Create => failure.explanation(),

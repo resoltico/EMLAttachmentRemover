@@ -284,6 +284,11 @@ fn all_no_change_preview_finishes_without_offering_create_and_can_save_report() 
     assert_eq!(c.window().get_rows().row_count(), 1);
     let row = c.window().get_rows().row_data(0).unwrap();
     assert_eq!(row.status, "Nothing to remove");
+    c.window().invoke_select_email(row.key);
+    assert_eq!(
+        c.window().get_detail().sentence,
+        "Nothing to remove. No copy will be made."
+    );
     assert!(!c.window().get_view().can_start);
     assert!(c.window().get_view().can_export);
     let bytes = exported(&c, dir.path(), "clean.jsonl");

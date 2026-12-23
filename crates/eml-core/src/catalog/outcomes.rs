@@ -943,6 +943,15 @@ impl Outcome {
             Self::Failed(_) => Severity::Failure,
         }
     }
+    /// Plain explanation when the item was observed during Check.
+    pub fn check_explanation(self) -> &'static str {
+        if self == Self::NoChange {
+            "Nothing to remove. No copy will be made."
+        } else {
+            self.explanation()
+        }
+    }
+
     /// Plain explanation of the observed result.
     pub fn explanation(self) -> &'static str {
         match self {
