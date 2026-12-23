@@ -1301,7 +1301,9 @@ pub fn part_name(part: &crate::RemovedPart) -> crate::display::DisplayText<'_> {
     )
 }
 /// Column heading for both attachments and other removed content.
-pub const REMOVALS: &str = "Removals";
+pub const ATTACHMENTS: &str = "Attachments";
+/// Destination hint for copies that mirror selected folders.
+pub const MIRRORED_FOLDER_HINT: &str = "Copies keep the folder structure.";
 /// Attachment counts, independent of copy size reduction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Removals {
@@ -2260,7 +2262,7 @@ pub fn accessible_email_label(name: &str, status: &str, removals: Option<Removal
             let count = count.counts();
             format!("{name}. {status}. {count}.")
         }
-        None => format!("{name}. {status}. Removals are unknown."),
+        None => format!("{name}. {status}. Attachments are unknown."),
     }
 }
 

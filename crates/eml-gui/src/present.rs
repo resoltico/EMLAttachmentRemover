@@ -15,8 +15,8 @@ use std::{
     rc::Rc,
 };
 
-fn tone(status: RowStatus) -> crate::Tone {
-    match status.severity() {
+fn tone(severity: Severity) -> crate::Tone {
+    match severity {
         Severity::Neutral => crate::Tone::Muted,
         Severity::Pending => crate::Tone::Accent,
         Severity::Success => crate::Tone::Ok,
@@ -28,7 +28,6 @@ fn tone(status: RowStatus) -> crate::Tone {
 pub(super) trait RowPresentation {
     fn label(&self) -> &'static str;
     fn spoken_status(&self) -> &'static str;
-    fn problem(&self) -> bool;
     fn explanation(&self) -> String;
     fn notice(&self) -> String;
     fn visible_copy_bytes(&self) -> Option<u64>;
@@ -56,9 +55,6 @@ impl RowPresentation for Row {
             _ => self.status.label(),
         }
     }
-    fn problem(&self) -> bool {
-        self.item.attachments_kept || self.status.severity().is_problem()
-    }
     fn explanation(&self) -> String {
         let base = if self.status == RowStatus::Settled(self.item.outcome()) {
             self.item.failure.as_ref().map_or_else(
@@ -84,6 +80,14 @@ impl RowPresentation for Row {
             lines.push(eml_core::catalog::EARLIER_COPY_DETAIL.to_owned());
         }
         lines.push(base);
+        if matches!(
+            self.status,
+            RowStatus::Settled(Outcome::CopySaved | Outcome::AlreadyExists)
+        ) && let Some(bytes) = self.item.size_change_bytes()
+        {
+            use eml_core::catalog::{Locale, Message};
+            lines.push(Message::SizeChange { bytes }.render(Locale::English));
+        }
         // A waiting/missing/unconfirmed replacement must not reuse old outcome claims.
         if self.status == RowStatus::Settled(self.item.outcome()) {
             let meaning = eml_core::catalog::classify(&self.item.facts);
@@ -218,10 +222,6 @@ impl RowPresentation for Row {
     }
 }
 
-pub(super) fn rows(batch: &Batch) -> Vec<Row> {
-    batch.rows()
-}
-
 fn run_failure(batch: &Batch) -> Option<OperationFailure> {
     batch.run_failure()
 }
@@ -347,7 +347,8 @@ impl crate::DesktopController {
             }
             if updates.iter().any(|row| {
                 locations.get(&row.key).is_none_or(|&(position, _)| {
-                    runtime.presentation.problems_only && rows[position].problem() != row.problem()
+                    runtime.presentation.problems_only
+                        && rows[position].is_problem() != row.is_problem()
                 })
             }) {
                 return false;
@@ -356,8 +357,8 @@ impl crate::DesktopController {
             let mut detail = None;
             for row in updates {
                 let (index, visible) = locations[&row.key];
-                problems =
-                    problems + usize::from(row.problem()) - usize::from(rows[index].problem());
+                problems = problems + usize::from(row.is_problem())
+                    - usize::from(rows[index].is_problem());
                 if let Some(index) = visible {
                     self.model.set_row_data(
                         index,
@@ -376,7 +377,7 @@ impl crate::DesktopController {
             }
             let mut view = self.ui.get_view();
             view.can_filter = problems > 0 && !self.locked();
-            view.problems = wording::problem_filter(problems, view.filtered).into();
+            view.problems = wording::problem_filter(problems).into();
             if let Some((total, complete)) = latest.inventory {
                 view.progress = if total > 0 {
                     latest.completed as f32 / total as f32
@@ -392,7 +393,7 @@ impl crate::DesktopController {
                 if active.kind == Kind::Check {
                     let header = wording::header(
                         &runtime.batch,
-                        runtime.presentation.problems_only,
+                        problems,
                         &BatchTotals::default(),
                         Some((total, complete)),
                         latest.completed,
@@ -482,7 +483,7 @@ impl crate::DesktopController {
             .into(),
             size_text: size_text.into(),
             status: row.label().into(),
-            tone: tone(row.status),
+            tone: tone(row.severity()),
             selected: Some(&row.key) == selected,
         }
     }
@@ -580,14 +581,19 @@ impl crate::DesktopController {
     pub(super) fn refresh(&self) {
         use crate::*;
         let mut r = self.runtime.borrow_mut();
-        let rows = rows(&r.batch);
-        if !rows.iter().any(Row::problem) {
+        let eml_core::batch::BatchView {
+            rows,
+            problem_count,
+            totals,
+            ..
+        } = r.batch.view();
+        if problem_count == 0 {
             r.presentation.filter(false);
         }
         if r.presentation.selected.as_ref().is_some_and(|key| {
             !rows
                 .iter()
-                .any(|row| &row.key == key && (!r.presentation.problems_only || row.problem()))
+                .any(|row| &row.key == key && (!r.presentation.problems_only || row.is_problem()))
         }) {
             r.presentation.select(None);
         }
@@ -614,7 +620,6 @@ impl crate::DesktopController {
             .unwrap_or((0, None));
         let (done, inventory) = progress;
         let total = inventory.map(|(total, _complete)| total);
-        let totals = r.batch.totals(&rows);
         let skipped = r
             .batch
             .displayed_run()
@@ -623,7 +628,7 @@ impl crate::DesktopController {
             .and_then(eml_core::catalog::skipped_summary);
         let mut header = wording::header(
             &r.batch,
-            r.presentation.problems_only,
+            problem_count,
             &totals,
             inventory,
             done,
@@ -650,7 +655,7 @@ impl crate::DesktopController {
         keys.clear();
         let mut next = 0;
         for (index, row) in rows.iter().enumerate() {
-            let position = (!r.presentation.problems_only || row.problem()).then(|| {
+            let position = (!r.presentation.problems_only || row.is_problem()).then(|| {
                 let position = next;
                 next += 1;
                 position
@@ -658,12 +663,11 @@ impl crate::DesktopController {
             locations.insert(row.key.clone(), (index, position));
             keys.insert(row_key(&row.key), index);
         }
-        self.problem_rows
-            .set(rows.iter().filter(|row| row.problem()).count());
+        self.problem_rows.set(problem_count);
         self.active_projection.set(active);
         let visible: Vec<_> = rows
             .iter()
-            .filter(|row| !r.presentation.problems_only || row.problem())
+            .filter(|row| !r.presentation.problems_only || row.is_problem())
             .map(|row| self.render_row(row, r.presentation.selected.as_ref()))
             .collect();
         let shared = self.model.row_count().min(visible.len());

@@ -1,6 +1,8 @@
 //! One-list product language; protocol diagnostics remain verbatim in exports.
 use crate::state::{Batch, ReportSource, State};
-use eml_core::catalog::{BatchTotals, HeadlineMode, ORIGINALS_UNCHANGED, REMOVALS, format_bytes};
+use eml_core::catalog::{
+    ATTACHMENTS, BatchTotals, HeadlineMode, ORIGINALS_UNCHANGED, format_bytes,
+};
 pub(super) struct Header {
     pub title: String,
     pub summary: String,
@@ -9,7 +11,7 @@ pub(super) struct Header {
 }
 pub(super) fn header(
     batch: &Batch,
-    problems_only: bool,
+    problem_count: usize,
     totals: &BatchTotals,
     inventory: Option<(u32, bool)>,
     checked: usize,
@@ -17,8 +19,7 @@ pub(super) fn header(
     missing: usize,
 ) -> Header {
     let total = inventory.map(|(total, _complete)| total);
-    let problems = totals.problems();
-    let pill = problem_filter(problems, problems_only).into();
+    let pill = problem_filter(problem_count).into();
     let incomplete_create = batch
         .create
         .as_ref()
@@ -93,7 +94,7 @@ pub(super) fn header(
     }
 }
 
-pub(super) fn problem_filter(problems: usize, _filtered: bool) -> &'static str {
+pub(super) fn problem_filter(problems: usize) -> &'static str {
     if problems == 0 {
         ""
     } else {
@@ -148,7 +149,7 @@ pub(super) fn controls() -> crate::AppWords {
         email: "Email".into(),
         emails: "Emails".into(),
         details_label: "Email details".into(),
-        attachments: REMOVALS.into(),
+        attachments: ATTACHMENTS.into(),
         size: "Size".into(),
         status: eml_core::catalog::fields::STATUS.into(),
         show_copy: "Show Copy".into(),
@@ -158,6 +159,7 @@ pub(super) fn controls() -> crate::AppWords {
         next_to: "Next to originals".into(),
         choose_folder: "Choose Folder…".into(),
         destination_hint: format!("as name{} · never overwrites", eml_core::COPY_SUFFIX).into(),
+        mirrored_folder_hint: eml_core::catalog::MIRRORED_FOLDER_HINT.into(),
         stop: "Stop".into(),
         stopping: "Stopping…".into(),
         show_output: crate::platform::file_manager_label().into(),

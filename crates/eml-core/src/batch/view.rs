@@ -88,6 +88,21 @@ impl Row {
             historical: false,
         }
     }
+
+    /// Presentation severity, retaining any stronger outcome diagnostic.
+    pub fn severity(&self) -> Severity {
+        let severity = self.status.severity();
+        if self.item.attachments_kept && !severity.is_problem() {
+            Severity::Warning
+        } else {
+            severity
+        }
+    }
+
+    /// Whether this row belongs in the problems filter.
+    pub fn is_problem(&self) -> bool {
+        self.severity().is_problem()
+    }
 }
 fn rows<C>(batch: &Batch<C>) -> Vec<Row> {
     let waiting_for_folder = folder_unavailable(batch);
@@ -355,6 +370,8 @@ pub enum PrimaryAction {
 pub struct BatchView {
     /// Ordered row observations.
     pub rows: Vec<Row>,
+    /// Count of rows in the problems filter, including attachment warnings.
+    pub problem_count: usize,
     /// Outcome totals spanning the active batch.
     pub totals: BatchTotals,
     /// Copy bytes minus original bytes for the successfully saved copies.
@@ -374,6 +391,7 @@ impl<C> Batch<C> {
         let totals = self.totals(&rows);
         BatchView {
             size_change_bytes: self.size_change_bytes(&rows),
+            problem_count: rows.iter().filter(|row| row.is_problem()).count(),
             rows,
             totals,
             state: self.state(),

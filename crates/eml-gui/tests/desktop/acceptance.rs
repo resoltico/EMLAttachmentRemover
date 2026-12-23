@@ -487,7 +487,7 @@ fn status_header_aligns_with_text() {
     mock_elapsed_time(Duration::from_millis(1));
     for (heading, text) in [
         ("Email", "one"),
-        ("Removals", "report.pdf"),
+        ("Attachments", "report.pdf"),
         ("Size", "1.0 kB → 834 B"),
         ("Status", "Copy saved"),
     ] {
@@ -1041,6 +1041,70 @@ fn filter_uses_core_outcomes_and_announces_count() {
     assert_eq!(c.window().get_rows().row_count(), 2);
     assert_eq!(c.window().get_view().title, "Finished");
 }
+#[test]
+fn attachment_warning_alone_keeps_the_problems_filter_visible() {
+    init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let signed =
+        include_bytes!("../../../../tests/contract/mime/inputs/67-smime-signed-attachment.eml");
+    let warning = write(root.path(), "signed.eml", signed);
+    let clean = write(root.path(), "clean.eml", PLAIN);
+    let c = controller(root.path(), eml_core::run);
+    c.stage(vec![warning, clean]).unwrap();
+    pump(&c, || !c.is_busy());
+
+    let ui = c.window();
+    assert_eq!(ui.get_rows().row_count(), 2);
+    assert!(ui.get_view().can_filter);
+    assert_eq!(
+        label(&ui, "Show problems only").accessible_checked(),
+        Some(false)
+    );
+    ui.invoke_toggle_problems();
+    assert_eq!(
+        label(&ui, "Show problems only").accessible_checked(),
+        Some(true)
+    );
+    assert_eq!(ui.get_rows().row_count(), 1);
+    let row = ui.get_rows().row_data(0).unwrap();
+    assert_eq!(row.name, "signed.eml");
+    assert_eq!(row.status, "Nothing to remove");
+    assert_eq!(row.tone, eml_gui::Tone::Warn);
+    select_first(&c);
+    assert!(ui.get_detail().notice.contains("Attachments kept"));
+    ui.invoke_toggle_problems();
+    assert_eq!(ui.get_rows().row_count(), 2);
+}
+
+#[test]
+fn completed_copy_describes_growth_from_the_note() {
+    init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let input = include_bytes!("../../../../tests/contract/mime/inputs/45-empty-filename.eml");
+    let expected = include_bytes!("../../../../tests/contract/mime/golden/45-empty-filename.eml");
+    assert!(expected.len() > input.len());
+    let path = write(root.path(), "small.eml", input);
+    let c = controller(root.path(), eml_core::run);
+    c.stage(vec![path]).unwrap();
+    pump(&c, || !c.is_busy());
+    select_first(&c);
+    assert!(
+        !c.window()
+            .get_detail()
+            .sentence
+            .contains("larger (removal note)")
+    );
+    c.start_selection();
+    pump(&c, || !c.is_busy());
+    select_first(&c);
+    assert!(
+        c.window()
+            .get_detail()
+            .sentence
+            .contains("Copy is 246 B larger (removal note).")
+    );
+}
+
 #[test]
 fn filter_stays_until_successes_replace_problems() {
     init_no_event_loop();
@@ -2066,7 +2130,7 @@ fn headers_and_first_row_stay_fixed_across_run_and_filter_states() {
     ui.invoke_toggle_problems();
     assert!((label(&ui, "Email").absolute_position().y - y).abs() <= 1.);
     assert!(
-        (label(&ui, "three.eml. Not an email. Removals are unknown.")
+        (label(&ui, "three.eml. Not an email. Attachments are unknown.")
             .absolute_position()
             .y
             - row_y)
@@ -2179,6 +2243,33 @@ fn unavailable_destination_keeps_checked_rows_and_offers_recheck() {
         "agenda.attachments-removed.eml",
     ] {
         assert!(missing.join(name).is_file());
+    }
+}
+
+#[test]
+fn destination_footer_distinguishes_mirror_structure_from_file_names() {
+    init_no_event_loop();
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let folder = root.join("selected");
+    let source = write(&folder, "nested/one.eml", ATTACHMENT);
+    let destination = root.join("save");
+    fs::create_dir(&destination).unwrap();
+    for (input, mirror, hint) in [
+        (folder, true, "Copies keep the folder structure."),
+        (
+            source,
+            false,
+            "as name.attachments-removed.eml · never overwrites",
+        ),
+    ] {
+        let c = reviewed_controller(root);
+        c.stage(vec![input]).unwrap();
+        c.set_destination(Some(destination.clone()));
+        pump(&c, || !c.is_busy());
+        let ui = c.window();
+        assert_eq!(ui.get_view().mirrors_folders, mirror);
+        label(&ui, &format!("{} · {hint}", destination.display()));
     }
 }
 

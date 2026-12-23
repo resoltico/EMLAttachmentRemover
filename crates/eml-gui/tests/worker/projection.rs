@@ -289,12 +289,11 @@ fn every_core_outcome_and_error_label_reaches_the_view() {
             };
             assert_eq!(row.tone, tone);
             c.window().invoke_select_email(row.key);
-            assert!(
-                c.window()
-                    .get_detail()
-                    .sentence
-                    .starts_with(outcome.explanation())
-            );
+            let explanation = match kind {
+                Kind::Check => outcome.check_explanation(),
+                Kind::Create => outcome.explanation(),
+            };
+            assert!(c.window().get_detail().sentence.starts_with(explanation));
             assert!(c.clipboard_text().unwrap().contains(outcome.label()));
             if matches!(outcome, Outcome::NeedsChecking | Outcome::Unknown) {
                 assert_eq!(c.window().get_view().title, "Finished");
@@ -760,7 +759,7 @@ fn row_attachment_evidence_controls_chips_size_and_accessible_count() {
             false,
             "3 attachments",
         ),
-        (true, "report.pdf", "", "", false, "Removals are unknown"),
+        (true, "report.pdf", "", "", false, "Attachments are unknown"),
         (true, "report.pdf", "", "", false, "1 attachment"),
     ]
     .into_iter()
@@ -921,7 +920,7 @@ fn preview_headline_distinguishes_partial_known_count_from_no_observation() {
     ] {
         let header = crate::wording::header(
             &runtime.batch,
-            runtime.presentation.problems_only,
+            runtime.batch.view().problem_count,
             &totals,
             inventory,
             0,
@@ -1035,7 +1034,7 @@ fn active_create_projects_current_facts_without_inheriting_preview_metadata() {
         launch_error: false,
         stopped: false,
     });
-    let rows = crate::present::rows(batch);
+    let rows = batch.rows();
     assert_eq!(rows[0].status, RowStatus::Copying);
     assert_eq!(rows[1].status, RowStatus::Waiting);
     assert_eq!(rows[2].status, RowStatus::Waiting);
@@ -1048,7 +1047,7 @@ fn active_create_projects_current_facts_without_inheriting_preview_metadata() {
     failed.source_bytes = None;
     failed.copy_bytes = None;
     handle.0.borrow_mut().items.push(failed);
-    let rows = crate::present::rows(batch);
+    let rows = batch.rows();
     assert_eq!(rows[0].item.source_bytes, None);
     assert!(rows[0].item.removed.is_empty());
 
@@ -1062,7 +1061,7 @@ fn active_create_projects_current_facts_without_inheriting_preview_metadata() {
         capture: ReportCapture::Unavailable,
         approval: None,
     });
-    let rows = crate::present::rows(batch);
+    let rows = batch.rows();
     assert_eq!(rows[2].status, RowStatus::Settled(Outcome::NotProcessed));
 }
 
