@@ -312,16 +312,15 @@ pub fn decode_record(bytes: &[u8]) -> Result<EventRecord, serde_json::Error> {
     match &record {
         EventRecord::Item(item) => {
             let outcome = &item.outcome;
-            if let Some(copy) = outcome.copy() {
-                if count_exceeds(
+            if let Some(copy) = outcome.copy()
+                && (count_exceeds(
                     copy.removed.len(),
                     copy.omitted_removals,
                     copy.removal_count,
                 ) || i128::from(copy.size_change_bytes)
-                    != i128::from(copy.copy_bytes) - i128::from(copy.source_bytes)
-                {
-                    return Err(wire_error("Inconsistent removal detail or copy size"));
-                }
+                    != i128::from(copy.copy_bytes) - i128::from(copy.source_bytes))
+            {
+                return Err(wire_error("Inconsistent removal detail or copy size"));
             }
             if let Some(kept) = outcome.kept()
                 && count_exceeds(kept.kept.len(), kept.omitted_kept, kept.kept_count)
