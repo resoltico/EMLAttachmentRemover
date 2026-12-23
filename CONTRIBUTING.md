@@ -13,14 +13,15 @@ must agree. Keep product code separate from transport and platform presentation.
 ## Build from a clean checkout
 
 Install Rust with rustup and a native C/C++ linker. The compiler and components
-come from [rust-toolchain.toml](rust-toolchain.toml); rustup selects them when Cargo
-runs here. `EML_SOURCE_REVISION` optionally supplies a full 40/64-character commit
-ID. A plain build in a workspace checkout reports that checkout's commit. A
-build from source without Git reports `unknown revision` when no revision was
-supplied. Distribution resolves and supplies the source identity to both
-frontends, using the optimized `dist` profile. See [distribution and release](docs/release.md).
-On macOS, install Command Line Tools (`xcode-select --install`); full
-Xcode is unnecessary for builds. Linux development uses Ubuntu 26.04.
+come from [rust-toolchain.toml](rust-toolchain.toml). Rustup selects them when
+Cargo runs here. An ordinary build displays its Git revision when built inside
+the workspace checkout. CI can supply the full commit ID with `EML_SOURCE_REVISION`.
+Without explicit identity or a workspace checkout, version output says
+`unknown revision`. Distribution uses the optimized `dist` profile.
+[Release identity](docs/release.md)
+
+On macOS, install Command Line Tools with `xcode-select --install`. Linux
+development uses Ubuntu 26.04.
 Headless GUI development needs `pkg-config`, `libfontconfig1-dev` and
 `libwayland-dev`.
 Under WSL, clone into the Linux ext4 filesystem (for example `~/src`).
@@ -49,17 +50,18 @@ Install the tools listed under Checks first. For a native GUI on macOS, build
 and open the actual app bundle for native identity and resources:
 
 ```sh
-cargo xtask dist --app --out target/desktop
+cargo xtask dist --out target/desktop
 mkdir -p target/desktop/app
 ditto -x -k target/desktop/emlattachmentremover-gui-*-macos-*.zip target/desktop/app
 open "target/desktop/app/EML Attachment Remover.app"
 ```
 
-The default is the Rust host architecture. To build for the other Mac CPU, add
+On macOS the default builds the CLI and desktop archives for the Rust host
+architecture. Use `--app` to build only the app. For the other Mac CPU, select
 `--target aarch64-apple-darwin` or `--target x86_64-apple-darwin` and install that
-Rust target first. Each command creates a single-architecture app archive.
-Use a fresh output directory on subsequent distributions. The app calls core in
-process and includes no CLI. Its bundle supplies native identity and resources.
+Rust target first. Use a fresh output directory on subsequent distributions.
+The app calls core in process and the bundle supplies native identity and
+resources.
 The GUI library and testing backend support macOS and Linux. Windows supports
 core and the CLI only. The native GUI uses Slint's Winit backend on macOS only.
 Slint compilation selects language edition 1.19 explicitly; the exact toolkit
@@ -85,9 +87,8 @@ cargo install --locked cargo-deny --version "$(awk -F '"' '/^cargo_deny = / {pri
 cargo install --locked cargo-about --features cli --version "$(awk -F '"' '/^cargo_about = / {print $2}' xtask/tools.toml)"
 ```
 
-Installer source checks also need Python 3 (standard library only) and PowerShell 7
-(`pwsh`) on PATH. Install PSScriptAnalyzer at the version declared in tools.toml;
-from PowerShell in the repository:
+Archive smoke requires Python 3.11 or later. Installer source checks need PowerShell 7
+(`pwsh`) on PATH. Install the pinned PSScriptAnalyzer from PowerShell in the repository:
 
 ```powershell
 $toolLines = cargo xtask tool-versions
@@ -115,20 +116,15 @@ On macOS and Linux, once the prerequisites are installed, run:
 cargo xtask ci
 ```
 
-`cargo xtask ci` checks tool versions, formatting,
-dependency policy for the headless graph, macOS native renderers, the separate
-fuzz lockfile, workflows, shell scripts, installer body parity and installer
-source regressions. It also runs Clippy with warnings denied and the workspace
-tests. On macOS it builds separate ad hoc signed Apple Silicon and Intel apps in
-a fresh temporary directory. On Linux it qualifies the musl CLI distribution. Inline exceptions use `#[expect(..., reason = "...")]`.
+`cargo xtask ci` checks pinned tools, formatting, dependency policy, workflows,
+shell scripts and installer source tests. It runs Clippy with warnings denied
+and runs the workspace tests. On macOS it also builds and verifies the ad hoc
+signed Apple Silicon and Intel apps. On Linux it qualifies the musl CLI archive.
+Inline lint exceptions use `#[expect(..., reason = "...")]`.
 
 `cargo xtask ci --rust-only` runs the native Clippy/test portion used by matrix
 jobs. On Windows CI it runs through an explicitly targeted MSVC xtask executable.
-Pull requests run the native tests on Intel macOS, Ubuntu x86-64 and Windows x64,
-plus an exact Linux musl CLI archive smoke. The full tier adds ARM Linux and
-Windows tests, both Mac app archives, six installer checks and the source archive
-check. It runs on main, on PR changes to workflow, installer, xtask, GUI or
-lockfile inputs, and before release archive qualification. GUI tests use Slint's testing
+Windows checks run on both native CPU architectures. GUI tests use Slint's testing
 backend, with no OS UI automation. CLI tests cross the real subprocess boundary. GUI tests use real core and held typed-event callbacks through one runner seam;
 receipt projection units retain exhaustive wording/capability coverage. The native
 document probe uses a separate test binary that is never packaged or released.
@@ -137,11 +133,13 @@ The desktop uses one batch with automatic read-only previews. See the
 [desktop guide](README.md#desktop-app) and [capture process](docs/gui-screenshots/README.md).
 Native Finder/Dock, file panels and appearance are manual checks.
 
-Merge CI producers restore caches and save them only on main. Release builds
-restore those caches.
-Linux development tests and release builds use Ubuntu 26.04 hosts.
-Their CLI targets use separate GNU and musl build outputs. Cache keys include
-the developer-tool pins.
+The regular PR tier runs lint, native Rust checks on Intel macOS, Linux x86-64
+and Windows x64, and Linux CLI archive smoke. Changes to `install/`, `xtask/`,
+`.github/`, `crates/eml-gui/` or `Cargo.lock` also qualify the full packaging
+matrix. Main and release qualification use the full tier. Merge CI restores
+caches and saves them only on main. Cache keys include the developer-tool pins.
+Linux development tests and releases use Ubuntu 26.04 with separate GNU test
+and musl archive targets.
 Weekly mutation shards share locked crate archives seeded by the inventory job.
 Each shard builds in its own cargo-mutants scratch tree.
 
@@ -156,8 +154,8 @@ macOS defaults to `renderer-software`; `renderer-skia` is optional. The full
 `cargo xtask ci` composes them and checks macOS archives separately.
 
 Shell lint checks tracked and non-ignored untracked shell files. It fails if
-listing fails or no shell files are found. `cargo xtask tool-versions` prints pins from the invoking
-workspace, and does not rely on an executable's compiled-in configuration.
+listing fails or there are no shell files. `cargo xtask tool-versions` reads
+pins from the invoking workspace.
 
 ## Distribution and notices
 

@@ -4,48 +4,39 @@
 
 ### Action required
 
-- Regenerate copies from original EML files to remove attachments in nested and forwarded messages and add a removal note. [MIME policy](docs/mime.md)
-- Update copy consumers to look for `.attachments-removed.eml`. Earlier copies stay intact. Check and Create now succeed without a copy when no supported attachment can be removed.
-- Use protocol 4 for requests and reports. Handle no-change, canceled and uncertain items, independent effect receipts and explicit detail omissions. [Protocol](docs/protocol.md)
-- Repair outer parts missing the blank line between headers and body. These emails are refused as damaged.
-- Repair invalid outer MIME boundaries before editing. Editable mixed messages require a 1–70 character boundary that follows RFC 2046.
-- Use distinct copy and mirror names on case-insensitive APFS. Check and Create can group compatibility spellings, even where the names could coexist.
-- Obtain fresh originals for Windows emails with download marks over 64 KiB. New copies retain the mark on volumes with named streams, where oversized marks prevent saving.
+- Use `--check` in scripts that preview copies. Update JSON integrations to protocol 3 with the `check` request field and tagged outcomes. [Protocol](docs/protocol.md)
+- Update copy consumers to use `.attachments-removed.eml`. Regenerate copies from the original emails to apply the new removal policy.
+- Obtain fresh originals for Windows emails with download marks above 64 KiB before saving copies on volumes that preserve those marks. [Copy behavior](docs/copy-behavior.md)
 
 ### Changes
 
-- Reports retain exact removal counts and byte totals when detail is omitted. Use `--format json --full-detail` to stream all details.
-- Only messages with an eligible edit reserve output routes. No-change messages still receive original-file protection.
-- Desktop Create and Continue require renewed approval when source bytes or planned work change. Check counts new copies and existing copies to verify separately.
-- Start Over and adding emails prompt before discarding a complete unsaved desktop report.
-- On Windows, `*` and `?` in the last part of a command-line path select matching email files in that folder.
-- JSON output uses ASCII with Unicode escapes so console encodings preserve names. [Protocol](docs/protocol.md)
+- Copies include a removal note that names the removed attachments and records SHA-256 values when their contents can be decoded.
+- Check shows attachments and the expected copy size. Reports describe kept attachments, the copy's size change and any leftover temporary files.
+- Use **Check Again** after restoring a missing save folder. The app keeps the attachment facts on screen while recovering the batch.
+- Save Report exports a complete desktop batch, including runs before Continue. Start Over prompts when a copy-making run has an unsaved report. [Protocol](docs/protocol.md)
+- Use `*` or `?` in the last part of a Windows command-line path to select matching emails.
+- JSON Lines output escapes non-ASCII characters, so paths and names survive a legacy console encoding. [Protocol](docs/protocol.md)
 
 ### Fixed
 
-- Windows saves copies on local exFAT and FAT32 volumes, which lack named streams. Download marks remain on the originals. [Copy behavior](docs/copy-behavior.md)
-- Selected local APFS directory routes share one walk when native evidence proves case or normalization aliases.
-- Desktop preview retains attachment evidence and spelling-only copy predictions for a missing save folder. Native destination checks wait until the folder is available.
-- A selected path that does not exist fails alone. Other selected emails are still processed.
-- A readable, identical earlier copy counts as done even if it is read-only or its folder no longer allows writing.
-- Copies saved to Windows network folders count as saved when the folder does not offer a flush. Reports retain the unavailable flush and its system code.
-- Read failures explain whether the path is missing or invalid, the file is open elsewhere, access is denied, the location is unsupported or the network is unreachable.
-- Selections of the same directory through proved relative and absolute routes share discovery. A stop during classification reports the active attempt and preserves completed observations.
-- A save folder lost before settlement now fails the run even when the last emails need no copy. Earlier verified copies remain in the report.
-- Desktop keeps the last complete Check or stopped report during save-folder recovery. If a newer report arrives during a save or discard decision, it gets its own confirmation.
-- Recent save folders and multiple output locations activate the selected path. Their popup rows fit at minimum width and keep the path suffix visible.
-- Desktop list selection and keyboard navigation update only the affected rows.
-- Attachment-only messages produce a readable removal note. Mail footers after a MIME delimiter stay in the copy.
-- Folder scans walk directories with reserved copy suffixes and accept explicitly selected ordinary suffixed files. Only automatic scans skip ordinary files with those names.
-- Windows explains a path whose last backslash swallowed the closing quote and accepts `/?`. The CLI shows usage when called without arguments.
-- JSON requests accept a UTF-8 byte order mark. Recognized UTF-16 and UTF-32 requests are refused with encoding guidance.
+- Gmail, Outlook and Apple Mail attachments can be removed while pictures shown in messages and useful calendar invitations stay readable.
+- Attachments can be removed inside forwarded emails and nested messages. The copy keeps the forwarding text and list footers.
+- An attachment-only email can become a copy whose body is the removal note.
+- Check explains when protected content keeps an attachment. Signed and encrypted content stays intact.
+- A refused file leaves unrelated emails available for processing. An unreadable subfolder no longer blocks copies to a disjoint save folder.
+- Copy names use the stored filename spelling. Long stems shortened for the save folder include a digest so distinct stems remain distinct.
+- On a case-insensitive save folder, the first contender saves its copy and later aliases are refused with the existing name.
+- Local Windows FAT32 and exFAT support saving copies. Download marks remain on the originals. [Copy behavior](docs/copy-behavior.md)
+- A byte-identical existing copy counts as done when the filesystem permits its verification. [Copy behavior](docs/copy-behavior.md)
+- Continue includes copies already saved in the batch totals. The problems filter keeps the same label while active.
+- An unavailable save folder leaves the completed report available. Report details distinguish preparation, publication and cleanup failures.
 
 ### Contributors
 
-- macOS CI runs the full Clippy and test suite on `macos-15-intel` to avoid hosted ARM64 runner capacity cancellations.
+- Plain Git checkout builds show the source revision. Builds without source identity display an unknown revision. [Build setup](CONTRIBUTING.md)
+- `cargo xtask dist` builds the CLI and app on macOS and the CLI on other supported hosts. [Release checks](docs/release.md)
 - Use Python 3.11 or later to qualify CLI archives against per-case TOML expectations and byte-exact MIME copies. [Release checks](docs/release.md)
-- Verify shared installer harnesses against the existing source pin. Native Windows tests require a live prior executable during an update.
-- Smoke-test the published installers by release tag on Linux and Windows.
+- Run the full gate locally with `cargo xtask ci`. Hosted PR checks select packaging verification based on changed paths. [Checks](CONTRIBUTING.md#checks)
 
 ## [12.0.1] - 2026-12-18
 
@@ -463,7 +454,8 @@ This tagged candidate's release workflow stopped before asset publication; its c
 
 - First public release.
 
-[Unreleased]: https://github.com/resoltico/EMLAttachmentRemover/compare/v11.0.0...HEAD
+[Unreleased]: https://github.com/resoltico/EMLAttachmentRemover/compare/v12.0.1...HEAD
+[12.0.1]: https://github.com/resoltico/EMLAttachmentRemover/compare/v11.0.0...v12.0.1
 [11.0.0]: https://github.com/resoltico/EMLAttachmentRemover/compare/v10.0.0...v11.0.0
 [6.0.0]: https://github.com/resoltico/EMLAttachmentRemover/compare/v5.0.0...v6.0.0
 [5.0.0]: https://github.com/resoltico/EMLAttachmentRemover/compare/v4.0.0...v5.0.0
