@@ -724,7 +724,7 @@ fn missing_source_fails_alone_while_invalid_output_is_exit_two() {
 }
 #[cfg(unix)]
 #[test]
-fn an_unresolvable_source_still_stops_other_selected_emails() {
+fn a_circular_operand_fails_without_blocking_a_sibling_copy() {
     let dir = root();
     fs::write(dir.path().join("good.eml"), INPUT).unwrap();
     std::os::unix::fs::symlink("loop", dir.path().join("loop")).unwrap();
@@ -736,14 +736,14 @@ fn an_unresolvable_source_still_stops_other_selected_emails() {
     assert_eq!(output.status.code(), Some(1));
     let records = events(&output.stdout);
     let summary = records.last().unwrap();
-    assert_eq!(summary["run_error"]["code"], "INPUT_ADMISSION_FAILED");
-    assert_eq!(summary["collection_complete"], false);
-    assert_eq!(summary["counts"]["not_processed"], 1);
-    assert!(!dir.path().join("good.attachments-removed.eml").exists());
-
-    let human = invoke(dir.path(), &["--", "loop", "good.eml"], None);
-    assert_eq!(human.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&human.stdout).contains("The total is incomplete"));
+    assert!(summary["run_error"].is_null());
+    assert_eq!(summary["collection_complete"], true);
+    assert_eq!(summary["counts"]["not_processed"], 0);
+    assert_eq!(summary["counts"]["failed"], 1);
+    assert_eq!(
+        fs::read(dir.path().join("good.attachments-removed.eml")).unwrap(),
+        GOLDEN
+    );
 }
 
 #[test]
@@ -1037,7 +1037,10 @@ fn distinct_termination_requests_force_owned_process_after_observed_partial_repo
     stdout.read_to_end(&mut partial).unwrap();
     assert!(!partial.is_empty());
     assert!(!String::from_utf8_lossy(&partial).contains("\"type\":\"summary\""));
-    assert!(stderr.join().unwrap().is_empty());
+    assert_eq!(
+        stderr.join().unwrap(),
+        b"Stopped immediately after a second termination request.\n"
+    );
     assert_eq!(fs::read(&copy).unwrap(), golden);
     assert_eq!(fs::read(root.path().join("a.eml")).unwrap(), input);
     root.close().unwrap();
