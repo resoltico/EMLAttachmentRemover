@@ -41,13 +41,13 @@ struct Arguments {
     /// Check inputs and planned destinations without writing copies.
     #[arg(long, conflicts_with = "request")]
     check: bool,
-    /// Choose readable results or protocol-4 JSON lines.
+    /// Choose readable results or JSON lines.
     #[arg(long, value_enum, default_value = "human")]
     format: Format,
     /// Stream all removal details as separate JSON records.
     #[arg(long, requires = "format")]
     full_detail: bool,
-    /// Read a protocol-4 JSON request from FILE, or from stdin with '-'.
+    /// Read a JSON request from FILE, or from stdin with '-'.
     #[arg(long,value_name="FILE|-",conflicts_with_all=["paths","output_directory","check"])]
     request: Option<OsString>,
     /// EML files or folders to process. Use '--' before filenames starting with '-'.
