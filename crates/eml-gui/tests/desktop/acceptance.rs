@@ -218,7 +218,7 @@ fn native_resize_constraints_admit_the_declared_minimum_and_large_windows() {
 }
 
 #[test]
-fn admission_notice_is_visible_in_the_empty_window_and_expires() {
+fn admission_notice_persists_until_dismissed() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let c = controller(root.path(), eml_core::run);
@@ -232,6 +232,8 @@ fn admission_notice_is_visible_in_the_empty_window_and_expires() {
     assert!(labels(&c.window()).iter().any(|label| label == text));
     mock_elapsed_time(Duration::from_secs(6));
     c.tick();
+    assert_eq!(c.window().get_view().notice.as_str(), text);
+    c.window().invoke_dismiss_notice();
     assert!(c.window().get_view().notice.is_empty());
     assert!(!labels(&c.window()).iter().any(|label| label == text));
 }
@@ -254,7 +256,10 @@ fn standard_copy_uses_diagnostic_selection_and_explicit_copy_details_keeps_full_
             .set_clipboard_text(&text, slint::platform::Clipboard::DefaultClipboard);
     });
     let mut view = ui.get_view();
-    view.diagnostics = "diagnostic selection and more".into();
+    view.diagnostics = "Code: EXAMPLE
+Phase: prepare"
+        .into();
+    view.diagnostic_summary = "diagnostic selection and more".into();
     ui.set_view(view);
     mock_elapsed_time(Duration::from_millis(1));
     label(&ui, "Details…").mock_single_click(slint::platform::PointerEventButton::Left);
@@ -276,7 +281,8 @@ fn standard_copy_is_enabled_for_a_focused_diagnostic_without_a_selected_email() 
     assert!(c.selected_original().is_none());
     assert!(!ui.get_view().can_copy);
     let mut view = ui.get_view();
-    view.diagnostics = "selection without a row".into();
+    view.diagnostics = "Code: EXAMPLE".into();
+    view.diagnostic_summary = "selection without a row".into();
     ui.set_view(view);
     mock_elapsed_time(Duration::from_millis(1));
     label(&ui, "Details…").mock_single_click(slint::platform::PointerEventButton::Left);
@@ -565,7 +571,11 @@ fn real_core_rows_and_headlines_for_check_done_and_rerun() {
                 c.window().get_view().problem,
                 h.take_problem().unwrap_or_default()
             );
-            let expected = h.parts;
+            let expected: Vec<_> = if *mode == RunMode::Check {
+                outcome.totals().plans.labels().collect()
+            } else {
+                h.parts
+            };
             let actual = c.window().get_view().summary;
             assert!(actual.starts_with(&expected.join(" · ")), "{actual}");
             assert_eq!(c.window().get_rows().row_count(), items.len());
@@ -928,12 +938,15 @@ fn details_come_only_from_typed_whole_run_failure() {
         )
     );
     label(&c.window(), "Details…").mock_single_click(slint::platform::PointerEventButton::Left);
+    let detail = label(&c.window(), "Processing details")
+        .accessible_value()
+        .unwrap();
     assert_eq!(
-        label(&c.window(), "Processing details")
-            .accessible_value()
-            .unwrap(),
-        text
+        detail,
+        "No .eml files were found in the selected files and folders."
     );
+    assert!(!detail.contains("Code:") && !detail.contains("Phase:"));
+    assert_eq!(c.run_diagnostics().as_deref(), Some(text.as_str()));
     let root = tempfile::tempdir().unwrap();
     write(root.path(), "mail.eml", ATTACHMENT);
     let invalid = root.path().join("missing-folder");
@@ -1017,7 +1030,7 @@ fn filter_uses_core_outcomes_and_announces_count() {
     c.window().invoke_toggle_problems();
     assert_eq!(c.window().get_rows().row_count(), 2);
     assert_eq!(c.window().get_view().summary, original);
-    label(&c.window(), "Show all emails");
+    label(&c.window(), "Show problems only");
     select_first(&c);
     c.window().invoke_toggle_problems();
     assert_eq!(c.window().get_rows().row_count(), 36);
@@ -1523,7 +1536,7 @@ fn destination_popup_tracks_control_at_all_widths() {
     for width in [760.0, 1080.0, 1920.0] {
         ui.window().set_size(slint::LogicalSize::new(width, 700.0));
         mock_elapsed_time(Duration::from_millis(1));
-        let button = label(&ui, "Next to originals ▾");
+        let button = label(&ui, "Next to originals");
         let x = button.absolute_position().x;
         button.mock_single_click(slint::platform::PointerEventButton::Left);
         mock_elapsed_time(Duration::from_millis(1));
@@ -2191,7 +2204,7 @@ fn unreadable_settings_filter_and_action_scope_are_visible() {
     assert_eq!(c.window().get_view().primary, "Remove Attachments");
     c.window().invoke_toggle_problems();
     assert_eq!(
-        label(&c.window(), "Show all emails").accessible_checked(),
+        label(&c.window(), "Show problems only").accessible_checked(),
         Some(true)
     );
     assert_eq!(c.window().get_rows().row_count(), 1);
@@ -2226,6 +2239,8 @@ fn failed_settings_save_keeps_session_choice_and_warns_until_retry_succeeds() {
     pump(&c, || report.is_file() && !c.is_busy());
     mock_elapsed_time(Duration::from_secs(7));
     c.tick();
+    assert_eq!(c.window().get_view().notice.as_str(), "Report saved.");
+    c.window().invoke_dismiss_notice();
     let warning = "Settings couldn’t be saved. Your choices apply for this session. Choose a save option to try again.";
     assert_eq!(c.window().get_view().notice, warning);
     assert_eq!(fs::read(original).unwrap(), b"leave this directory intact");
@@ -2606,7 +2621,7 @@ fn preinventory_folder_loss_keeps_check_and_recovers_on_same_recent_choice() {
         (checked.chip1, checked.copy_size)
     );
     assert!(ui.get_view().banner.contains("wrote no copies"));
-    assert!(ui.get_view().footer_notice.contains("destination"));
+    assert!(ui.get_view().banner.contains("destination"));
     assert_eq!(row.status, "Waiting for save folder");
     assert_eq!(ui.get_view().primary, "Check Again");
     assert!(ui.get_view().can_start);
@@ -2636,7 +2651,7 @@ fn preinventory_folder_loss_keeps_check_and_recovers_on_same_recent_choice() {
 }
 
 #[test]
-fn reset_guards_unsaved_check_done_and_stopped_report_bytes() {
+fn reset_guards_unsaved_create_and_stopped_report_bytes() {
     init_no_event_loop();
     for state in [BatchState::Ready, BatchState::Done, BatchState::Stopped] {
         let scratch = tempfile::tempdir().unwrap();
@@ -2669,7 +2684,13 @@ fn reset_guards_unsaved_check_done_and_stopped_report_bytes() {
         let selected = c.selected_original();
         assert_eq!(ui.get_view().state, state);
         c.start_over();
+        if state == BatchState::Ready {
+            assert!(!ui.get_view().confirm_ingress);
+            assert_eq!(ui.get_view().state, BatchState::Empty);
+            continue;
+        }
         assert!(ui.get_view().confirm_ingress);
+        assert!(!ui.get_view().decision_body.contains("run "));
         ui.invoke_cancel_ingress();
         assert_eq!(c.selected_original(), selected);
         assert_eq!(ui.get_view().state, state);
@@ -2752,7 +2773,7 @@ fn popup_path_rows_fit_and_dispatch_by_pointer_and_keyboard() {
             row.size()
         );
     };
-    label(&ui, "Next to originals ▾").mock_single_click(pointer);
+    label(&ui, "Next to originals").mock_single_click(pointer);
     mock_elapsed_time(Duration::from_millis(1));
     for path in [a, b] {
         inside_popup(&label(&ui, path));
@@ -2760,8 +2781,17 @@ fn popup_path_rows_fit_and_dispatch_by_pointer_and_keyboard() {
     label(&ui, a).mock_single_click(pointer);
     pump(&c, || !c.is_busy());
     assert_eq!(ui.get_view().destination_full, a);
-    label(&ui, "first ▾").mock_single_click(pointer);
+    label(&ui, a).mock_single_click(pointer);
     mock_elapsed_time(Duration::from_millis(1));
+    assert!(
+        ui.get_recent_destinations()
+            .iter()
+            .any(|choice| choice.current && choice.label == a)
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, a)
+            .any(|element| element.accessible_checked() == Some(true))
+    );
     key(&ui, slint::platform::Key::Tab);
     key(&ui, slint::platform::Key::Tab);
     key(&ui, slint::platform::Key::Return);

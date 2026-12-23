@@ -82,8 +82,8 @@ impl DesktopController {
         let productive = runs
             .iter()
             .rev()
-            .find(|run| matches!(run.kind, BatchRunKind::Create | BatchRunKind::Continue))
-            .map_or(latest, |run| run.generation);
+            .find(|run| matches!(run.kind, BatchRunKind::Create | BatchRunKind::Continue))?
+            .generation;
         self.saved_report
             .borrow()
             .as_ref()

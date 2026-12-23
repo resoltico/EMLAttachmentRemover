@@ -278,7 +278,7 @@ fn stale_native_opener_feedback_cannot_replace_a_later_batch_notice() {
         std::thread::yield_now();
     }
     assert_eq!(
-        c.notice.borrow().as_ref().unwrap().0.text(),
+        c.notice.borrow().as_ref().unwrap().text(),
         "current batch notice"
     );
 }
@@ -376,6 +376,17 @@ fn theme_tokens_keep_readable_contrast_in_both_schemes() {
         assert!(ratio(front, back) >= 4.5);
     }
     for background in ["surface", "raised", "accent-soft"] {
+        for (scheme, (&front, &back)) in tokens["control-border"]
+            .iter()
+            .zip(&tokens[background])
+            .enumerate()
+        {
+            let contrast = ratio(front, back);
+            assert!(
+                contrast >= 3.0,
+                "Control border on {background}, scheme {scheme}: {contrast}"
+            );
+        }
         for foreground in ["text", "muted", "accent", "ok", "warn", "bad"] {
             assert_eq!(tokens[foreground].len(), 2);
             assert_eq!(tokens[background].len(), 2);
@@ -554,7 +565,7 @@ fn invalid_destination_keeps_the_choice_and_renders_the_core_path_cause() {
         violation: eml_core::PathViolation::EmbeddedNul,
     }
     .to_string();
-    assert_eq!(c.notice.borrow().as_ref().unwrap().0.text(), expected);
+    assert_eq!(c.notice.borrow().as_ref().unwrap().text(), expected);
 }
 
 #[test]
@@ -646,8 +657,8 @@ fn displaying_the_saved_report_text_does_not_enable_reveal() {
     assert!(c.can_show_report());
     assert_eq!(c.ui.get_view().notice, eml_core::catalog::REPORT_SAVED);
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(1));
-    assert!(!c.can_show_report());
-    c.refresh();
+    assert!(c.can_show_report());
+    c.dismiss_notice();
     assert!(c.ui.get_view().notice.is_empty());
     c.tick();
     assert!(c.notice.borrow().is_none());

@@ -146,7 +146,7 @@ pub struct DesktopController {
     pending_save: RefCell<Option<ReportExport>>,
     pending_batch: RefCell<Option<PendingBatch>>,
     drops: RefCell<ingress::DropBatch>,
-    notice: RefCell<Option<(Notice, u64)>>,
+    notice: RefCell<Option<Notice>>,
     saved_report: RefCell<Option<SavedReport>>,
     open_jobs: RefCell<Vec<OpenJob>>,
     open_feedback_generation: Cell<u64>,
@@ -453,15 +453,6 @@ impl DesktopController {
     }
     /// Drain typed observations and settle workers before dispatching pending work.
     pub fn tick(&self) {
-        let expired = self
-            .notice
-            .borrow()
-            .as_ref()
-            .is_some_and(|(_, at)| now_ms().saturating_sub(*at) >= 6000);
-        if expired {
-            self.notice.borrow_mut().take();
-            self.presentation_dirty.set(true);
-        }
         if platform::take_quit() {
             self.request_quit();
         }
@@ -599,7 +590,7 @@ impl DesktopController {
     fn set_notice(&self, notice: Notice) {
         self.invalidate_open_feedback();
         self.presentation_dirty.set(true);
-        *self.notice.borrow_mut() = Some((notice, now_ms()));
+        *self.notice.borrow_mut() = Some(notice);
     }
     /// Informational feedback from native adapters.
     pub fn success(&self, text: &str) {
@@ -801,6 +792,18 @@ impl DesktopController {
         }
     }
 
+    fn dismiss_notice(&self) {
+        self.notice.borrow_mut().take();
+        self.presentation_dirty.set(true);
+        self.refresh();
+    }
+
+    /// Compact run guidance and full copyable technical details have separate fields.
+    pub fn run_diagnostics(&self) -> Option<String> {
+        let detail = self.ui.get_view().diagnostics;
+        (!self.locked() && !detail.is_empty()).then(|| detail.to_string())
+    }
+
     fn invalidate_open_feedback(&self) {
         self.open_feedback_generation
             .set(self.open_feedback_generation.get().wrapping_add(1));
@@ -882,6 +885,7 @@ fn row_key(path: &Path) -> String {
 fn update_path_model(
     current: ModelRc<PathChoice>,
     paths: &[PathBuf],
+    selected_path: Option<&Path>,
     replace: impl FnOnce(ModelRc<PathChoice>),
 ) {
     let choices: Vec<_> = paths
@@ -889,6 +893,7 @@ fn update_path_model(
         .map(|path| PathChoice {
             key: row_key(path).into(),
             label: eml_core::display::DisplayPath::new(path).to_string().into(),
+            current: selected_path == Some(path),
         })
         .collect();
     if !current.iter().eq(choices.iter().cloned()) {

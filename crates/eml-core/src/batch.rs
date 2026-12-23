@@ -81,6 +81,8 @@ pub struct ExportableReport<'a, C> {
     pub bytes: &'a C,
     /// Which completed report the adapter can export.
     pub source: ReportSource,
+    /// Phase associated with the capture.
+    pub kind: Kind,
 }
 
 /// Commands recognised by an interface-owned batch.
@@ -406,22 +408,25 @@ impl<C> Batch<C> {
 
     /// Select the most relevant completed report.
     pub fn exportable_report(&self) -> Option<ExportableReport<'_, C>> {
-        let ((generation, bytes), source) = if let Some(stopped) = self.retained_stopped_report() {
-            (stopped, ReportSource::StoppedCreate)
-        } else if let Some(create) = &self.create {
-            (create.capture()?, ReportSource::Current)
-        } else if let Some(check) = self.check.as_ref().and_then(Slot::capture) {
-            (check, ReportSource::Current)
-        } else {
-            (
-                self.previous_check.as_ref()?.capture()?,
-                ReportSource::EarlierCheck,
-            )
-        };
+        let ((generation, bytes), source, kind) =
+            if let Some(stopped) = self.retained_stopped_report() {
+                (stopped, ReportSource::StoppedCreate, Kind::Create)
+            } else if let Some(create) = &self.create {
+                (create.capture()?, ReportSource::Current, Kind::Create)
+            } else if let Some(check) = self.check.as_ref().and_then(Slot::capture) {
+                (check, ReportSource::Current, Kind::Check)
+            } else {
+                (
+                    self.previous_check.as_ref()?.capture()?,
+                    ReportSource::EarlierCheck,
+                    Kind::Check,
+                )
+            };
         Some(ExportableReport {
             generation,
             bytes,
             source,
+            kind,
         })
     }
 
@@ -485,6 +490,30 @@ impl<C> Batch<C> {
             State::Empty | State::Removing | State::Done => decide(CopyPreview::Inactive),
         }
     }
+    /// Whether the explicit save folder mirrors discovered selected subfolders.
+    pub fn mirrors_folders(&self) -> bool {
+        if self.destination.is_none() {
+            return false;
+        }
+        let selected: std::collections::HashSet<_> =
+            self.inputs.iter().map(PathBuf::as_path).collect();
+        self.displayed_check()
+            .and_then(|slot| slot.report.as_ref())
+            .is_some_and(|handle| {
+                handle.with_report(|run| {
+                    run.start().is_some_and(|start| {
+                        start.known.iter().any(|source| {
+                            [&source.native, &source.display].into_iter().any(|path| {
+                                path.ancestors()
+                                    .skip(1)
+                                    .any(|ancestor| selected.contains(ancestor))
+                            })
+                        })
+                    })
+                })
+            })
+    }
+
     /// Read current inventory and save-folder failure observations.
     pub fn with_copy_observations<T>(
         &self,

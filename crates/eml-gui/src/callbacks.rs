@@ -2,6 +2,13 @@
 use super::*;
 impl DesktopController {
     pub(super) fn bind(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.ui.on_dismiss_notice(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.dismiss_notice();
+            }
+        });
+
         self.bind_text_commands();
         macro_rules! bind {
             ($method:ident,$body:expr) => {{

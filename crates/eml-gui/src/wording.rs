@@ -62,7 +62,7 @@ pub(super) fn header(
                 failure,
             );
             problem = h.take_problem();
-            (h.verdict, h.parts)
+            (h.verdict, totals.plans.labels().collect())
         }
         State::Removing => (
             "Removing attachments…".into(),
@@ -93,11 +93,9 @@ pub(super) fn header(
     }
 }
 
-pub(super) fn problem_filter(problems: usize, filtered: bool) -> &'static str {
+pub(super) fn problem_filter(problems: usize, _filtered: bool) -> &'static str {
     if problems == 0 {
         ""
-    } else if filtered {
-        "Show all emails"
     } else {
         "Show problems only"
     }
@@ -121,6 +119,8 @@ pub(super) fn estimate(seconds: Option<u64>) -> String {
 
 pub(super) fn controls() -> crate::AppWords {
     crate::AppWords {
+        dismiss_notice: "Dismiss".into(),
+        copy_run_details: "Copy Processing Details".into(),
         new_batch_title: "Save this batch’s report?".into(),
         about_title: format!("About {product}", product = eml_core::product::DISPLAY_NAME).into(),
         version_prefix: "Version ".into(),
@@ -360,13 +360,11 @@ pub(super) fn retained_report_notice(source: ReportSource) -> Option<&'static st
 pub(super) fn report_decision(pending: u64, current: Option<u64>) -> (String, &'static str) {
     match current {
         Some(generation) if generation == pending => (
-            format!("The current results and report from run {generation} will be cleared."),
+            "The current results and unsaved report will be cleared.".into(),
             "Discard Report",
         ),
-        Some(generation) => (
-            format!(
-                "A newer report from run {generation} is available. Review it before clearing the batch."
-            ),
+        Some(_) => (
+            "A newer report is available. Review it before clearing the batch.".into(),
             "Review New Report",
         ),
         None => ("The report is unavailable.".into(), "Review Report"),

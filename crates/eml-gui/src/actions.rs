@@ -84,9 +84,11 @@ impl DesktopController {
     pub(super) fn can_show_report(&self) -> bool {
         !self.locked()
             && self.saved_report.borrow().is_some()
-            && self.notice.borrow().as_ref().is_some_and(|(notice, at)| {
-                matches!(notice, Notice::ReportSaved) && now_ms().saturating_sub(*at) < 6000
-            })
+            && self
+                .notice
+                .borrow()
+                .as_ref()
+                .is_some_and(|notice| matches!(notice, Notice::ReportSaved))
     }
 }
 

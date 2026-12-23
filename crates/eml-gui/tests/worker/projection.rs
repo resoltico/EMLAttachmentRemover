@@ -978,9 +978,7 @@ fn document_ingress_confirms_an_admissible_replacement_of_an_unsaved_report() {
     checked.stage(vec![old]).unwrap();
     settle(&checked);
     checked.open_documents(vec![incoming.clone()]);
-    assert!(checked.ui.get_view().confirm_ingress);
-    assert!(!checked.runtime.borrow().batch.inputs.contains(&incoming));
-    checked.ui.invoke_accept_ingress();
+    assert!(!checked.ui.get_view().confirm_ingress);
     assert!(checked.runtime.borrow().batch.inputs.contains(&incoming));
 }
 

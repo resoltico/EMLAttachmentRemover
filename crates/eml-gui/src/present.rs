@@ -701,6 +701,7 @@ impl crate::DesktopController {
                 )
             })
             .unwrap_or_default();
+        let batch_banner = banner(&r.batch);
         let mut view = BatchView {
             decision_body: decision_body.into(),
             decision_action: decision_action.into(),
@@ -714,7 +715,7 @@ impl crate::DesktopController {
             problem: header.problem.into(),
             summary: header.summary.into(),
             problems: header.problems.into(),
-            banner: banner(&r.batch).into(),
+            banner: batch_banner.as_str().into(),
             diagnostics: {
                 let mut diagnostics = run_failure(&r.batch)
                     .map(|e| wording::failure_details(&e))
@@ -739,7 +740,6 @@ impl crate::DesktopController {
                 .notice
                 .borrow()
                 .as_ref()
-                .filter(|(_, at)| now_ms().saturating_sub(*at) < 6000)
                 .map_or_else(
                     || {
                         if crate::report_export::capture_failed(&r.batch) {
@@ -752,7 +752,7 @@ impl crate::DesktopController {
                             String::new()
                         }
                     },
-                    |(notice, _)| notice.text().to_owned(),
+                    |notice| notice.text().to_owned(),
                 )
                 .into(),
             primary: if r.batch.primary_action() == eml_core::batch::PrimaryAction::CheckAgain {
@@ -766,7 +766,11 @@ impl crate::DesktopController {
             }
             .into(),
             footer_notice: {
-                let unavailable = folder_notice(&r.batch);
+                let unavailable = if batch_banner.is_empty() {
+                    folder_notice(&r.batch)
+                } else {
+                    String::new()
+                };
                 let retained_notice = report
                     .map(|report| report.source)
                     .and_then(wording::retained_report_notice);
@@ -785,6 +789,7 @@ impl crate::DesktopController {
                     .is_some_and(|completion| {
                         matches!(completion.capture, worker::ReportCapture::Failed)
                     })
+                    || r.batch.report_exhausted()
                 {
                     eml_core::catalog::REPORT_CAPTURE_FAILED.into()
                 } else if r.preferences.status() == SettingsStatus::Unreadable {
@@ -803,6 +808,12 @@ impl crate::DesktopController {
                 })
                 .into(),
             footer: wording::footer(state).into(),
+            mirrors_folders: r.batch.mirrors_folders(),
+            can_dismiss_notice: self.notice.borrow().is_some(),
+            diagnostic_summary: run_failure(&r.batch).map_or_else(
+                || eml_core::catalog::RUN_INCOMPLETE.into(),
+                |error| error.explanation().into(),
+            ),
             destination: r
                 .batch
                 .destination
@@ -837,6 +848,7 @@ impl crate::DesktopController {
             ..Default::default()
         };
         let recent = r.preferences.recent_destinations().to_vec();
+        let destination = r.batch.destination.clone();
         let revision = r.projection_revision();
         drop(r);
         *self.rows.borrow_mut() = rows;
@@ -852,12 +864,22 @@ impl crate::DesktopController {
         view.quit_now = self.can_quit_now();
         self.ui.set_view(view);
         self.ui.set_detail(detail);
-        update_path_model(self.ui.get_recent_destinations(), &recent, |model| {
-            self.ui.set_recent_destinations(model);
-        });
-        update_path_model(self.ui.get_output_roots(), &self.output_roots(), |model| {
-            self.ui.set_output_roots(model);
-        });
+        update_path_model(
+            self.ui.get_recent_destinations(),
+            &recent,
+            destination.as_deref(),
+            |model| {
+                self.ui.set_recent_destinations(model);
+            },
+        );
+        update_path_model(
+            self.ui.get_output_roots(),
+            &self.output_roots(),
+            None,
+            |model| {
+                self.ui.set_output_roots(model);
+            },
+        );
         if !self.inputs_enabled() {
             self.ui.set_drop_hovered(false);
         }

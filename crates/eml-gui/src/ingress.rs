@@ -188,14 +188,18 @@ pub fn install_native(
     });
     let clipboard = Rc::new(std::cell::RefCell::new(None::<arboard::Clipboard>));
     let weak = Rc::downgrade(controller);
-    ui.on_copy_details(move || {
+    let copy_details = Rc::new(move |run: bool| {
         let Some(c) = weak.upgrade() else {
             return;
         };
-        if !c.can_show_original() {
-            return;
-        }
-        let Some(text) = c.clipboard_text() else {
+        let details = if run {
+            c.run_diagnostics()
+        } else if c.can_show_original() {
+            c.clipboard_text()
+        } else {
+            None
+        };
+        let Some(text) = details else {
             return;
         };
         let result = (|| {
@@ -209,6 +213,9 @@ pub fn install_native(
             c.message(&e.to_string());
         }
     });
+    let row_details = copy_details.clone();
+    ui.on_copy_details(move || row_details(false));
+    ui.on_copy_run_details(move || copy_details(true));
     for copy in [false, true] {
         let weak = Rc::downgrade(controller);
         let reveal = move || {
