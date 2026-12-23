@@ -1,0 +1,10 @@
+protects = "Preserves the baseline edited outcome for unquoted utf8 filename."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "text/plain"
+filename = "rēķins.pdf"
+reason = "attachment"
+encoded_bytes = 62

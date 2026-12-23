@@ -1,0 +1,13 @@
+protects = "The calendar alternative survives when its duplicate downloadable invite is removed."
+pending = "WP1"
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "application/ics"
+filename = "invite.ics"
+reason = "attachment"
+
+[warning]
+attachments_kept = false

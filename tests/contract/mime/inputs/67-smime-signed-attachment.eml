@@ -1,0 +1,61 @@
+From: Peteris Liepa <peteris.liepa@contoso.example>
+To: Janis Ozols <janis@example.net>
+Subject: Signed contract
+Thread-Topic: Signed contract
+Thread-Index: AQHbU2xk8a4774fcf681a334
+Date: Mon, 21 Dec 2026 08:12:44 +0000
+Message-ID: <DM6PR11MB4675924AD87A2@DM6PR11MB45FE51A.namprd11.prod.outlook.com>
+Accept-Language: en-US
+Content-Language: en-US
+X-MS-Has-Attach: yes
+X-MS-TNEF-Correlator: 
+Content-Type: multipart/signed;
+	protocol="application/pkcs7-signature";
+	micalg=sha-256;
+	boundary="_002_DM6PR11MB47C53887F7EF9DNAMP_"
+MIME-Version: 1.0
+
+--_002_DM6PR11MB47C53887F7EF9DNAMP_
+Content-Type: multipart/mixed;
+	boundary="_004_DM6PR11MB4F0512F34D4BE4NAMP_"
+
+--_004_DM6PR11MB4F0512F34D4BE4NAMP_
+Content-Type: multipart/alternative;
+	boundary="_000_DM6PR11MB4838926982DB96NAMP_"
+
+--_000_DM6PR11MB4838926982DB96NAMP_
+Content-Type: text/plain; charset="us-ascii"
+Content-Transfer-Encoding: quoted-printable
+
+Signed contract attached.
+--_000_DM6PR11MB4838926982DB96NAMP_
+Content-Type: text/html; charset="us-ascii"
+Content-Transfer-Encoding: quoted-printable
+
+<html><body><p>Signed contract attached.</p></body></html>
+--_000_DM6PR11MB4838926982DB96NAMP_--
+--_004_DM6PR11MB4F0512F34D4BE4NAMP_
+Content-Type: application/pdf; name="Contract.pdf"
+Content-Description: Contract.pdf
+Content-Disposition: attachment; filename="Contract.pdf"; size=1000000;
+	creation-date="Mon, 21 Dec 2026 08:12:40 GMT";
+	modification-date="Mon, 21 Dec 2026 08:12:41 GMT"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjcKJeLjz9MKQ7S80M7uTwXf3OkeKLbm0lGESG3DGeJ7J25Ic6bl5dTNWniBp8MrV6aJ
+S6JkrsUK1UuZd939qNv/qcm0e3xpbh+fyh8e9z5eLOd3fuWRP2sSInaThgemUhvAAR0XAE47t5X/
+8ithPqjIOKV+SJJLItO0b/2SB8GHLG1o9ZwNIZBlhiZWWp/2hGJXRkmNI7jH8y/dNH3sfwimKf7I
+V/3KelHSNxKQ09HNFEUcRMV5lu8ZRiksgMlZPTkIv7dRNMQj7UyG/Lzx8jVN/XXIu17LeHwOhaXm
+sZoqOBj5QkpYpPuxqvDTw/WLDdx3eGg72OJDHA==
+--_004_DM6PR11MB4F0512F34D4BE4NAMP_--
+--_002_DM6PR11MB47C53887F7EF9DNAMP_
+Content-Type: application/pkcs7-signature; name="smime.p7s"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="smime.p7s"
+
+MIIWqAYJKoZIhvcNAQcCqaw4RUjS2V02VXk7TTk3rocoz3Jnag/ltK8zPlMWxgURoqBtabH4SlDZ
+nCUEw4516X1IMOZ9aG7MQexf/G451gu3xekGAaRcH1rPhEMP6f0bGNQ5tqQDSUZ6Cx/FTjoqt1vo
+uwY43so8qBNdPGC7mQLDZ6T+CfLeG5B9RDGtDiOdgMeJFHxf8r6Eq7OqDP9I3qzLfaJcMg51mxb+
+1DumLHV9FA04mLaI9OflyUFLZoJQkS5ix0gXzcTsU9UtubKmfDuwI7cdQqBxZnaY2jFhZwPVuCLP
+aBwJFeb3od9kv0fs7PklzSdT1kvU5RuFW0AfsQ==
+--_002_DM6PR11MB47C53887F7EF9DNAMP_--

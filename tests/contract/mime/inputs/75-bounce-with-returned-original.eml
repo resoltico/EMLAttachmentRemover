@@ -1,0 +1,75 @@
+From: MAILER-DAEMON@mx.example.net (Mail Delivery System)
+To: janis@example.net
+Subject: Undelivered Mail Returned to Sender
+Date: Mon, 21 Dec 2026 10:20:00 +0200
+Message-Id: <e1ddb4a1d9262213cde96f2e@mx.example.net>
+MIME-Version: 1.0
+Content-Type: multipart/report; report-type=delivery-status;
+	boundary="----=_Part_39983_1741986383.5531301328483"
+
+------=_Part_39983_1741986383.5531301328483
+Content-Description: Notification
+Content-Type: text/plain; charset=us-ascii
+
+This is the mail system at host mx.example.net.
+
+I'm sorry to have to inform you that your message could not be delivered.
+------=_Part_39983_1741986383.5531301328483
+Content-Description: Delivery report
+Content-Type: message/delivery-status
+
+Reporting-MTA: dns; mx.example.net
+
+Final-Recipient: rfc822; nobody@example.net
+Action: failed
+Status: 5.1.1
+------=_Part_39983_1741986383.5531301328483
+Content-Description: Undelivered Message
+Content-Type: message/rfc822
+
+MIME-Version: 1.0
+From: Liga Kalnina <liga.kalnina@gmail.com>
+Date: Mon, 21 Dec 2026 11:20:05 +0200
+Message-ID: <CAJ3d8e2347a87a87dcd2a529eef74866@mail.gmail.com>
+Subject: Original
+To: Janis Ozols <janis@example.net>
+Content-Type: multipart/mixed; boundary="0000000000002edadc93fece9fa0"
+
+--0000000000002edadc93fece9fa0
+Content-Type: multipart/alternative; boundary="0000000000009201e5529ab3309a"
+
+--0000000000009201e5529ab3309a
+Content-Type: text/plain; charset="UTF-8"
+
+Original text with the details.
+--0000000000009201e5529ab3309a
+Content-Type: text/html; charset="UTF-8"
+
+<div dir="ltr">Original text with the details.</div>
+--0000000000009201e5529ab3309a--
+--0000000000002edadc93fece9fa0
+Content-Type: application/pdf; name="inner-invoice.pdf"
+Content-Disposition: attachment; filename="inner-invoice.pdf"
+Content-Transfer-Encoding: base64
+Content-ID: <f_7mw8wwz0c0>
+X-Attachment-Id: f_7mw8wwz0c0
+
+JVBERi0xLjcKJeLjz9MKdWuGBw79Et5C0hkFcadbekGYGWbYPEWTx3AGuou2hjXr5v+SxRFlvwBB
+ZRYgJ+0evu/clNAQYfyd3aC53jLS6n2yEmqDMMv56ncDh0OFv1YH3uk4sQHc93uf73a8gpwHVWrB
+oefGA6pwNRB83fMH7aF/27Yj94+4LMQAqoXkkUwZPfU9XnBm61rfOymar7o2Ui0JV5DmtvvLbQ0n
+4zwZYxwFZT2200S14Ofd8aLaU9bYNMkdsiasef7AQZy5rk//4R9uR+voaNGbk7K+Hddl2nnp3C0M
+Dr+F9WeOZR4+65srIfLkx3nJ8fVrP/Cn2Tq0ew==
+--0000000000002edadc93fece9fa0
+Content-Type: image/jpeg; name="inner-photo.jpg"
+Content-Disposition: attachment; filename="inner-photo.jpg"
+Content-Transfer-Encoding: base64
+Content-ID: <f_yvfh7lj980>
+X-Attachment-Id: f_yvfh7lj980
+
+/9j/4AAQSkZJRgCbqFF4Sl6PLcL4RAhfHmbGELcGSBzWF1qQoW71hTl0Q9T+rE81kMOByXhhztwg
+ciO2Q+CglDPSFhmfU0J7+uEzrR+fRcvtZ9RAKzYFGwbI73csOgYX9zw7dzvrU5HEAPopYTemrAga
+rnSuqu/N9YIAPxQoLmPuIpzrckpbg+SDXZ7GvokA/F/q12RN0F92bncDK0t98ptbnsE0n5KQ7Smr
+bvhIcPke8b3T8Z34wo7fTIpWI6rkfDOaQi7uVhcW8r6jj5gkYJsfY6RdsvHi63NNBvsyyX2/aLAR
+H/3H3NvYJ0W57ajHZ0QruVBobHSFhHKHSkJLEQ==
+--0000000000002edadc93fece9fa0--
+------=_Part_39983_1741986383.5531301328483--

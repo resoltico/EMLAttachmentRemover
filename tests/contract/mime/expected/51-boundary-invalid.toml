@@ -1,0 +1,3 @@
+protects = "Preserves the baseline refused outcome for boundary invalid."
+outcome = "refused"
+refusal = "MALFORMED"

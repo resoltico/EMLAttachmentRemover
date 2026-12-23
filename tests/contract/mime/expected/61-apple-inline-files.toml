@@ -1,0 +1,19 @@
+protects = "Unreferenced named files with inline disposition are removed."
+pending = "WP1"
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "application/pdf"
+filename = "Scan-001.pdf"
+reason = "unreferenced_file"
+
+[[removed]]
+section = "3"
+content_type = "image/png"
+filename = "Scan-002.png"
+reason = "unreferenced_file"
+
+[warning]
+attachments_kept = false

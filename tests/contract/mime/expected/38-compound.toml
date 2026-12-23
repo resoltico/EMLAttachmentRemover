@@ -1,0 +1,15 @@
+protects = "Preserves the baseline edited outcome for compound."
+outcome = "edited"
+anchor = "append"
+stripped_fields = ["x-ms-has-attach"]
+
+[retention]
+opaque_compounds = 1
+opaque_root = false
+
+[[removed]]
+section = "2"
+content_type = "text/plain"
+filename = "notes.txt"
+reason = "attachment"
+encoded_bytes = 126

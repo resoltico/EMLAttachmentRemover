@@ -1,0 +1,10 @@
+protects = "Preserves the baseline edited outcome for control character filename."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "text/plain"
+filename = "a\u0001b.txt"
+reason = "attachment"
+encoded_bytes = 59

@@ -1,0 +1,14 @@
+protects = "Preserves the baseline edited outcome for mixed resource conflict."
+outcome = "edited"
+anchor = "append"
+
+[retention]
+possible_resources = 2
+opaque_root = false
+
+[[removed]]
+section = "4"
+content_type = "text/plain"
+filename = "notes.txt"
+reason = "attachment"
+encoded_bytes = 126

@@ -1,0 +1,25 @@
+protects = "The note preserves decomposed Unicode and emoji filenames without normalizing them."
+pending = "WP1"
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "application/pdf"
+filename = "🎉 Party plan 🥳.pdf"
+reason = "attachment"
+
+[[removed]]
+section = "3"
+content_type = "application/pdf"
+filename = "חשבונית מס 2026.pdf"
+reason = "attachment"
+
+[[removed]]
+section = "4"
+content_type = "application/pdf"
+filename = "Pārskats_Ģirts_Ļoti_Ņiprs.pdf"
+reason = "attachment"
+
+[warning]
+attachments_kept = false

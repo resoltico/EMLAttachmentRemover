@@ -1,0 +1,10 @@
+protects = "Preserves the baseline edited outcome for calendar invite."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "application/ics"
+filename = "invite.ics"
+reason = "attachment"
+encoded_bytes = 187

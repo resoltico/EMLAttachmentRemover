@@ -1,0 +1,16 @@
+protects = "Preserves the baseline edited outcome for multiple attachments."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "text/plain"
+reason = "attachment"
+encoded_bytes = 52
+
+[[removed]]
+section = "4"
+content_type = "text/plain"
+filename = "a b.txt"
+reason = "attachment"
+encoded_bytes = 59

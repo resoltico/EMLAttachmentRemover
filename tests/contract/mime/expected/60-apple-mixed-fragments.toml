@@ -1,0 +1,19 @@
+protects = "Apple Mail HTML fragments survive while two named files are removed from a nested mixed part."
+pending = "WP1"
+outcome = "edited"
+anchor = "wrap"
+
+[[removed]]
+section = "2.2"
+content_type = "application/pdf"
+filename = "Q4-report.pdf"
+reason = "unreferenced_file"
+
+[[removed]]
+section = "2.4"
+content_type = "application/zip"
+filename = "raw-data.zip"
+reason = "attachment"
+
+[warning]
+attachments_kept = false

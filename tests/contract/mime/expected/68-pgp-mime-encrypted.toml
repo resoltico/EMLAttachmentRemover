@@ -1,0 +1,17 @@
+protects = "Encrypted PGP/MIME stays opaque without an attachments-kept warning."
+pending = "WP1"
+outcome = "no_change"
+
+[[kept]]
+section = ""
+content_type = "multipart/encrypted"
+reason = "encrypted"
+
+[[kept]]
+section = ""
+content_type = "multipart/encrypted"
+reason = "preamble"
+encoded_bytes = 63
+
+[warning]
+attachments_kept = false

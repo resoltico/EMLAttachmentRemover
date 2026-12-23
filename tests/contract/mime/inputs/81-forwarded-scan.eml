@@ -1,0 +1,22 @@
+From: a@example.test
+To: b@example.test
+Subject: probe
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="M"
+
+--M
+Content-Type: text/plain
+
+fwd of a scan
+--M
+Content-Type: message/rfc822
+
+From: scanner@example.test
+Subject: Scan
+MIME-Version: 1.0
+Content-Type: application/pdf; name="SCAN.pdf"
+Content-Disposition: attachment; filename="SCAN.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJQ==
+--M--

@@ -1,0 +1,19 @@
+protects = "Gmail related image references keep the image and unreferenced Content-ID does not protect the file."
+pending = "WP1"
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "application/pdf"
+filename = "Full report.pdf"
+reason = "attachment"
+
+[[kept]]
+section = "1.2"
+content_type = "image/png"
+filename = "chart.png"
+reason = "referenced"
+
+[warning]
+attachments_kept = false

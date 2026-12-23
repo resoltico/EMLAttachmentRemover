@@ -1,0 +1,3 @@
+protects = "Preserves the baseline refused outcome for content after end."
+outcome = "refused"
+refusal = "TRAILING_CONTENT"

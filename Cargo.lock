@@ -1271,6 +1271,8 @@ dependencies = [
  "mail-parser",
  "memchr",
  "proptest",
+ "serde",
+ "toml",
 ]
 
 [[package]]

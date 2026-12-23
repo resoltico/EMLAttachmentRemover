@@ -1,0 +1,10 @@
+protects = "Preserves the baseline edited outcome for gmail attachment."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "application/pdf"
+filename = "report.pdf"
+reason = "attachment"
+encoded_bytes = 507

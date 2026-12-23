@@ -1,63 +1,9 @@
-//! Public corpus expectations are authored independently from the preparer.
-use eml_message::{Preparation, PreparationError, RemovalReason, RunControl, prepare_message};
-use std::path::Path;
+//! Corpus outcomes, byte-exact copies and forwarded message preservation.
+mod corpus;
 
 #[test]
 fn every_corpus_input_matches_its_exact_outcome_and_fixed_point() {
-    let contract = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/contract/mime");
-    let manifest = std::fs::read_to_string(contract.join("outcomes.txt")).unwrap();
-    let control = RunControl::default();
-    let mut known = std::collections::BTreeSet::new();
-    for row in manifest.lines() {
-        let row = row.split_once(" | ").map_or(row, |(outcome, _)| outcome);
-        let fields: Vec<_> = row.split_ascii_whitespace().collect();
-        let name = fields[1];
-        assert!(known.insert(name));
-        let input = std::fs::read(contract.join("inputs").join(name)).unwrap();
-        let actual = prepare_message(&input, &control);
-        match (fields[0], actual) {
-            ("edited", Ok(Preparation::Edited(edit))) => {
-                let golden = std::fs::read(contract.join("golden").join(name)).unwrap();
-                assert_eq!(edit.as_bytes(), golden, "{name}");
-                assert_eq!(
-                    edit.removed()
-                        .iter()
-                        .map(|part| (part.section.as_str(), part.reason))
-                        .collect::<Vec<_>>(),
-                    fields[2..]
-                        .iter()
-                        .map(|section| (*section, RemovalReason::Attachment))
-                        .collect::<Vec<_>>(),
-                    "{name}"
-                );
-                assert!(
-                    matches!(
-                        prepare_message(edit.as_bytes(), &control),
-                        Ok(Preparation::NoChange(_))
-                    ),
-                    "{name}"
-                );
-            }
-            ("no_change", Ok(Preparation::NoChange(_))) => {}
-            ("refused", Err(PreparationError::Refused { kind, .. })) => {
-                let code = match kind {
-                    eml_message::Refusal::NoSafeCopy => "NO_SAFE_COPY",
-                    eml_message::Refusal::TrailingContent => "TRAILING_CONTENT",
-                    eml_message::Refusal::MailboxFile => "MAILBOX_FILE",
-                    eml_message::Refusal::Malformed => "MALFORMED",
-                    _ => panic!("{name}: unexpected {kind:?}"),
-                };
-                assert_eq!(code, fields[2], "{name}");
-            }
-            (expected, actual) => panic!("{name}: expected {expected}, observed {actual:?}"),
-        }
-    }
-    let inputs = std::fs::read_dir(contract.join("inputs"))
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    assert_eq!(inputs.len(), 58);
-    assert_eq!(known.len(), inputs.len());
+    corpus::verify(eml_message::prepare_message);
 }
 
 #[test]

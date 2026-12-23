@@ -41,7 +41,7 @@ done
 printf 'Archives: %s\n' "$dist"
 ```
 
-The exact CLI archive smoke requires Python 3 and the MIME corpus.
+The exact CLI archive smoke requires Python 3.11 or later and the MIME corpus.
 Run the exact-archive checks on the matching Mac. Set `dist` to the archive
 directory if you are using a different shell or Mac. The example selects Apple
 Silicon. On Intel set `mac_arch=x86_64` and `mac_macho_arch=x86_64`. Each

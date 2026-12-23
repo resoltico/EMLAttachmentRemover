@@ -1,0 +1,3 @@
+protects = "Preserves the baseline refused outcome for unexpected outer tail."
+outcome = "refused"
+refusal = "TRAILING_CONTENT"

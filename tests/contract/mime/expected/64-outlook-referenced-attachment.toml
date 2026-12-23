@@ -1,0 +1,19 @@
+protects = "A referenced Outlook logo stays even with attachment disposition."
+pending = "WP1"
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "3"
+content_type = "application/pdf"
+filename = "Report.pdf"
+reason = "attachment"
+
+[[kept]]
+section = "2"
+content_type = "image/jpeg"
+filename = "image001.jpg"
+reason = "referenced"
+
+[warning]
+attachments_kept = false

@@ -1,0 +1,19 @@
+protects = "The attached Thunderbird forward remains readable after its inner files are removed."
+pending = "WP1"
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2.2"
+content_type = "application/pdf"
+filename = "inner-invoice.pdf"
+reason = "attachment"
+
+[[removed]]
+section = "2.3"
+content_type = "image/jpeg"
+filename = "inner-photo.jpg"
+reason = "attachment"
+
+[warning]
+attachments_kept = false

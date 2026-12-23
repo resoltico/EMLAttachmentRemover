@@ -1,0 +1,13 @@
+protects = "A scanner PDF at the root becomes the removal note."
+pending = "WP1"
+outcome = "edited"
+anchor = "replace_root"
+
+[[removed]]
+section = "1"
+content_type = "application/pdf"
+filename = "SCAN_20261221_101422.pdf"
+reason = "attachment"
+
+[warning]
+attachments_kept = false

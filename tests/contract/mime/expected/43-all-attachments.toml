@@ -1,0 +1,3 @@
+protects = "Preserves the baseline refused outcome for all attachments."
+outcome = "refused"
+refusal = "NO_SAFE_COPY"

@@ -1,0 +1,6 @@
+protects = "The watch HTML alternative is retained as readable body text."
+pending = "WP1"
+outcome = "no_change"
+
+[warning]
+attachments_kept = false

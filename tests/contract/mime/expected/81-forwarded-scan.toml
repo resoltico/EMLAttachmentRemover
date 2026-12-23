@@ -1,0 +1,13 @@
+protects = "The whole forward is removed when its root is a PDF, with the inner filename reported."
+pending = "WP1"
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "application/pdf"
+filename = "SCAN.pdf"
+reason = "attachment"
+
+[warning]
+attachments_kept = false

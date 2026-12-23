@@ -1,0 +1,17 @@
+protects = "A signed message stays unchanged and reports its protected PDF with an attachments-kept warning."
+pending = "WP1"
+outcome = "no_change"
+
+[[kept]]
+section = ""
+content_type = "multipart/signed"
+reason = "protected"
+
+[[kept]]
+section = "1.2"
+content_type = "application/pdf"
+filename = "Contract.pdf"
+reason = "protected"
+
+[warning]
+attachments_kept = true

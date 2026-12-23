@@ -1,0 +1,10 @@
+protects = "Preserves the baseline edited outcome for first explicit attachment."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "1"
+content_type = "text/plain"
+filename = "a.txt"
+reason = "attachment"
+encoded_bytes = 91

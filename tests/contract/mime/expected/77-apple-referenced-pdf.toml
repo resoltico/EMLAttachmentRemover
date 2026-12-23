@@ -1,0 +1,13 @@
+protects = "A referenced PDF with attachment disposition goes and the Apple Mail HTML reference stays unchanged."
+pending = "WP1"
+outcome = "edited"
+anchor = "wrap"
+
+[[removed]]
+section = "2.2"
+content_type = "application/pdf"
+filename = "Invoice-77.pdf"
+reason = "attachment"
+
+[warning]
+attachments_kept = false

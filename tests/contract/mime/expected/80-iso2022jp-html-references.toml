@@ -1,0 +1,19 @@
+protects = "ISO-2022-JP HTML references keep the image without protecting an unrelated Gmail attachment."
+pending = "WP1"
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "application/pdf"
+filename = "Invoice.pdf"
+reason = "attachment"
+
+[[kept]]
+section = "1.2"
+content_type = "image/png"
+filename = "logo.png"
+reason = "referenced"
+
+[warning]
+attachments_kept = false

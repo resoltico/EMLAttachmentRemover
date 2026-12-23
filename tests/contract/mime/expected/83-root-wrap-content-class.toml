@@ -1,0 +1,13 @@
+protects = "The root is wrapped, leaving Content-Class at the root after removing the file."
+pending = "WP1"
+outcome = "edited"
+anchor = "wrap"
+
+[[removed]]
+section = "2"
+content_type = "application/pdf"
+filename = "agenda.pdf"
+reason = "attachment"
+
+[warning]
+attachments_kept = false

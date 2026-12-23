@@ -1,0 +1,10 @@
+protects = "Preserves the baseline edited outcome for forward base64."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "3"
+content_type = "text/plain"
+filename = "notes.txt"
+reason = "attachment"
+encoded_bytes = 126

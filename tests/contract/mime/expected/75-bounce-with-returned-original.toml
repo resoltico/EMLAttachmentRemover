@@ -1,0 +1,24 @@
+protects = "The machine-readable delivery report stays after attachments are removed from the returned original."
+pending = "WP1"
+outcome = "edited"
+anchor = "wrap"
+
+[[removed]]
+section = "3.2"
+content_type = "application/pdf"
+filename = "inner-invoice.pdf"
+reason = "attachment"
+
+[[removed]]
+section = "3.3"
+content_type = "image/jpeg"
+filename = "inner-photo.jpg"
+reason = "attachment"
+
+[[kept]]
+section = "2"
+content_type = "message/delivery-status"
+reason = "report"
+
+[warning]
+attachments_kept = false

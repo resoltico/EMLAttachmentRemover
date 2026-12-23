@@ -1,0 +1,10 @@
+protects = "Preserves the baseline edited outcome for latin1 filename."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "text/plain"
+filename = "Fr�sche.txt"
+reason = "attachment"
+encoded_bytes = 63

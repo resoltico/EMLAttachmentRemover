@@ -1,0 +1,19 @@
+protects = "An Apple Mail photo referenced through quoted-printable soft breaks survives while the referenced PDF is removed and the root is wrapped."
+pending = "WP1"
+outcome = "edited"
+anchor = "wrap"
+
+[[removed]]
+section = "2.3"
+content_type = "application/pdf"
+filename = "Contract-signed.pdf"
+reason = "unreferenced_file"
+
+[[kept]]
+section = "2.2"
+content_type = "image/jpeg"
+filename = "IMG_4471.jpeg"
+reason = "referenced"
+
+[warning]
+attachments_kept = false

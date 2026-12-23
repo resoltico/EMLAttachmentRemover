@@ -1,0 +1,21 @@
+From: a@example.test
+To: b@example.test
+Subject: probe
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="M"
+
+--M
+Content-Type: text/plain
+
+You are invited
+--M
+Content-Type: text/calendar; charset=utf-8; method=REQUEST; name="invite.ics"
+Content-Disposition: attachment; filename="invite.ics"
+
+BEGIN:VCALENDAR
+METHOD:REQUEST
+BEGIN:VEVENT
+UID:p@x
+END:VEVENT
+END:VCALENDAR
+--M--

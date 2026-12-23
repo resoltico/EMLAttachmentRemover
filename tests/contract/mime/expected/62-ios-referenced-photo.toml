@@ -1,0 +1,12 @@
+protects = "A referenced iOS photo stays without an attachments-kept warning."
+pending = "WP1"
+outcome = "no_change"
+
+[[kept]]
+section = "2.2"
+content_type = "image/jpeg"
+filename = "IMG_0012.jpeg"
+reason = "referenced"
+
+[warning]
+attachments_kept = false

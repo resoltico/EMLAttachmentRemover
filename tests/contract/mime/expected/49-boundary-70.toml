@@ -1,0 +1,9 @@
+protects = "Preserves the baseline edited outcome for boundary 70."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "application/octet-stream"
+reason = "attachment"
+encoded_bytes = 87

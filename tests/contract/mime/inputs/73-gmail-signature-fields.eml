@@ -1,0 +1,57 @@
+Delivered-To: janis@example.net
+Received: by 2002:a05:6a10:9e4c:b0:5c1:2b3a:1f4e with SMTP id x12csp1234567pxb;
+        Mon, 21 Dec 2026 01:20:07 -0800 (PST)
+ARC-Seal: i=1; a=rsa-sha256; t=1798284007; cv=none;
+        d=google.com; s=arc-20240605;
+        b=EoPDkNmXUWgTLyLwCsLnoyXLrxzfTIskte/E0s+SlkPsEhJ1VuFGvg0UgVPh
+         BgB67RQbeHoKkfiItdaIe6pZahljn0QKPnqtiXXoCpRkMjzm3U9XXkfs5jEt
+ARC-Message-Signature: i=1; a=rsa-sha256; c=relaxed/relaxed; d=google.com; s=arc-20240605;
+        h=to:subject:message-id:date:from:mime-version:dkim-signature;
+        bh=T26MoL51znnVAdJcIuor22FtYr6Q/5t0U1ka4RrjQ85V=;
+        b=X2LHvj5K9K961tddwBSIaapm2bClHl4Cd3AiC6YmE5C8AggJ0lHq+5nhOiLflCitNq
+ARC-Authentication-Results: i=1; mx.google.com;
+       dkim=pass header.i=@gmail.com header.s=20230601 header.b=Abc12345;
+       spf=pass smtp.mailfrom=liga.kalnina@gmail.com;
+       dmarc=pass (p=NONE sp=QUARANTINE dis=NONE) header.from=gmail.com
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed;
+        d=gmail.com; s=20230601; t=1798284006; x=1798888806; darn=example.net;
+        h=to:subject:message-id:date:from:mime-version:from:to:cc:subject
+         :date:message-id:reply-to;
+        bh=a7DzlX88Uw0wIz/bNNZe47pI6FZXjmbnH0dHEkiT4sgf=;
+        b=EoPDkNmXUWgTLyLwCsLnoyXLrxzfTIskte/E0s+SlkPsEhJ1VuFGvg0UgVPhBgB67RQbeHoKkfiItdaIe6pZahljn0QKPnqtiXXoCpRkMjzm3U9XXkfs5jEt
+         T26MoL51znnVAdJcIuor22FtYr6Q/5t0U1ka4RrjQ85VX2LHvj5K9K961tddwBSIaapm2bClHl4Cd3AiC6YmE5C8AggJ0lHq+5nhOiLflCitNqa7DzlX88Uw
+MIME-Version: 1.0
+From: Liga Kalnina <liga.kalnina@gmail.com>
+Date: Mon, 21 Dec 2026 11:20:05 +0200
+Message-ID: <CAJa22f94192cf6eeaa4476784114e6d0@mail.gmail.com>
+Subject: Sign-off
+To: Janis Ozols <janis@example.net>
+Content-Type: multipart/mixed; boundary="0000000000004b22dff28737456f"
+
+--0000000000004b22dff28737456f
+Content-Type: multipart/alternative; boundary="0000000000007f15538e7f0ba4a2"
+
+--0000000000007f15538e7f0ba4a2
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Signed off.
+--0000000000007f15538e7f0ba4a2
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<div dir=3D"ltr">Signed off.</div>
+--0000000000007f15538e7f0ba4a2--
+--0000000000004b22dff28737456f
+Content-Type: application/pdf; name="signoff.pdf"
+Content-Disposition: attachment; filename="signoff.pdf"
+Content-Transfer-Encoding: base64
+Content-ID: <f_tgx09hqbf0>
+X-Attachment-Id: f_tgx09hqbf0
+
+JVBERi0xLjcKJeLjz9MKaOarWIaavEpV8qrnC2nUHD5qXLvO0mQpxWnfLA+Lzb5ihRNcAPFdeeYo
+lhx46m2+OMnwPgTt0MoQmwOIgWs+jIQw3CsrtqE/xksqudkP+PJt5jjLCahJdqC2x3xCx/suuYAf
++082arlWmSm4yi3aTWOHvzI0z/7Jl4m/Eb2EikHAE84vlMK0+/gXTA/bXYPIb8CDAfhY5hSrPHcu
+fx75AxAxEVbnPnmRwkyLw9gtHKvDbOe3ynNR9ISS5tu2ozQ0YXSkxh36vqjlri5azL0uWhpf8d48
+fE+hXbZugtidqsHjImPeOVnN4IxbVVbzLCT7ew==
+--0000000000004b22dff28737456f--

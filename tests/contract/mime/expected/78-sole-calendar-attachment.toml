@@ -1,0 +1,12 @@
+protects = "The sole calendar invitation stays despite attachment disposition."
+pending = "WP1"
+outcome = "no_change"
+
+[[kept]]
+section = "2"
+content_type = "text/calendar"
+filename = "invite.ics"
+reason = "calendar"
+
+[warning]
+attachments_kept = false

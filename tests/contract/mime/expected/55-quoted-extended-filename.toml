@@ -1,0 +1,10 @@
+protects = "Preserves the baseline edited outcome for quoted extended filename."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "text/plain"
+filename = "a b.txt"
+reason = "attachment"
+encoded_bytes = 69

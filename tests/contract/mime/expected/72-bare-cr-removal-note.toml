@@ -1,0 +1,13 @@
+protects = "The appended removal note uses the same bare CR line breaks as the root headers."
+pending = "WP1"
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "application/pdf"
+filename = "file.pdf"
+reason = "attachment"
+
+[warning]
+attachments_kept = false

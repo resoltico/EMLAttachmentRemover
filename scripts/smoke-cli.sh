@@ -17,6 +17,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import tomllib
 from types import SimpleNamespace
 
 
@@ -27,38 +28,44 @@ def require(condition, message):
 
 def expectations(contract):
     manifest = {}
-    for line in (contract / "outcomes.txt").read_text(encoding="utf-8").splitlines():
-        row, separator, extra = line.partition(" | ")
-        fields = row.split()
-        require(len(fields) >= 2, f"invalid expectation: {line!r}")
-        status, name, *facts = fields
+    for path in sorted((contract / "expected").glob("*.toml")):
+        name = path.with_suffix(".eml").name
         require(re.fullmatch(r"[a-z0-9][a-z0-9-]*\.eml", name), f"invalid input {name}")
-        require(name not in manifest, f"duplicate expectation for {name}")
+        with path.open("rb") as stream:
+            entry = tomllib.load(stream)
+        require(isinstance(entry.get("protects"), str) and entry["protects"].strip(),
+                f"missing protection for {name}")
+        status = entry.get("outcome")
+        pending = entry.get("pending")
+        require(pending in (None, "WP1"), f"invalid pending package for {name}")
+        require((status == "refused") == ("refusal" in entry), f"invalid refusal for {name}")
+        require((status == "edited") == ("anchor" in entry), f"invalid anchor for {name}")
+        require(status == "edited" or "removed" not in entry, f"unexpected removals for {name}")
+        details = {key: entry[key] for key in ("stripped_fields", "retention") if key in entry}
         if status == "edited":
-            require(facts and all(re.fullmatch(r"[1-9][0-9]{0,3}", section) for section in facts),
-                    f"invalid removal sections for {name}")
-            sections = list(map(int, facts))
+            removed = entry.get("removed", [])
+            facts = [part["section"] for part in removed]
+            require(facts and all(re.fullmatch(r"[1-9][0-9]*(?:\.[1-9][0-9]*)*", section)
+                                  for section in facts), f"invalid removal sections for {name}")
+            sections = [tuple(map(int, section.split("."))) for section in facts]
             require(sections == sorted(set(sections)), f"removal sections must be unique and ordered for {name}")
+            require(entry["anchor"] in ("append", "wrap", "replace_root"), f"invalid anchor for {name}")
+            details["removed"] = [dict(section=part["section"], reason=part["reason"],
+                                       content_type=part["content_type"], filename=part.get("filename"),
+                                       **({"bytes": part["encoded_bytes"]} if not pending else {}))
+                                  for part in removed]
         elif status == "refused":
-            require(len(facts) == 1 and re.fullmatch(r"[A-Z_]+", facts[0]), f"invalid refusal code for {name}")
+            facts = [entry["refusal"]]
+            require(re.fullmatch(r"[A-Z_]+", facts[0]), f"invalid refusal code for {name}")
         else:
-            require(status == "no_change" and not facts, f"invalid outcome for {name}")
-        details = json.loads(extra, object_pairs_hook=unique_fields) if separator else {}
-        require(isinstance(details, dict)
-                and details.keys() <= {"stripped_fields", "removed", "retention"}
-                and (not separator or (status == "edited" and details)),
-                f"invalid edited metadata for {name}")
-        if "removed" in details:
-            require(isinstance(details["removed"], list) and len(details["removed"]) == len(facts)
-                    and all(isinstance(part, dict) and part.keys() == {"content_type", "filename", "bytes"}
-                            for part in details["removed"]),
-                    f"invalid removal metadata for {name}")
-        manifest[name] = (status, facts, details)
+            require(status == "no_change", f"invalid outcome for {name}")
+            facts = []
+        manifest[name] = (status, facts, details, pending)
     inputs = {path.name for path in (contract / "inputs").glob("*.eml") if path.is_file()}
     goldens = {path.name for path in (contract / "golden").glob("*.eml") if path.is_file()}
     require(inputs, "no contract inputs")
     require(inputs == manifest.keys(), f"missing or orphan expectations: {inputs ^ manifest.keys()}")
-    edits = {name for name, (status, _, _) in manifest.items() if status == "edited"}
+    edits = {name for name, (status, _, _, pending) in manifest.items() if status == "edited" and not pending}
     require(goldens == edits, f"missing or orphan goldens: {goldens ^ edits}")
     return manifest
 
@@ -245,9 +252,7 @@ def verify_result(result, contract, version, name, status, facts, details, work,
         check_path(item["destination"], copy)
         check_retention(item["retention"])
         fields(item["retention"], **details.get("retention", {}))
-        require([(part["section"], part["reason"]) for part in item["removed"]]
-                == [(section, "attachment") for section in facts],
-                f"incorrect edit facts: {item}")
+        fields(item, removal_count=len(facts))
         for part in item["removed"]:
             require(isinstance(part["content_type"], str) and "/" in part["content_type"]
                     and (part["filename"] is None or isinstance(part["filename"], str))
@@ -256,7 +261,7 @@ def verify_result(result, contract, version, name, status, facts, details, work,
         require(sum(part["bytes"] for part in item["removed"]) <= len(original) - len(golden),
                 "removed entity bytes exceed net reduction")
         fields(item, removed_bytes=sum(part["bytes"] for part in item["removed"]))
-        for part, expected_part in zip(item["removed"], details.get("removed", [])):
+        for part, expected_part in zip(item["removed"], details["removed"], strict=True):
             fields(part, **expected_part)
     elif status == "no_change":
         check_publication(item["publication"])
@@ -329,29 +334,38 @@ def self_test(repo):
         contract = Path(directory)
         (contract / "inputs").mkdir()
         (contract / "golden").mkdir()
-        manifest = contract / "outcomes.txt"
-        manifest.write_text("", encoding="utf-8")
+        (contract / "expected").mkdir()
+        manifest = contract / "expected" / "bad.toml"
         rejects(lambda: expectations(contract), "no contract inputs")
         (contract / "inputs" / "bad.eml").write_bytes(b"fixture")
-        correct = "refused bad.eml MALFORMED\n"
+        header = 'protects = "A malformed message is refused."\n'
+        correct = header + 'outcome = "refused"\nrefusal = "MALFORMED"\n'
+        edit = header + 'outcome = "edited"\nanchor = "append"\n'
+
+        def removal(section):
+            return (f'[[removed]]\nsection = "{section}"\nreason = "attachment"\n'
+                    'content_type = "application/pdf"\nencoded_bytes = 12\n')
+
         for contents, diagnostic in [
-            ("edited bad.eml 4 2\n", "must be unique and ordered"),
-            ("edited bad.eml 2 2\n", "must be unique and ordered"),
-            ("edited bad.eml 2x\n", "invalid removal sections"),
-            ("edited bad.eml 2\n", "missing or orphan goldens"),
-            ("refused\n", "invalid expectation"),
-            (correct * 2, "duplicate expectation"),
-            (correct + "no_change orphan.eml\n", "orphan expectations"),
-            ("", "missing or orphan expectations"),
+            (edit + removal("2.10") + removal("2.9"), "must be unique and ordered"),
+            (edit + removal("2") + removal("2"), "must be unique and ordered"),
+            (edit + removal("2x"), "invalid removal sections"),
+            (edit + removal("2.9") + removal("2.10"), "missing or orphan goldens"),
+            (header + 'outcome = "refused"', "invalid refusal"),
+            (correct * 2, "Cannot overwrite"),
+            (correct.replace('MALFORMED', 'malformed'), "invalid refusal code"),
         ]:
             manifest.write_text(contents, encoding="utf-8")
             rejects(lambda: expectations(contract), diagnostic)
+        manifest.unlink()
+        rejects(lambda: expectations(contract), "missing or orphan expectations")
         manifest.write_text(correct, encoding="utf-8")
         orphan = contract / "golden" / "orphan.eml"
         orphan.write_bytes(b"fixture")
         rejects(lambda: expectations(contract), "missing or orphan goldens")
         orphan.unlink()
-        require(expectations(contract) == {"bad.eml": ("refused", ["MALFORMED"], {})}, "invalid positive manifest")
+        require(expectations(contract) == {"bad.eml": ("refused", ["MALFORMED"], {}, None)},
+                "invalid positive manifest")
         work = contract / "work"
         work.mkdir()
         work = work.resolve()
@@ -485,10 +499,12 @@ def self_test(repo):
         name = "01-gmail-attachment.eml"
         check, change = scenario("created-attachment.jsonl", (sample / "inputs" / name).read_bytes(),
                                  "edited", ["2"], (sample / "golden" / name).read_bytes(),
-                                 dict(removed=[dict(content_type="application/pdf", filename="report.pdf", bytes=507)],
+                                 dict(removed=[dict(section="2", reason="attachment", content_type="application/pdf",
+                                                    filename="report.pdf", bytes=507)],
                                       retention=dict(possible_resources=0, opaque_compounds=1, opaque_root=False)))
         rejects(change(1, ["stripped_fields"], ["x-made-up"]), "stripped_fields")
-        for field, value in [("content_type", "image/jpeg"), ("filename", "different.jpg"), ("bytes", 1)]:
+        for field, value in [("content_type", "image/jpeg"), ("filename", "different.jpg"), ("bytes", 1),
+                             ("reason", "unreferenced_file"), ("section", "3")]:
             rejects(change(1, ["removed", 0, field], value), field)
         rejects(change(1, ["retention", "opaque_compounds"], 0), "opaque_compounds")
         rejects(change(1, ["retention", "possible_resources"], 2), "possible_resources")
@@ -499,6 +515,11 @@ def self_test(repo):
         rejects(change(1, ["destination", "display"], str(work / "elsewhere" / "a.attachments-removed.eml")), "display")
 
         output = work / "a.attachments-removed.eml"
+        golden_path = contract / "golden" / "a.eml"
+        expected_bytes = golden_path.read_bytes()
+        golden_path.write_bytes(bytes([expected_bytes[0] ^ 1]) + expected_bytes[1:])
+        rejects(check, "copy differs from golden")
+        golden_path.write_bytes(expected_bytes)
         candidate = ordinary_file(output)
         value = published_identity(candidate)
         if value is not None:
@@ -567,8 +588,6 @@ def self_test(repo):
         finally:
             saved.replace(source)
         check()
-        output.write_bytes(b"wrong golden")
-        rejects(check, "copy differs from golden")
 
         name = "48-multiple-attachments.eml"
         source = (sample / "inputs" / name).read_bytes()
@@ -576,7 +595,8 @@ def self_test(repo):
         reduction = len(source) - len(golden)
         removed = [dict(section=section, content_type="text/plain", filename=None, bytes=1, reason="attachment")
                    for section in ("2", "4")]
-        _, change = scenario("created-attachment.jsonl", source, "edited", ["2", "4"], golden, removed=removed)
+        _, change = scenario("created-attachment.jsonl", source, "edited", ["2", "4"], golden,
+                             details=dict(removed=removed), removed=removed)
         rejects(change(1, ["removed", 0, "bytes"], reduction), "removed entity bytes exceed net reduction")
     print("CLI smoke negative controls passed")
 
@@ -598,13 +618,18 @@ def main():
     version = match[1]
     release = read_version([cli])
     version_matches(release, version, os.environ.get("EML_SOURCE_REVISION"))
-    for name, (status, facts, details) in manifest.items():
+    pending_cases = [name for name, (_, _, _, pending) in manifest.items() if pending]
+    for name in pending_cases:
+        print(f"pending WP1: {name}")
+    for name, (status, facts, details, pending) in manifest.items():
+        if pending:
+            continue
         with tempfile.TemporaryDirectory() as work:
             try:
                 qualify([cli], contract, version, name, status, facts, details, Path(work).resolve())
             except (KeyError, OSError, TypeError, ValueError) as exc:
                 raise ValueError(f"{name}: {exc}") from exc
-    print(f"{release}\ncli smoke ok: {len(manifest)} inputs")
+    print(f"{release}\ncli smoke ok: {len(manifest) - len(pending_cases)} inputs, {len(pending_cases)} pending")
 
 
 try:
