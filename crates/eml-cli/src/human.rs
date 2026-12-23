@@ -461,7 +461,7 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(records[1]["status"], "failed");
+        assert_eq!(records[1]["outcome"], "failed");
         assert_eq!(records[2]["counts"]["failed"], 1);
         assert_eq!(records[2]["counts"]["not_processed"], 0);
         root.close().unwrap();
