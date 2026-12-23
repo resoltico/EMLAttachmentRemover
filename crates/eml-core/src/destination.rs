@@ -17,6 +17,7 @@ use std::{
     io,
     path::{Component, Path, PathBuf},
 };
+use unicode_normalization::UnicodeNormalization;
 
 /// Structural planning outcome, separate from discovery and terminal item results.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +124,7 @@ pub struct DestinationPlan<'a> {
     labels: HashMap<usize, Option<OsString>>,
     residue: Vec<Residue>,
     mirrors_into_source_tree: bool,
+    possible_copy_aliases: bool,
 }
 impl DestinationPlan<'_> {
     /// Original collection state/completeness/errors, preserved through planning.
@@ -151,6 +153,11 @@ impl DestinationPlan<'_> {
     pub fn mirrors_into_source_tree(&self) -> bool {
         self.mirrors_into_source_tree
     }
+    /// Distinct planned names share a portable case-folded NFC spelling.
+    /// A preview notice, without authority over native publication.
+    pub fn possible_copy_aliases(&self) -> bool {
+        self.possible_copy_aliases
+    }
     /// Authoritative structural outcome; Complete still is not MIME verification.
     pub fn state(&self) -> DestinationPlanState {
         self.state
@@ -174,6 +181,8 @@ enum Parent {
 struct Reservations {
     edges: HashMap<(Parent, OsString), usize>,
     claims: Vec<Claims>,
+    notice_spellings: HashMap<(Parent, OsString), OsString>,
+    possible_copy_aliases: bool,
 }
 #[derive(Default)]
 struct Claims {
@@ -185,7 +194,7 @@ struct Claims {
 impl Reservations {
     // Intern each missing edge once. A mirror shared by many rows must not
     // cause repeated scans of that group for each descendant.
-    fn reserve(&mut self, index: usize, info: &DestinationInfo) {
+    fn reserve(&mut self, index: usize, info: &DestinationInfo, check: bool) {
         let mut parent = info
             .existing_prefix
             .first()
@@ -204,6 +213,17 @@ impl Reservations {
             claims.merged |= claims.owner.get_or_insert(*owner) != owner;
             parent = next.map_or(Parent::Missing(edge), Parent::Bound);
         }
+        if check && !self.possible_copy_aliases {
+            let name = info.basename();
+            let spellings = (parent, notice_key(name));
+            let previous = self
+                .notice_spellings
+                .entry(spellings)
+                .or_insert_with(|| name.to_owned());
+            self.possible_copy_aliases = previous.as_os_str() != name;
+        }
+        // The folded edge only detects clashes between a file and an output
+        // mirror. File-versus-file publication is decided by the native edge.
         let edge = match info.observation {
             DestinationObservation::Present(entry) => {
                 self.edge((Parent::Bound(entry.identity), OsString::new()))
@@ -218,6 +238,22 @@ impl Reservations {
             self.claims.len() - 1
         })
     }
+}
+fn notice_key(name: &OsStr) -> OsString {
+    name.to_str().map_or_else(
+        || name.to_ascii_lowercase(),
+        |name| {
+            name.nfc()
+                .map(|character| {
+                    unicode_case_mapping::case_folded(character)
+                        .and_then(|folded| char::from_u32(folded.get()))
+                        .unwrap_or(character)
+                })
+                .nfc()
+                .collect::<String>()
+                .into()
+        },
+    )
 }
 struct PlanningFailure {
     error: OperationFailure,
@@ -281,6 +317,7 @@ pub(super) fn plan_edits<'a>(
         labels: HashMap::new(),
         residue: Vec::new(),
         mirrors_into_source_tree: false,
+        possible_copy_aliases: false,
     };
     if control.is_stopped() {
         result.state = DestinationPlanState::Interrupted;
@@ -361,10 +398,7 @@ pub(super) fn plan_edits<'a>(
     }
     let mut shared_mirrors = HashSet::new();
     for claims in reservations.claims {
-        if claims.merged
-            || claims.files.len() > 1
-            || (!claims.files.is_empty() && !claims.mirrors.is_empty())
-        {
+        if claims.merged || (!claims.files.is_empty() && !claims.mirrors.is_empty()) {
             conflicts.extend(claims.files);
             if claims.merged {
                 shared_mirrors.extend(claims.mirrors.iter().copied());
@@ -391,6 +425,7 @@ pub(super) fn plan_edits<'a>(
         result.state = DestinationPlanState::Interrupted;
     }
     result.residue = residue_scan.take_records();
+    result.possible_copy_aliases = reservations.possible_copy_aliases;
     result
 }
 impl DestinationPlan<'_> {
@@ -443,7 +478,11 @@ impl DestinationPlan<'_> {
                 .iter()
                 .any(|id| self.sources.observed_directories.contains(id));
         }
-        reservations.reserve(index, &info);
+        reservations.reserve(
+            index,
+            &info,
+            self.sources.request.mode == crate::RunMode::Check,
+        );
         // Presence is an observation, never inferred from failure=None.
         if let DestinationObservation::Present(observed) = info.observation
             && observed.kind != EntryKind::File
@@ -1351,6 +1390,7 @@ fn check_parent_assumption(
     info: &DestinationInfo,
 ) -> Result<(), OperationFailure> {
     if info.closest_parent() == Some(current.identity())
+        && !info.route.as_os_str().is_empty()
         && current.name_comparison() != info.name_comparison
     {
         return Err(OperationFailure::new(
@@ -1785,7 +1825,7 @@ mod reservation_tests {
             panic!("expected existing output");
         };
         let mut claims = Reservations::default();
-        claims.reserve(0, info);
+        claims.reserve(0, info, false);
         assert!(
             claims
                 .edges

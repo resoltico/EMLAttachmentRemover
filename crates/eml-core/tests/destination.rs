@@ -34,13 +34,12 @@ fn literal_mirrors_and_copy_names_cannot_merge_with_ordinary_names() {
     assert_eq!(plan.records().len(), 5);
     for row in plan.records() {
         let path = row.destination().unwrap().native_path();
-        if path.ends_with("good.attachments-removed.eml") {
+        if path.ends_with("good.attachments-removed.eml")
+            || path.ends_with("_CON.attachments-removed.eml")
+        {
             assert!(row.failure().is_none());
         } else {
-            assert!(
-                path.ends_with("_CON.attachments-removed.eml")
-                    || path.parent().unwrap().ends_with("_AUX")
-            );
+            assert!(path.parent().unwrap().ends_with("_AUX"));
             assert_eq!(
                 row.failure().unwrap().code(),
                 ErrorCode::DestinationCollision
@@ -570,29 +569,30 @@ fn existing_hardlinked_outputs_refuse_all_contenders_without_changing_bytes() {
 }
 
 #[test]
-#[cfg(windows)]
-fn missing_case_variants_use_the_output_directory_not_the_input_directories() {
-    let root = scratch();
-    for dir in ["left", "right", "out"] {
-        fs::create_dir(root.path().join(dir)).unwrap();
-    }
-    let names = ["left/Letter.eml", "right/letter.eml"];
-    for name in names {
-        fs::write(root.path().join(name), b"source").unwrap();
-    }
-    let probe = root.path().join("out/Case");
-    fs::write(&probe, b"probe").unwrap();
-    let aliases = root.path().join("out/case").exists();
-    fs::remove_file(probe).unwrap();
-    let req = request(root.path(), &names, Some("out"));
-    let control = RunControl::default();
-    let plan = plan_destinations(collect_sources(&req, &control).unwrap(), &control);
-    assert_eq!(plan.records().len(), 2);
-    for record in plan.records() {
-        assert_eq!(
-            record.failure().map(|e| e.code()),
-            aliases.then_some(ErrorCode::DestinationCollision)
+fn portable_alias_notice_leaves_distinct_planned_basename_spellings_intact() {
+    for (first, second) in [("Letter", "letter"), ("Café", "Cafe\u{301}"), ("aΣ", "aς")] {
+        let root = scratch();
+        for dir in ["left", "right", "out"] {
+            fs::create_dir(root.path().join(dir)).unwrap();
+        }
+        let names = [format!("left/{first}.eml"), format!("right/{second}.eml")];
+        for name in &names {
+            fs::write(root.path().join(name), b"source").unwrap();
+        }
+        let req = request(root.path(), &[&names[0], &names[1]], Some("out"));
+        let control = RunControl::default();
+        let plan = plan_destinations(collect_sources(&req, &control).unwrap(), &control);
+        assert!(plan.possible_copy_aliases());
+        assert!(
+            plan.records()
+                .iter()
+                .all(|record| record.failure().is_none())
         );
+        assert_ne!(
+            plan.records()[0].destination().unwrap().basename(),
+            plan.records()[1].destination().unwrap().basename()
+        );
+        assert_eq!(fs::read_dir(root.path().join("out")).unwrap().count(), 0);
     }
 }
 

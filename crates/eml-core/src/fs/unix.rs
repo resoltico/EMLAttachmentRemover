@@ -561,34 +561,16 @@ pub(super) fn remove(directory: &Directory, name: &OsStr, is_directory: bool) ->
     )?)
 }
 pub(super) fn publish(directory: &Directory, _: &File, from: &OsStr, to: &OsStr) -> io::Result<()> {
-    let rename = || fs::renameat_with(&directory.0, from, &directory.0, to, RenameFlags::NOREPLACE);
-    #[cfg(target_os = "linux")]
-    {
-        publish_with(directory, from, to, rename)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        Ok(rename()?)
-    }
-}
-#[cfg(target_os = "linux")]
-fn publish_with(
-    directory: &Directory,
-    from: &OsStr,
-    to: &OsStr,
-    rename: impl FnOnce() -> Result<(), rustix::io::Errno>,
-) -> io::Result<()> {
-    match rename() {
-        Ok(()) => Ok(()),
-        // Some Linux filesystems implement linkat but not RENAME_NOREPLACE.
+    match fs::renameat_with(&directory.0, from, &directory.0, to, RenameFlags::NOREPLACE) {
         #[cfg(target_os = "linux")]
-        Err(rustix::io::Errno::INVAL) => {
-            fs::linkat(&directory.0, from, &directory.0, to, AtFlags::empty())?;
-            Ok(fs::unlinkat(&directory.0, from, AtFlags::empty())?)
-        }
-        Err(error) => Err(error.into()),
+        Err(rustix::io::Errno::INVAL | rustix::io::Errno::NOSYS) => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Filesystem refused the exclusive rename flag",
+        )),
+        result => Ok(result?),
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -688,33 +670,26 @@ mod tests {
         assert!(open_directory(Some(&directory), Path::new("alias"), false).is_err());
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn unsupported_rename_falls_back_without_replacing_an_existing_name() {
+    fn native_rename_refuses_to_replace_an_existing_name() {
         let root = tempfile::tempdir().unwrap();
         let dir = open_directory(None, root.path(), false).unwrap();
-        std::fs::write(root.path().join("staging"), b"complete").unwrap();
-        let fallback = || Err(rustix::io::Errno::INVAL);
-        publish_with(&dir, OsStr::new("staging"), OsStr::new("final"), fallback).unwrap();
+        let staged = root.path().join("staging");
+        let published = root.path().join("final");
+        std::fs::write(&staged, b"complete").unwrap();
+        let candidate = File::open(&staged).unwrap();
+        publish(&dir, &candidate, OsStr::new("staging"), OsStr::new("final")).unwrap();
+        assert_eq!(std::fs::read(&published).unwrap(), b"complete");
+        assert!(!staged.exists());
+        std::fs::write(&staged, b"loser").unwrap();
+        let candidate = File::open(&staged).unwrap();
         assert_eq!(
-            std::fs::read(root.path().join("final")).unwrap(),
-            b"complete"
-        );
-        assert!(!root.path().join("staging").exists());
-        std::fs::write(root.path().join("staging"), b"loser").unwrap();
-        assert_eq!(
-            publish_with(&dir, OsStr::new("staging"), OsStr::new("final"), fallback)
+            publish(&dir, &candidate, OsStr::new("staging"), OsStr::new("final"))
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::AlreadyExists
         );
-        assert_eq!(
-            std::fs::read(root.path().join("final")).unwrap(),
-            b"complete"
-        );
-        assert_eq!(
-            std::fs::read(root.path().join("staging")).unwrap(),
-            b"loser"
-        );
+        assert_eq!(std::fs::read(&published).unwrap(), b"complete");
+        assert_eq!(std::fs::read(&staged).unwrap(), b"loser");
     }
 }

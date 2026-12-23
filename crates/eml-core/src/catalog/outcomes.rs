@@ -1136,6 +1136,10 @@ pub(crate) fn operation_explanation(
                 "Discovery stopped at {path}. The total is incomplete. {cause}"
             )
         }
+        Context::OccupiedCopy(path) => {
+            let path = DisplayPath::new(path);
+            format!("This run already saved {path}. The other email needs a different copy name or save folder.")
+        }
         Context::BlockedMirror(path, link) => {
             let path = DisplayPath::new(path);
             if *link {

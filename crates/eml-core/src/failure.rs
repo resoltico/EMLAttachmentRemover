@@ -45,6 +45,7 @@ pub(super) enum FailureContext {
     SharedMirror,
     BlockedMirror(PathBuf, bool),
     ExistingCopy,
+    OccupiedCopy(PathBuf),
     #[cfg(windows)]
     WindowsPath(crate::fs::PathRefusal, Option<PathBuf>),
     #[cfg(windows)]
@@ -63,6 +64,17 @@ pub struct OperationFailure {
     cleanup: Option<Arc<crate::CleanupReceipt>>,
 }
 impl OperationFailure {
+    pub(super) fn for_occupied_copy(mut self, path: PathBuf) -> Self {
+        self.context = FailureContext::OccupiedCopy(path);
+        self
+    }
+    /// Observed spelling of a copy that occupies the requested destination.
+    pub fn occupied_copy_path(&self) -> Option<&std::path::Path> {
+        match &self.context {
+            FailureContext::OccupiedCopy(path) => Some(path),
+            _ => None,
+        }
+    }
     pub(super) fn for_existing_copy(mut self) -> Self {
         self.context = FailureContext::ExistingCopy;
         self
@@ -255,6 +267,10 @@ impl OperationFailure {
     /// Exact numeric cause without unbounded/localized io::Error text or payload.
     pub fn native_diagnostic(&self) -> Option<NativeDiagnostic> {
         let error = self.native_error()?;
+        #[cfg(windows)]
+        if let Some((status, win32)) = crate::fs::rename_status(error) {
+            return Some(NativeDiagnostic::NtStatus { status, win32 });
+        }
         error.raw_os_error().map(NativeDiagnostic::OsCode)
     }
     pub(super) fn with_context(

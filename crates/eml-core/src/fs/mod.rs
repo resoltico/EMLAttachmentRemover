@@ -32,6 +32,11 @@ pub(crate) use windows::path::{PathRefusal, reserved};
 // Staging writes and verification use the same work bound between checkpoints.
 const STAGING_BLOCK_BYTES: usize = 64 * 1024;
 
+#[cfg(windows)]
+pub(crate) fn rename_status(error: &io::Error) -> Option<(i32, u32)> {
+    backend::rename_status(error)
+}
+
 /// A signature failure after qualification cannot hide a directory edge.
 pub(crate) enum InspectionFailure {
     Unknown(io::Error),

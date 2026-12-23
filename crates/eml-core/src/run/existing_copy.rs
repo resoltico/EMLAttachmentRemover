@@ -130,6 +130,19 @@ pub(super) fn inspect_existing<'a>(
         return Ok(Inspection::Missing(frame));
     };
     let initial = Some(observation(entry.identity, None, false));
+    if let Some(&winner) = context.published_outputs.get(&entry.identity) {
+        let error = OperationFailure::new(
+            ErrorCode::DestinationExists,
+            ErrorPhase::Existing,
+            "Another item in this run already published this copy name",
+        );
+        let error = if let Some(path) = plan.display_path(winner) {
+            error.for_occupied_copy(path)
+        } else {
+            error
+        };
+        return Err(fail(error, initial));
+    }
     let bound = bind_inspected_existing(
         &frame,
         info,

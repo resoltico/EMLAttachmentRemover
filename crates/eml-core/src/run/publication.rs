@@ -245,8 +245,7 @@ pub(super) fn source_before_publication(source: &PreparedSource) -> Result<(), O
 pub(super) fn destination_still_absent(
     binding: &crate::save_folder::DestinationBinding,
     info: &crate::DestinationInfo,
-    ids: &HashSet<Identity>,
-    reserved: &HashSet<Identity>,
+    context: &RunContext,
 ) -> Result<(), OperationFailure> {
     if let Some(entry) = binding
         .directory()
@@ -260,7 +259,16 @@ pub(super) fn destination_still_absent(
             )
         })?
     {
-        guard_existing_identity(entry.identity, ids, reserved, ErrorPhase::Publish)?;
+        if context.source_ids.contains(&entry.identity)
+            || !context.published_outputs.contains_key(&entry.identity)
+        {
+            guard_existing_identity(
+                entry.identity,
+                &context.source_ids,
+                &context.reserved_outputs,
+                ErrorPhase::Publish,
+            )?;
+        }
         return Err(OperationFailure::new(
             ErrorCode::DestinationExists,
             ErrorPhase::Publish,
@@ -511,6 +519,11 @@ pub(super) fn publish_item<'a>(
         #[cfg(test)]
         (context.after_destination_sync)(plan, index);
         evidence.record_address(plan, index, &binding, source);
+    }
+    if evidence.confirmed
+        && let Some(identity) = evidence.identity
+    {
+        context.published_outputs.entry(identity).or_insert(index);
     }
     let cleanup = candidate.cleanup();
     if evidence.state == crate::fs::PublicationState::NotPublished {
@@ -771,12 +784,7 @@ fn check_publication_edge(
         &context.reserved_outputs,
         ErrorPhase::Publish,
     )?;
-    destination_still_absent(
-        binding,
-        info,
-        &context.source_ids,
-        &context.reserved_outputs,
-    )?;
+    destination_still_absent(binding, info, context)?;
     rebind_source_root(plan.sources(), index, ErrorPhase::Read)?;
     checkpoint(control, ErrorPhase::Publish)
 }

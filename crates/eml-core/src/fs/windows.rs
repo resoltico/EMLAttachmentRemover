@@ -619,12 +619,13 @@ pub(super) fn create_directory(directory: &Directory, name: &OsStr) -> io::Resul
     std::fs::create_dir(directory.path.join(name))
 }
 pub(super) fn create_file(directory: &Directory, name: &OsStr) -> io::Result<File> {
-    let identity = current_address(directory)?;
-    let mut access = GENERIC_READ | GENERIC_WRITE;
-    if matches!(identity, Identity::WindowsFat { .. }) {
-        access |= DELETE;
-    }
-    open(&directory.path.join(name), access, CREATE_NEW, false)
+    current_address(directory)?;
+    open(
+        &directory.path.join(name),
+        GENERIC_READ | GENERIC_WRITE | DELETE,
+        CREATE_NEW,
+        false,
+    )
 }
 pub(super) fn remove(directory: &Directory, name: &OsStr, is_directory: bool) -> io::Result<()> {
     current_address(directory)?;
@@ -637,53 +638,86 @@ pub(super) fn remove(directory: &Directory, name: &OsStr, is_directory: bool) ->
 pub(super) fn publish(
     directory: &Directory,
     file: &File,
-    from: &OsStr,
+    _from: &OsStr,
     to: &OsStr,
 ) -> io::Result<()> {
     let identity = current_address(directory)?;
-    let to = path::openable(&directory.path.join(to))?;
-    if matches!(identity, Identity::WindowsFat { .. }) {
-        return rename_held(file, &to);
+    let target = open(
+        &directory.path,
+        FILE_ADD_FILE | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        OPEN_EXISTING,
+        directory.follow,
+    )?;
+    if identity != self::identity(&target)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Publication directory address changed",
+        ));
     }
-    let from = path::openable(&directory.path.join(from))?;
-    // SAFETY: two NUL-terminated native paths. Flags deliberately omit
-    // MOVEFILE_REPLACE_EXISTING and MOVEFILE_COPY_ALLOWED: no overwrite/copy fallback.
-    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    let to: Vec<_> = to.encode_wide().collect();
+    rename_held(file, &target, &to)
 }
 
-fn rename_held(file: &File, to: &[u16]) -> io::Result<()> {
-    // A FAT file's directory-entry index may change even for a shorter name.
-    // Rename the owned file handle, then let the publisher re-observe its
-    // identity and independently check the final address.
-    let offset = offset_of!(FILE_RENAME_INFO, FileName);
-    let bytes = offset + size_of_val(to);
+#[derive(Debug)]
+struct NtRenameError {
+    status: i32,
+    win32: u32,
+}
+impl std::fmt::Display for NtRenameError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            out,
+            "NTSTATUS 0x{:08X}; Win32 {}",
+            self.status as u32, self.win32
+        )
+    }
+}
+impl std::error::Error for NtRenameError {}
+
+pub(super) fn rename_status(error: &io::Error) -> Option<(i32, u32)> {
+    let native = error.get_ref()?.downcast_ref::<NtRenameError>()?;
+    Some((native.status, native.win32))
+}
+
+fn rename_held(file: &File, directory: &File, to: &[u16]) -> io::Result<()> {
+    use windows_sys::Wdk::Storage::FileSystem::{
+        FILE_RENAME_INFORMATION, FileRenameInformation, NtSetInformationFile,
+    };
+    use windows_sys::Win32::Foundation::{RtlNtStatusToDosError, STATUS_SUCCESS};
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+    let offset = offset_of!(FILE_RENAME_INFORMATION, FileName);
+    let name_bytes = size_of_val(to);
+    let bytes = size_of::<FILE_RENAME_INFORMATION>() + name_bytes;
     let mut buffer = vec![0usize; bytes.div_ceil(size_of::<usize>())];
-    let request = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-    // SAFETY: the aligned zeroed buffer covers the header and NUL-terminated
-    // filename. Zero keeps ReplaceIfExists false and RootDirectory null.
-    let ok = unsafe {
-        (*request).FileNameLength = (size_of_val(to) - size_of::<u16>()) as u32;
+    let request = buffer.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>();
+    // SAFETY: the aligned writable buffer holds the native header and the full
+    // UTF-16 component. Zero initialization leaves ReplaceIfExists false. Both
+    // handles are live and the staging file is opened for synchronous I/O.
+    let status = unsafe {
+        (*request).FileNameLength = name_bytes as u32;
+        (*request).RootDirectory = directory.as_raw_handle();
         std::ptr::copy_nonoverlapping(
             to.as_ptr(),
             buffer.as_mut_ptr().cast::<u8>().add(offset).cast(),
             to.len(),
         );
-        SetFileInformationByHandle(
+        let mut io: IO_STATUS_BLOCK = zeroed();
+        NtSetInformationFile(
             file.as_raw_handle(),
-            FileRenameInfo,
+            &mut io,
             request.cast(),
             bytes as u32,
+            FileRenameInformation,
         )
     };
-    if ok == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
+    if status == STATUS_SUCCESS {
+        return Ok(());
     }
+    // SAFETY: the translation accepts any returned native status code.
+    let win32 = unsafe { RtlNtStatusToDosError(status) };
+    let kind = io::Error::from_raw_os_error(win32 as i32).kind();
+    Err(io::Error::new(kind, NtRenameError { status, win32 }))
 }
 
 #[test]
