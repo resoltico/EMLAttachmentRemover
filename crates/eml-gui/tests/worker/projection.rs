@@ -180,6 +180,10 @@ fn observation(outcome: Outcome, root: &std::path::Path, name: &str) -> SettledI
         source_bytes: Some(1000),
         copy_bytes: (outcome != Outcome::NoChange).then_some(500),
         retention: Some(eml_core::Retention::default()),
+        kept: Vec::new(),
+        kept_count: 0,
+        attachments_kept: false,
+        note: None,
         failure: None,
         section: None,
     }
