@@ -572,10 +572,13 @@ mod tests {
         .unwrap() else {
             panic!("Changed approval evidence must require a fresh Check")
         };
-        assert_eq!(
-            failure.review_source(),
-            Some(root.path().join("02.eml").as_path())
-        );
+        // Approval names the operational source path, including the verbatim
+        // prefix that Windows admission adds to the requested spelling.
+        let expected_native = crate::selection::WorkingContext::capture(&request.working_directory)
+            .unwrap()
+            .operand(&request.paths[1], std::path::Path::new(""))
+            .unwrap();
+        assert_eq!(failure.review_source(), Some(expected_native.as_path()));
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
 
         #[derive(Default)]

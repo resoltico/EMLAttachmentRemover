@@ -275,18 +275,47 @@ mod tests {
     #[test]
     fn native_windows_component_round_trips_unpaired_units_and_counts_pairs() {
         use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let suffix_units = COPY_SUFFIX.encode_utf16().count();
         let source = OsString::from_wide(&[0xd800, 120, 46, 69, 77, 76]);
-        let actual: Vec<_> = copy_basename(&source, 25).unwrap().encode_wide().collect();
-        assert_eq!(actual[0], 0xd800);
+        let actual: Vec<_> = copy_basename(&source, suffix_units + 2)
+            .unwrap()
+            .encode_wide()
+            .collect();
+        let expected: Vec<_> = [0xd800, 120]
+            .into_iter()
+            .chain(COPY_SUFFIX.encode_utf16())
+            .collect();
+        assert_eq!(actual, expected);
         assert_eq!(
-            &actual[1..],
-            ".attachments-removed.eml"
-                .encode_utf16()
-                .collect::<Vec<_>>()
+            copy_basename(&source, suffix_units + 1),
+            Err(NamingError::TruncationDoesNotFit)
+        );
+
+        let long: Vec<_> = [0xd800]
+            .into_iter()
+            .chain("xxxxxxxxxx.eml".encode_utf16())
+            .collect();
+        let shortened = copy_basename(
+            &OsString::from_wide(&long),
+            suffix_units + TRUNCATION_MARKER_LEN + 1,
+        )
+        .unwrap();
+        // b1a2ab09 is the first eight SHA-256 digits for the full stem's
+        // WTF-8 bytes: ED A0 80 followed by ten ASCII x bytes.
+        let expected: Vec<_> = [0xd800]
+            .into_iter()
+            .chain("~b1a2ab09.attachments-removed.eml".encode_utf16())
+            .collect();
+        assert_eq!(shortened.encode_wide().collect::<Vec<_>>(), expected);
+
+        let paired = OsStr::new("a🦀b.eml");
+        assert_eq!(
+            copy_basename(paired, suffix_units + 4).unwrap(),
+            "a🦀b.attachments-removed.eml"
         );
         assert_eq!(
-            copy_basename(OsStr::new("a🦀b.eml"), 27).unwrap(),
-            "a🦀.attachments-removed.eml"
+            copy_basename(paired, suffix_units + 3),
+            Err(NamingError::TruncationDoesNotFit)
         );
     }
 }
