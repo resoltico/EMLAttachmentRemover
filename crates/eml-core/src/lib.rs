@@ -18,6 +18,8 @@ pub use settled::{CopyAvailability, CopyPreview, SettledItem, save_folder_unavai
 #[cfg(any(unix, windows))]
 mod run;
 #[cfg(any(unix, windows))]
+mod session;
+#[cfg(any(unix, windows))]
 pub use existing::{
     ComparedExisting, ExistingComparisonError, ExistingComparisonFailure, compare_existing,
 };
@@ -33,6 +35,8 @@ pub use run::{
     GuardedRun, MAX_REMOVAL_ENTRIES, MAX_REMOVAL_METADATA_BYTES, ReviewedPlan, check_review,
     dry_run, preview, run, run_reviewed,
 };
+#[cfg(any(unix, windows))]
+pub use session::{Session, SessionRequest, SessionResult};
 #[cfg(any(unix, windows))]
 mod failure;
 #[cfg(any(unix, windows))]

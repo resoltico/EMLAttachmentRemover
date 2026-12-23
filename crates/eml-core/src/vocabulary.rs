@@ -1024,6 +1024,10 @@ pub(super) fn operation_explanation(
         ErrorCode, ErrorPhase, Refusal, display::DisplayPath, failure::FailureContext as Context,
     };
     match context {
+        Context::ReviewSource(path) => {
+            let path = DisplayPath::new(path);
+            format!("The Check result changed for {path}. No copies were made. Check the selection again.")
+        }
         Context::LostSaveFolder(path) => {
             let path = DisplayPath::new(path);
             format!(

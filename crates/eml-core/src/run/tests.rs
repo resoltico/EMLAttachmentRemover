@@ -2094,6 +2094,7 @@ fn guarded_cohort_rejects_late_edits_before_probe_or_binding() {
         "replacement",
         "newly eligible",
         "removed verification",
+        "changed verification",
         "bound folder",
     ] {
         let root = tempfile::tempdir().unwrap();
@@ -2109,7 +2110,7 @@ fn guarded_cohort_rejects_late_edits_before_probe_or_binding() {
         if change == "newly eligible" {
             fs::write(&b, b"Subject: Plain\r\n\r\nBody\r\n").unwrap();
         }
-        if change == "removed verification" {
+        if matches!(change, "removed verification" | "changed verification") {
             fs::write(&b, EDIT_INPUT).unwrap();
             fs::write(&b_copy, EDIT_COPY).unwrap();
         }
@@ -2138,6 +2139,11 @@ fn guarded_cohort_rejects_late_edits_before_probe_or_binding() {
                 fs::rename(&next_version, &a).unwrap();
             }
             "removed verification" => fs::remove_file(&b_copy).unwrap(),
+            "changed verification" => {
+                let mut different = EDIT_COPY.to_vec();
+                different[0] ^= 1;
+                fs::write(&b_copy, different).unwrap();
+            }
             "bound folder" => {
                 fs::rename(&output, root.path().join("old-output")).unwrap();
                 fs::create_dir(&output).unwrap();
@@ -2158,7 +2164,12 @@ fn guarded_cohort_rejects_late_edits_before_probe_or_binding() {
         );
         assert_eq!(sink.events, 0, "{change}");
         assert_eq!((PROBES.replace(0), BINDINGS.replace(0)), (0, 0), "{change}");
-        assert_eq!(fs::read_dir(&output).unwrap().count(), 0, "{change}");
+        assert_eq!(
+            fs::read_dir(&output).unwrap().count(),
+            usize::from(change == "changed verification"),
+            "{change}"
+        );
+        assert!(!a_copy.exists(), "{change}");
         assert_eq!(fs::read(&a).unwrap(), original);
         if change == "late" {
             let GuardedRun::Executed(execution) =
@@ -2307,4 +2318,42 @@ fn verification_target_lost_after_review_admission_cannot_be_recreated() {
     assert_eq!(outcome.published(), 0);
     assert!(!copy.exists());
     assert_eq!(fs::read(input).unwrap(), EDIT_INPUT);
+}
+
+#[test]
+fn reviewed_session_hashes_the_cohort_once_and_prepares_only_edited_sources() {
+    let root = tempfile::tempdir().unwrap();
+    let edited = root.path().join("a.eml");
+    let clean = root.path().join("b.eml");
+    fs::write(&edited, EDIT_INPUT).unwrap();
+    fs::write(&clean, b"Subject: Plain\r\n\r\nBody\r\n").unwrap();
+    let request = RunRequest::from_absolute(
+        vec![edited, clean],
+        crate::OutputLocation::BesideSource,
+        RunMode::Create,
+    )
+    .unwrap();
+    let approved = approved(&request);
+    approval_work::take();
+    let mut sink = ReviewSink {
+        stop_after_copy: None,
+        events: 0,
+    };
+    let crate::SessionResult::Reviewed(GuardedRun::Executed(execution)) = crate::Session::execute(
+        crate::SessionRequest::Reviewed {
+            request: &request,
+            approved: &approved,
+        },
+        &RunControl::default(),
+        &mut sink,
+    )
+    .unwrap() else {
+        panic!("the unchanged review must execute")
+    };
+    let (outcome, _) = *execution;
+    assert_eq!(outcome.counts().created(), 1);
+    assert_eq!(outcome.counts().no_change(), 1);
+    // Two opens/reads for the edit, a stat-only open for the clean message,
+    // and only the execution read runs the MIME preparer.
+    assert_eq!(approval_work::take(), (3, 2, 1));
 }

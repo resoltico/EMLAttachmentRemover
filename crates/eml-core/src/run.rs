@@ -172,6 +172,8 @@ fn open_source(
     index: usize,
     control: &RunControl,
 ) -> Result<(BoundFile, FileSignature), Box<ItemFailure<'static>>> {
+    #[cfg(test)]
+    approval_work::open();
     checkpoint(control, ErrorPhase::Read).map_err(failure)?;
     let row = &sources.items()[index];
     let CollectedObservation::File {
@@ -643,23 +645,34 @@ fn run_collected(
     let mut classifying = None;
     let plan = crate::destination::plan_edits(sources, control, true, |sources, index| {
         classifying = None;
-        let prepared = open_source(sources, index, control).and_then(|(file, signature)| {
-            crate::source::prepare_source_observed(
-                file,
-                signature,
-                control,
-                false,
-                || classifying = Some(index),
+        let known = if let Review::Guard { approved, .. } = review {
+            approved.preflight_source(sources, index, control, || {
+                classifying = Some(index);
                 #[cfg(test)]
-                |phase| (publication_checks.classification_progress)(index, phase, control),
-            )
-            .map_err(preparation_failure)
-        });
-        let classification = match prepared {
-            Ok(SourcePreparation::Edited(_)) => Classification::Edit,
-            Ok(SourcePreparation::NoChange(facts)) => Classification::NoChange(facts),
-            Err(error) => Classification::Refused(error),
+                approval_work::read();
+            })
+        } else {
+            None
         };
+        let classification = known.unwrap_or_else(|| {
+            let prepared = open_source(sources, index, control).and_then(|(file, signature)| {
+                crate::source::prepare_source_observed(
+                    file,
+                    signature,
+                    control,
+                    false,
+                    || classifying = Some(index),
+                    #[cfg(test)]
+                    |phase| (publication_checks.classification_progress)(index, phase, control),
+                )
+                .map_err(preparation_failure)
+            });
+            match prepared {
+                Ok(SourcePreparation::Edited(_)) => Classification::Edit,
+                Ok(SourcePreparation::NoChange(facts)) => Classification::NoChange(facts),
+                Err(error) => Classification::Refused(error),
+            }
+        });
         let editable = matches!(classification, Classification::Edit);
         classified[index] = Some(classification);
         #[cfg(test)]
@@ -679,15 +692,25 @@ fn run_collected(
         }
         // Overlap is an in-stream refusal with its own inventory and report.
         if plan.sources().state() != CollectionState::OutputOverlap {
-            let current = review_candidate(&plan, &classified, control, publication_checks);
+            let current = review_candidate(
+                approved,
+                &plan,
+                &outcome,
+                &classified,
+                control,
+                publication_checks,
+            );
             if control.is_stopped() {
                 **state = GuardState::Interrupted;
                 return Ok(outcome);
             }
-            if !approved.admits(&current, &plan, &outcome) {
-                return Ok(outcome);
+            match current {
+                Ok(current) => admitted = Some(current),
+                Err(error) => {
+                    outcome.run_error = Some(error);
+                    return Ok(outcome);
+                }
             }
-            admitted = Some(current);
         }
         **state = GuardState::Executing;
         if !emit_start(
@@ -729,7 +752,9 @@ fn run_collected(
     }
     let mut context = RunContext::new(plan.sources());
     context.admitted = admitted;
+    let mut checked = CheckFacts::default();
     if matches!(review, Review::Check(_)) {
+        checked.observe_clean(&plan, &classified);
         context.reviewed = Some(HashMap::new());
     }
     if let Review::Guard { approved, .. } = review {
@@ -882,7 +907,10 @@ fn run_collected(
     match review {
         Review::Check(cohort) => {
             if complete_review(&plan, &outcome) {
-                **cohort = context.reviewed.take();
+                if let Some(cohort_facts) = context.reviewed.take() {
+                    checked.cohort = cohort_facts;
+                    **cohort = Some(checked);
+                }
             }
         }
         Review::Guard { state, .. } => {
@@ -1123,4 +1151,28 @@ fn emit_summary(outcome: &mut RunOutcome, control: &RunControl, sink: &mut impl 
     }
     // A successfully delivered terminal summary fixes the semantic outcome.
     // A later stop cannot retroactively disagree with that completed stream.
+}
+
+#[cfg(test)]
+pub(crate) mod approval_work {
+    use std::cell::Cell;
+
+    thread_local! {
+        static OPENS: Cell<usize> = const { Cell::new(0) };
+        static READS: Cell<usize> = const { Cell::new(0) };
+        static PREPARES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn open() {
+        OPENS.set(OPENS.get() + 1);
+    }
+    pub(crate) fn read() {
+        READS.set(READS.get() + 1);
+    }
+    pub(crate) fn prepare() {
+        PREPARES.set(PREPARES.get() + 1);
+    }
+    pub(super) fn take() -> (usize, usize, usize) {
+        (OPENS.replace(0), READS.replace(0), PREPARES.replace(0))
+    }
 }

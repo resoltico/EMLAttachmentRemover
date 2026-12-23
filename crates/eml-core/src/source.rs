@@ -4,6 +4,7 @@ use crate::{
     ErrorCode, ErrorPhase, MAX_MESSAGE_BYTES, PreparationError, PreparedMessage, Refusal,
     RunControl,
 };
+use sha2::{Digest, Sha256};
 use std::io;
 
 const READ_CHUNK_BYTES: usize = 64 * 1024;
@@ -78,8 +79,6 @@ pub(super) struct SourceContentId([u8; 32]);
 
 impl SourceContentId {
     fn from_snapshot(bytes: &[u8], control: &RunControl) -> Result<Self, SourcePreparationError> {
-        use sha2::{Digest, Sha256};
-
         let mut digest = Sha256::new();
         for chunk in bytes.chunks(READ_CHUNK_BYTES) {
             read_checkpoint(control)?;
@@ -87,6 +86,34 @@ impl SourceContentId {
         }
         Ok(Self(digest.finalize().into()))
     }
+
+    pub(super) fn from_bound(
+        file: &BoundFile,
+        inventory: FileSignature,
+        control: &RunControl,
+    ) -> Result<Self, SourcePreparationError> {
+        let initial = check_source(file, inventory, control)?;
+        let mut digest = Sha256::new();
+        let complete = read_chunks(
+            |buffer, offset| file.read_at(buffer, offset),
+            initial.size,
+            control,
+            MAX_MESSAGE_BYTES,
+            |chunk| digest.update(chunk),
+        )?;
+        validate_binding(|| file.check_binding(), control)?;
+        if !complete {
+            return Err(oversize());
+        }
+        Ok(Self(digest.finalize().into()))
+    }
+}
+
+/// Content observations captured only when a Check or reviewed Create needs them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ContentIds {
+    pub(super) source: SourceContentId,
+    pub(super) copy: SourceContentId,
 }
 
 /// Independently verified MIME output tied to the original read-only held file.
@@ -95,7 +122,7 @@ impl SourceContentId {
 pub struct PreparedSource {
     source: BoundFile,
     message: PreparedMessage,
-    content_id: Option<SourceContentId>,
+    content_ids: Option<ContentIds>,
 }
 impl PreparedSource {
     pub(super) fn identity(&self) -> crate::fs::Identity {
@@ -104,8 +131,8 @@ impl PreparedSource {
     pub(super) fn bound_file(&self) -> &BoundFile {
         &self.source
     }
-    pub(super) fn content_id(&self) -> Option<SourceContentId> {
-        self.content_id
+    pub(super) fn content_ids(&self) -> Option<ContentIds> {
+        self.content_ids
     }
     /// Immutable output bytes and metadata from the existing pure preparer.
     pub fn message(&self) -> &PreparedMessage {
@@ -152,42 +179,85 @@ enum ObtainedBytes {
 // The private limit parameter permits small independent boundary/cancellation
 // tests. Production always supplies the one MAX_MESSAGE_BYTES policy authority.
 fn obtain_bytes(
-    mut read: impl FnMut(&mut [u8], u64) -> io::Result<usize>,
+    read: impl FnMut(&mut [u8], u64) -> io::Result<usize>,
     initial_size: u64,
     control: &RunControl,
     limit: usize,
 ) -> Result<ObtainedBytes, SourcePreparationError> {
+    let mut bytes = Vec::with_capacity(initial_size.min(limit as u64 + 1) as usize);
+    if read_chunks(read, initial_size, control, limit, |chunk| {
+        bytes.extend_from_slice(chunk)
+    })? {
+        Ok(ObtainedBytes::Complete(bytes))
+    } else {
+        Ok(ObtainedBytes::OverLimit)
+    }
+}
+
+/// Read through actual EOF or the byte beyond the limit. The consumer may retain
+/// a snapshot for preparation or only a digest for read-only cohort validation.
+fn read_chunks(
+    mut read: impl FnMut(&mut [u8], u64) -> io::Result<usize>,
+    initial_size: u64,
+    control: &RunControl,
+    limit: usize,
+    mut receive: impl FnMut(&[u8]),
+) -> Result<bool, SourcePreparationError> {
     let cap = limit
         .checked_add(1)
         .expect("Raw limit must fit its EOF probe");
-    let mut bytes = Vec::with_capacity(initial_size.min(cap as u64) as usize);
     let mut buffer = [0; READ_CHUNK_BYTES];
+    let mut offset = 0;
     loop {
         read_checkpoint(control)?;
-        if bytes.len() == cap {
-            return Ok(ObtainedBytes::OverLimit);
+        if offset == cap {
+            return Ok(false);
         }
-        let offset = bytes.len();
         let length = READ_CHUNK_BYTES.min(cap - offset);
         let amount = match read(&mut buffer[..length], offset as u64) {
-            Err(error) => match error.kind() {
-                io::ErrorKind::Interrupted => continue,
-                _ => return Err(SourcePreparationError::Read(error)),
-            },
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(SourcePreparationError::Read(error)),
             Ok(amount) => amount,
         };
         read_checkpoint(control)?;
-        let range = match amount {
-            0 if offset as u64 == initial_size => return Ok(ObtainedBytes::Complete(bytes)),
-            0 => return Err(BoundFileError::Changed.into()),
-            amount => &buffer[..amount],
-        };
-        if (offset + range.len()) as u64 > initial_size {
-            // A positive data-length difference already disqualifies this source.
+        if amount == 0 {
+            return if offset as u64 == initial_size {
+                Ok(true)
+            } else {
+                Err(BoundFileError::Changed.into())
+            };
+        }
+        offset += amount;
+        if offset as u64 > initial_size {
             return Err(BoundFileError::Changed.into());
         }
-        bytes.extend_from_slice(range);
+        receive(&buffer[..amount]);
     }
+}
+
+fn oversize() -> SourcePreparationError {
+    crate::error(
+        Refusal::MessageTooLarge,
+        "Raw source exceeds the admitted byte limit",
+    )
+    .into()
+}
+
+fn check_source(
+    file: &BoundFile,
+    inventory: FileSignature,
+    control: &RunControl,
+) -> Result<FileSignature, SourcePreparationError> {
+    read_checkpoint(control)?;
+    let initial = file.initial_signature();
+    if initial != inventory {
+        return Err(BoundFileError::Changed.into());
+    }
+    validate_binding(|| file.check_binding(), control)?;
+    if initial.size > MAX_MESSAGE_BYTES as u64 {
+        return Err(oversize());
+    }
+    Ok(initial)
 }
 
 /// Source classification after checked read and reobservation.
@@ -229,24 +299,14 @@ pub(super) fn prepare_source_observed(
     started: impl FnOnce(),
     #[cfg(test)] progress: impl Fn(ErrorPhase),
 ) -> Result<SourcePreparation, SourcePreparationError> {
-    read_checkpoint(control)?;
-    let initial = source.initial_signature();
-    if initial != inventory {
-        return Err(BoundFileError::Changed.into());
-    }
-    validate_binding(|| source.check_binding(), control)?;
-    if initial.size > MAX_MESSAGE_BYTES as u64 {
-        return Err(crate::error(
-            Refusal::MessageTooLarge,
-            "Raw source exceeds the admitted byte limit",
-        )
-        .into());
-    }
+    let initial = check_source(&source, inventory, control)?;
     let mut started = Some(started);
     let obtained = obtain_bytes(
         |buffer, offset| {
             if let Some(started) = started.take() {
                 started();
+                #[cfg(test)]
+                crate::run::approval_work::read();
             }
             let read = source.read_at(buffer, offset);
             #[cfg(test)]
@@ -262,26 +322,30 @@ pub(super) fn prepare_source_observed(
     // A capped prefix is not a stable oversize refusal until these checks pass.
     validate_binding(|| source.check_binding(), control)?;
     let bytes = match obtained {
-        ObtainedBytes::OverLimit => {
-            return Err(crate::error(
-                Refusal::MessageTooLarge,
-                "Raw source exceeds the admitted byte limit",
-            )
-            .into());
-        }
+        ObtainedBytes::OverLimit => return Err(oversize()),
         ObtainedBytes::Complete(bytes) => bytes,
     };
     #[cfg(test)]
-    progress(ErrorPhase::Prepare);
+    {
+        progress(ErrorPhase::Prepare);
+        crate::run::approval_work::prepare();
+    }
     // Preparation can compact the same buffer in place. Bind review to the
     // complete original snapshot before handing the buffer over.
-    let content_id = identify_content
+    let source_id = identify_content
         .then(|| SourceContentId::from_snapshot(&bytes, control))
         .transpose()?;
     let message = eml_message::prepare_snapshot(bytes, control);
     if matches!(message, Err(PreparationError::Interrupted)) {
         return Err(PreparationError::Interrupted.into());
     }
+    let content_ids = match (&message, source_id) {
+        (Ok(crate::Preparation::Edited(message)), Some(source)) => Some(ContentIds {
+            source,
+            copy: SourceContentId::from_snapshot(message.as_bytes(), control)?,
+        }),
+        _ => None,
+    };
     validate_binding(|| source.check_binding(), control)?;
     Ok(match message? {
         crate::Preparation::NoChange(facts) => SourcePreparation::NoChange(crate::NoChange {
@@ -292,7 +356,7 @@ pub(super) fn prepare_source_observed(
             SourcePreparation::Edited(Box::new(PreparedSource {
                 source,
                 message,
-                content_id,
+                content_ids,
             }))
         }
     })

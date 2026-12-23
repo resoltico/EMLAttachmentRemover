@@ -327,7 +327,7 @@ pub(super) fn settle_existing<'a>(
     ItemResult::UpToDate(copy, data)
 }
 
-fn bind_inspected_existing(
+pub(super) fn bind_inspected_existing(
     frame: &crate::destination::ReadOnlyParent,
     info: &crate::DestinationInfo,
     entry: EntryObservation,

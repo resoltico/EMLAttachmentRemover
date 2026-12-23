@@ -1,16 +1,41 @@
 //! Native approval of a bounded actionable cohort. No authority enters the wire format.
 use super::*;
-use crate::source::SourceContentId;
-use std::path::PathBuf;
+use crate::source::{ContentIds, SourceContentId};
+use std::{path::PathBuf, sync::Arc};
 
 pub(super) type Cohort = HashMap<PathBuf, ReviewedEdit>;
 pub(super) type MirrorEdges = HashSet<(Identity, Identity)>;
+
+#[derive(Clone, Default)]
+pub(super) struct CheckFacts {
+    pub(super) cohort: Cohort,
+    clean: HashMap<PathBuf, (FileSignature, crate::NoChange)>,
+}
+
+impl CheckFacts {
+    pub(super) fn observe_clean(
+        &mut self,
+        plan: &DestinationPlan<'_>,
+        classifications: &[Option<Classification>],
+    ) {
+        for (row, classification) in plan.sources().items().iter().zip(classifications) {
+            if let (
+                CollectedObservation::File { signature, .. },
+                Some(Classification::NoChange(facts)),
+            ) = (row.observation(), classification)
+            {
+                self.clean
+                    .insert(row.native_path().to_owned(), (*signature, facts.to_owned()));
+            }
+        }
+    }
+}
 
 /// A complete Check's actionable work, tied to native source versions and routes.
 #[derive(Clone)]
 pub struct ReviewedPlan {
     request: RunRequest,
-    cohort: Cohort,
+    facts: Arc<CheckFacts>,
     pub(super) mirrors: MirrorEdges,
 }
 
@@ -26,7 +51,7 @@ pub enum GuardedRun {
 
 pub(super) enum Review<'a> {
     None,
-    Check(&'a mut Option<Cohort>),
+    Check(&'a mut Option<CheckFacts>),
     Guard {
         approved: &'a ReviewedPlan,
         state: &'a mut GuardState,
@@ -60,11 +85,13 @@ pub fn check_review(
     )?;
     Ok((
         outcome,
-        cohort.filter(|c| !c.is_empty()).map(|cohort| ReviewedPlan {
-            request: request.clone(),
-            cohort,
-            mirrors: HashSet::new(),
-        }),
+        cohort
+            .filter(|facts| !facts.cohort.is_empty())
+            .map(|facts| ReviewedPlan {
+                request: request.clone(),
+                facts: Arc::new(facts),
+                mirrors: HashSet::new(),
+            }),
     ))
 }
 
@@ -134,7 +161,8 @@ pub(super) fn complete_review(plan: &DestinationPlan<'_>, outcome: &RunOutcome) 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct ReviewedEdit {
     source: FileSignature,
-    content_id: SourceContentId,
+    content: ContentIds,
+    copy_bytes: u64,
     source_route: Vec<Identity>,
     destination: PathBuf,
     destination_route: Vec<Identity>,
@@ -159,7 +187,8 @@ impl ReviewedEdit {
         };
         Ok(Self {
             source: *signature,
-            content_id: source.content_id().ok_or_else(review_drift)?,
+            content: source.content_ids().ok_or_else(review_drift)?,
+            copy_bytes: source.message().as_bytes().len() as u64,
             source_route: crate::destination::source_route(plan.sources(), index, control)?,
             destination: plan.records()[index]
                 .destination()
@@ -173,7 +202,8 @@ impl ReviewedEdit {
 
     fn admits(&self, current: &Self, mirrors: &MirrorEdges) -> bool {
         self.source == current.source
-            && self.content_id == current.content_id
+            && self.content == current.content
+            && self.copy_bytes == current.copy_bytes
             && self.source_route == current.source_route
             && self.destination == current.destination
             && current
@@ -188,63 +218,217 @@ impl ReviewedEdit {
     }
 }
 impl ReviewedPlan {
-    pub(super) fn admits(
+    pub(super) fn preflight_source(
         &self,
-        current: &Cohort,
-        plan: &DestinationPlan<'_>,
-        outcome: &RunOutcome,
-    ) -> bool {
-        complete_review(plan, outcome)
-            && self.cohort.len() == current.len()
-            && self.cohort.iter().all(|(path, approved)| {
-                current
-                    .get(path)
-                    .is_some_and(|candidate| approved.admits(candidate, &self.mirrors))
-            })
+        sources: &crate::CollectedSources<'_>,
+        index: usize,
+        control: &RunControl,
+        on_read: impl FnOnce(),
+    ) -> Option<Classification> {
+        let row = &sources.items()[index];
+        let CollectedObservation::File { signature, .. } = row.observation() else {
+            return None;
+        };
+        let path = row.native_path();
+        if let Some(known) = self.facts.cohort.get(path) {
+            if known.source != *signature {
+                return Some(Classification::Refused(failure(review_drift())));
+            }
+            let identified = open_source(sources, index, control).and_then(|(file, signature)| {
+                on_read();
+                SourceContentId::from_bound(&file, signature, control).map_err(preparation_failure)
+            });
+            return Some(match identified {
+                Ok(content) if content == known.content.source => Classification::Edit,
+                Ok(_) => Classification::Refused(failure(review_drift())),
+                Err(error) => Classification::Refused(error),
+            });
+        }
+        self.facts.clean.get(path).and_then(|(previous, facts)| {
+            (previous == signature).then(|| Classification::NoChange(facts.to_owned()))
+        })
+    }
+
+    fn approved_edit(&self, path: &std::path::Path) -> Option<&ReviewedEdit> {
+        self.facts.cohort.get(path)
     }
 }
 
-/// Reserve the full structural cohort first, then inspect one prepared candidate
-/// at a time. Execution re-prepares only the current item against that inventory.
+/// The whole current cohort is already classified. Qualify its destination
+/// routes without re-preparing approved source bytes or creating anything.
 pub(super) fn review_candidate(
+    approved: &ReviewedPlan,
     plan: &DestinationPlan<'_>,
+    outcome: &RunOutcome,
     classified: &[Option<Classification>],
     control: &RunControl,
     checks: &PublicationChecks,
-) -> Cohort {
+) -> Result<Cohort, OperationFailure> {
+    if !complete_review(plan, outcome) {
+        return Err(outcome.run_error().cloned().unwrap_or_else(review_drift));
+    }
+    check_approved_sources(approved, plan, classified, control)?;
     let mut context = RunContext::new(plan.sources());
-    context.reviewed = Some(HashMap::new());
     #[cfg(test)]
     {
         context.after_inspection = checks.after_inspection;
     }
-    if plan.state() != DestinationPlanState::Complete {
-        return HashMap::new();
-    }
-    for (index, classification) in classified.iter().enumerate() {
-        if control.is_stopped() {
-            break;
-        }
-        if !matches!(classification, Some(Classification::Edit))
-            || plan.records()[index].failure().is_some()
+    context
+        .publication_directories
+        .track_reviewed_mirrors(&approved.mirrors);
+    let mut current = HashMap::new();
+    for (index, row) in plan.sources().items().iter().enumerate() {
+        checkpoint(control, ErrorPhase::Read)?;
+        let path = row.native_path();
+        if let Some(expected) = approved.approved_edit(path) {
+            let observed =
+                observe_reviewed_edit(plan, index, expected, &mut context, control, checks)
+                    .map_err(|error| error.for_review_source(path.to_owned()))?;
+            if !expected.admits(&observed, &approved.mirrors) {
+                return Err(review_drift().for_review_source(path.to_owned()));
+            }
+            current.insert(path.to_owned(), observed);
+        } else if matches!(classified[index], Some(Classification::Edit))
+            && plan.records()[index].failure().is_none()
+            && let Ok(SourcePreparation::Edited(source)) =
+                bind_source(plan.sources(), index, control, true)
+            && matches!(
+                plan_prepared(
+                    plan,
+                    index,
+                    &source,
+                    &mut context,
+                    control,
+                    checks,
+                    metadata(&source)
+                ),
+                ItemResult::Planned(_)
+            )
         {
-            continue;
-        }
-        if let Ok(SourcePreparation::Edited(source)) =
-            bind_source(plan.sources(), index, control, true)
-        {
-            plan_prepared(
-                plan,
-                index,
-                &source,
-                &mut context,
-                control,
-                checks,
-                metadata(&source),
-            );
+            // An unapproved source can still appear or become actionable after Check.
+            return Err(review_drift().for_review_source(path.to_owned()));
         }
     }
-    context.reviewed.take().unwrap()
+    Ok(current)
+}
+
+fn check_approved_sources(
+    approved: &ReviewedPlan,
+    plan: &DestinationPlan<'_>,
+    classified: &[Option<Classification>],
+    control: &RunControl,
+) -> Result<(), OperationFailure> {
+    let mut unseen: HashSet<_> = approved.facts.cohort.keys().map(PathBuf::as_path).collect();
+    for (index, row) in plan.sources().items().iter().enumerate() {
+        checkpoint(control, ErrorPhase::Read)?;
+        if unseen.remove(row.native_path())
+            && (!matches!(classified[index], Some(Classification::Edit))
+                || plan.records()[index].failure().is_some())
+        {
+            return Err(review_drift().for_review_source(row.native_path().to_owned()));
+        }
+    }
+    if let Some(path) = unseen.into_iter().min() {
+        return Err(review_drift().for_review_source(path.to_owned()));
+    }
+    Ok(())
+}
+
+fn observe_reviewed_edit(
+    plan: &DestinationPlan<'_>,
+    index: usize,
+    expected: &ReviewedEdit,
+    context: &mut RunContext,
+    control: &RunControl,
+    checks: &PublicationChecks,
+) -> Result<ReviewedEdit, OperationFailure> {
+    let route = crate::destination::source_route(plan.sources(), index, control)?;
+    if route != expected.source_route {
+        return Err(review_drift());
+    }
+    let info = plan.records()[index]
+        .destination()
+        .ok_or_else(review_drift)?;
+    if info.native_path() != expected.destination {
+        return Err(review_drift());
+    }
+    let frame = plan.read_parent(index, control)?;
+    for (&mirror, &owner) in frame.prefix.iter().skip(1).zip(info.mirror_owners()) {
+        context
+            .publication_directories
+            .check_mirror_owner(mirror, owner)?;
+    }
+    let entry = if frame.complete {
+        frame
+            .directory
+            .observe_child_if_present(info.basename())
+            .map_err(|error| {
+                OperationFailure::io(
+                    ErrorCode::BindFailed,
+                    ErrorPhase::Existing,
+                    "Existing output cannot be inspected",
+                    error,
+                )
+                .for_existing_copy()
+            })?
+    } else {
+        None
+    };
+    let action = if let Some(entry) = entry {
+        let file = existing::bind_inspected_existing(
+            &frame,
+            info,
+            entry,
+            &context.source_ids,
+            &context.reserved_outputs,
+        )?;
+        let signature = file.initial_signature();
+        if signature.size != expected.copy_bytes
+            || SourceContentId::from_bound(&file, signature, control).map_err(|_| review_drift())?
+                != expected.content.copy
+        {
+            return Err(review_drift());
+        }
+        check_existing_observation(
+            signature,
+            plan.read_parent(index, control)?
+                .qualify(&frame.prefix, "Existing output route changed after review")?
+                .directory()
+                .observe_child_if_present(info.basename())
+                .map_err(|_| review_drift())?,
+        )?;
+        PlanAction::VerifyExisting
+    } else {
+        if expected.action != PlanAction::Create {
+            return Err(review_drift());
+        }
+        let entry_kind = if frame.complete {
+            EntryToCreate::File
+        } else {
+            EntryToCreate::Directory
+        };
+        admit_destination_for(
+            plan,
+            &frame.directory,
+            context,
+            control,
+            checks,
+            RunMode::DryRun,
+        )?;
+        checks.check_entry_creation_access(&frame.directory, entry_kind)?;
+        PlanAction::Create
+    };
+    #[cfg(test)]
+    (context.after_inspection)(plan, index);
+    Ok(ReviewedEdit {
+        source: expected.source,
+        content: expected.content,
+        copy_bytes: expected.copy_bytes,
+        source_route: route,
+        destination: info.native_path().to_owned(),
+        destination_route: frame.prefix,
+        action,
+    })
 }
 
 fn changed_item(data: MessageMetadata<'_>) -> ItemResult<'_> {
@@ -358,7 +542,7 @@ mod tests {
         let CollectedObservation::File { signature, .. } = changed.observation() else {
             panic!("Edited source must still be a regular file");
         };
-        approval
+        Arc::make_mut(&mut approval.facts)
             .cohort
             .get_mut(changed.native_path())
             .unwrap()
@@ -378,17 +562,20 @@ mod tests {
     fn refuses_changed_cohort(before: &str, after: &str, expected_filename: &[u8]) {
         let (root, request, approval) = same_length_edit(before, after);
         let control = RunControl::default();
-        assert!(matches!(
-            run_guarded(
-                &request,
-                &approval,
-                &control,
-                &mut ReadOnlySink,
-                &no_destination_effects()
-            )
-            .unwrap(),
-            GuardedRun::ReviewRequired(_)
-        ));
+        let GuardedRun::ReviewRequired(Some(failure)) = run_guarded(
+            &request,
+            &approval,
+            &control,
+            &mut ReadOnlySink,
+            &no_destination_effects(),
+        )
+        .unwrap() else {
+            panic!("Changed approval evidence must require a fresh Check")
+        };
+        assert_eq!(
+            failure.review_source(),
+            Some(root.path().join("02.eml").as_path())
+        );
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
 
         #[derive(Default)]
@@ -459,7 +646,7 @@ mod tests {
             panic!("Changed body must still leave an actionable attachment");
         };
         let mut context = RunContext::new(plan.sources());
-        context.admitted = Some(approval.cohort);
+        context.admitted = Some(approval.facts.cohort.clone());
         context
             .publication_directories
             .track_reviewed_mirrors(&approval.mirrors);

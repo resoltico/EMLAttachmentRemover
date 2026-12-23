@@ -41,6 +41,7 @@ pub(super) enum FailureContext {
     LostSourceFolder(PathBuf),
     WorkingFolder(PathBuf),
     Discovery(PathBuf),
+    ReviewSource(PathBuf),
     SharedMirror,
     ExistingCopy,
     #[cfg(windows)]
@@ -78,6 +79,19 @@ impl OperationFailure {
     pub(super) fn for_shared_mirror(mut self) -> Self {
         self.context = FailureContext::SharedMirror;
         self
+    }
+    pub(super) fn for_review_source(mut self, path: PathBuf) -> Self {
+        if matches!(self.context, FailureContext::Operation) {
+            self.context = FailureContext::ReviewSource(path);
+        }
+        self
+    }
+    /// Original path whose evidence differed from the completed Check.
+    pub fn review_source(&self) -> Option<&std::path::Path> {
+        match &self.context {
+            FailureContext::ReviewSource(path) => Some(path),
+            _ => None,
+        }
     }
     pub(super) fn at_discovery(mut self, path: PathBuf) -> Self {
         self.context = FailureContext::Discovery(path);
