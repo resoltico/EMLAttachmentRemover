@@ -416,10 +416,15 @@ fn mirrored_destinations_probe_once_per_filesystem_for_eligible_edits() {
         if volume == 0 {
             Ok(())
         } else {
-            Err(OperationFailure::new(
+            #[cfg(unix)]
+            let native = rustix::io::Errno::NOTSUP.raw_os_error();
+            #[cfg(windows)]
+            let native = windows_sys::Win32::Foundation::ERROR_NOT_SUPPORTED as i32;
+            Err(OperationFailure::io(
                 ErrorCode::DestinationUnsupported,
                 ErrorPhase::Admission,
                 "Test filesystem refuses publication",
+                std::io::Error::from_raw_os_error(native),
             )
             .with_cleanup(CleanupReceipt {
                 state: CleanupState::Complete,
@@ -447,6 +452,13 @@ fn mirrored_destinations_probe_once_per_filesystem_for_eligible_edits() {
                     (result.error().code(), result.error().phase()),
                     (ErrorCode::DestinationUnsupported, ErrorPhase::Admission)
                 );
+                assert!(
+                    result
+                        .error()
+                        .explanation()
+                        .contains("no-overwrite renames")
+                );
+                assert!(result.error().native_diagnostic().is_some());
                 assert!(result.metadata().is_some(), "Probe needs an eligible edit");
                 assert_eq!(
                     result.error().cleanup().map(|receipt| receipt.state),

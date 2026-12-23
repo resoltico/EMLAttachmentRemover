@@ -1193,6 +1193,9 @@ pub(crate) fn operation_explanation(
             format!("Folders are nested more than {limit} levels deep. Process a shallower folder.")
         }
         Context::SelectionLimit => selection_limit_explanation(),
+        Context::Operation if failure.code() == ErrorCode::DestinationUnsupported => {
+            RunFailure(failure.code()).explanation().into()
+        }
         _ => {
             if (matches!(
                 failure.code(),
