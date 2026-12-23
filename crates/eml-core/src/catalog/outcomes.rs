@@ -552,6 +552,8 @@ mod tests {
             output_unavailable: false,
             check: true,
             total: 3,
+            selected_paths: 3,
+            email_count: 3,
             collection_complete: false,
         };
         assert_eq!(start.inventory_label(), "3 emails");
@@ -1625,6 +1627,34 @@ pub fn email_count(n: usize) -> String {
         }
     )
 }
+/// Distinguish selected roots from the regular messages found during discovery.
+pub fn selection_inventory(paths: usize, emails: usize) -> String {
+    if paths == emails {
+        return email_count(emails);
+    }
+    let label = match crate::catalog::Plural::of(crate::catalog::Locale::English, paths) {
+        crate::catalog::Plural::One => "path selected",
+        _ => "paths selected",
+    };
+    format!("{} {label} · {}", format_count(paths), email_count(emails))
+}
+
+/// Guidance when planned copies would be mirrored into a selected directory.
+pub const MIRRORED_SOURCE_NOTICE: &str = "Some copies will land inside a selected folder.";
+
+/// Format a read-only observation of leftover staging files.
+pub fn residue_notice(residue: &crate::Residue) -> String {
+    let label = match crate::catalog::Plural::of(crate::catalog::Locale::English, residue.count) {
+        crate::catalog::Plural::One => "leftover temporary file",
+        _ => "leftover temporary files",
+    };
+    let directory = crate::display::DisplayPath::new(&residue.directory);
+    format!(
+        "Found {} {label} in {directory} from an interrupted or concurrently running copy.",
+        format_count(residue.count)
+    )
+}
+
 /// Shared attachment-count noun.
 pub fn attachment_count(n: usize) -> String {
     format!(
@@ -1685,7 +1715,7 @@ pub(crate) fn output_not_directory(path: &std::path::Path, link: bool) -> String
     }
 }
 
-pub(super) fn output_binding_error(
+pub(crate) fn output_binding_error(
     path: &std::path::Path,
     error: &std::io::Error,
     link: bool,
@@ -1710,7 +1740,7 @@ pub(super) fn output_binding_error(
 }
 
 #[cfg(windows)]
-pub(super) fn windows_save_folder_error(
+pub(crate) fn windows_save_folder_error(
     path: &std::path::Path,
     reason: crate::fs::PathRefusal,
 ) -> String {

@@ -106,8 +106,7 @@ impl std::fmt::Display for InvalidRequest {
                     .get_ref()
                     .and_then(|cause| cause.downcast_ref::<crate::fs::PathRefusal>())
                 {
-                    return f
-                        .write_str(&crate::catalog::windows_save_folder_error(path, *reason));
+                    return f.write_str(&crate::catalog::windows_save_folder_error(path, *reason));
                 }
                 f.write_str(&crate::catalog::output_binding_error(path, error, *link))
             }

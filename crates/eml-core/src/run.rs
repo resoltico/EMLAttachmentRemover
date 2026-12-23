@@ -30,7 +30,7 @@ struct RunContext {
     reviewed: Option<Cohort>,
     admitted: Option<Cohort>,
     reserved_outputs: HashSet<Identity>,
-    publication_directories: crate::binding::PublicationDirectories,
+    publication_directories: crate::save_folder::PublicationDirectories,
     admitted_removals: RemovalBudget,
     admitted_kept: RemovalBudget,
     output_admission: [Option<Result<(), OperationFailure>>; 2],
@@ -54,7 +54,7 @@ impl RunContext {
             reviewed: None,
             admitted: None,
             reserved_outputs: HashSet::new(),
-            publication_directories: crate::binding::PublicationDirectories::default(),
+            publication_directories: crate::save_folder::PublicationDirectories::default(),
             admitted_removals: RemovalBudget::default(),
             admitted_kept: RemovalBudget::default(),
             output_admission: [None, None],
@@ -630,6 +630,14 @@ fn run_collected(
         published: 0,
         unknown_publication: 0,
         unresolved_cleanup: 0,
+        selected_paths: request.paths.len(),
+        email_count: sources
+            .items()
+            .iter()
+            .filter(|row| matches!(row.observation(), CollectedObservation::File { .. }))
+            .count(),
+        residue: Vec::new(),
+        mirrors_into_source_tree: false,
         total,
         counts: Counts {
             not_processed: total,
@@ -713,6 +721,8 @@ fn run_collected(
         }
         editable
     });
+    outcome.residue = plan.residue().to_vec();
+    outcome.mirrors_into_source_tree = plan.mirrors_into_source_tree();
     if let Some(error) = plan.run_error() {
         outcome.run_error = Some(error.clone());
     }
@@ -1127,8 +1137,8 @@ mod approval;
 use approval::*;
 pub use approval::{GuardedRun, ReviewedPlan, check_review, run_reviewed};
 
-mod existing;
-use existing::*;
+mod existing_copy;
+use existing_copy::*;
 mod publication;
 use publication::*;
 
@@ -1162,6 +1172,8 @@ fn emit_start(
         skipped: sources.skipped(),
         check,
         total: outcome.total,
+        selected_paths: outcome.selected_paths,
+        email_count: outcome.email_count,
         collection_complete: outcome.collection_complete,
         run_error: outcome.run_error.clone(),
         output_unavailable,

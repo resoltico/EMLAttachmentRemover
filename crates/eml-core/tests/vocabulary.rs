@@ -800,14 +800,14 @@ fn contains_sentence_literal(source: &str) -> bool {
 #[test]
 fn operation_detail_sources_use_unpunctuated_fragments() {
     for source in [
-        include_str!("../src/binding.rs"),
+        include_str!("../src/save_folder.rs"),
         include_str!("../src/collection.rs"),
         include_str!("../src/collection/traversal.rs"),
         include_str!("../src/destination.rs"),
         include_str!("../src/failure.rs"),
         include_str!("../src/request.rs"),
         include_str!("../src/run.rs"),
-        include_str!("../src/run/existing.rs"),
+        include_str!("../src/run/existing_copy.rs"),
         include_str!("../src/run/publication.rs"),
         include_str!("../src/source.rs"),
         include_str!("../../eml-message/src/tree.rs"),

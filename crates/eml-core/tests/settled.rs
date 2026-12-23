@@ -134,6 +134,8 @@ fn incomplete_counts_and_invalid_admission_keep_typed_causes() {
         run_error: None,
         output_unavailable: false,
         total: 3,
+        selected_paths: 3,
+        email_count: 3,
         check: false,
         collection_complete: true,
     };
@@ -232,6 +234,8 @@ fn copy_offer_uses_observed_preview_and_save_folder_facts() {
         output_unavailable: false,
         check: true,
         total: 1,
+        selected_paths: 1,
+        email_count: 1,
         collection_complete: true,
     };
     assert_eq!(

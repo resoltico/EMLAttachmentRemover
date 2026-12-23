@@ -41,7 +41,7 @@ exclude_re = [
     # Only Windows compares working-directory identities. Unix returns Ok(true).
     'crates/eml-core/src/selection\.rs:.*(?:replace == with != in WorkingContext::check_working_address|replace WorkingContext::check_working_address -> .* with Ok\(true\))$',
     # Equal ranks identify the same cleanup state, so the extra assignment is a no-op.
-    'crates/eml-core/src/binding\.rs:.*replace > with >= in merge_cleanup$',
+    'crates/eml-core/src/save_folder\.rs:.*replace > with >= in merge_cleanup$',
     # Operand normalization and explicit namespace refusals use Win32 only.
     'crates/eml-core/src/collection\.rs:.*(?:replace (?:Collector<[^>]+>::windows_reported_operand|repeated_rejected_operand|borrow_original_windows_operand) ->| in (?:Collector<[^>]+>::windows_reported_operand|repeated_rejected_operand|borrow_original_windows_operand)$)',
     # These Unix open and access flags have disjoint bits.

@@ -5,17 +5,17 @@
 #[cfg(any(unix, windows))]
 pub mod batch;
 #[cfg(any(unix, windows))]
-mod binding;
-#[cfg(any(unix, windows))]
 mod collection;
 #[cfg(any(unix, windows))]
 mod destination;
 #[cfg(any(unix, windows))]
-mod existing;
+mod existing_copy;
 #[cfg(any(unix, windows))]
 mod item_record;
 #[cfg(any(unix, windows))]
 mod outcome;
+#[cfg(any(unix, windows))]
+mod save_folder;
 #[cfg(any(unix, windows))]
 pub use item_record::{CopyAvailability, CopyPreview, SettledItem, save_folder_unavailable};
 #[cfg(any(unix, windows))]
@@ -23,7 +23,7 @@ mod run;
 #[cfg(any(unix, windows))]
 mod session;
 #[cfg(any(unix, windows))]
-pub use existing::{
+pub use existing_copy::{
     ComparedExisting, ExistingComparisonError, ExistingComparisonFailure, compare_existing,
 };
 #[cfg(any(unix, windows))]

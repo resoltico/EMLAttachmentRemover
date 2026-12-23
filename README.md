@@ -143,3 +143,10 @@ See [LICENSE](LICENSE), [project licensing and source](PROJECT-NOTICE.md),
 [commercial licensing status](LICENSE-COMMERCIAL.md), and
 [third-party notices](legal/README.md). Editable artwork and platform exports
 are documented in the [artwork guide](artwork/README.md).
+
+When piping or capturing CLI text in Windows PowerShell 5.1, set the console
+output encoding for that session first.
+
+```powershell
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding
+```

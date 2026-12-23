@@ -1604,12 +1604,12 @@ mod execution_tests {
         assert!(inspected.complete);
         let moved = root.path().join("previous-mirror");
         std::fs::rename(&mirror, &moved).unwrap();
-        let failure = crate::binding::DestinationBinding::acquire(
+        let failure = crate::save_folder::DestinationBinding::acquire(
             &plan,
             0,
             &inspected,
             &control,
-            &mut crate::binding::PublicationDirectories::default(),
+            &mut crate::save_folder::PublicationDirectories::default(),
         )
         .err()
         .expect("A frozen mirror cannot be recreated");

@@ -290,12 +290,12 @@ fn only_an_unknown_effect_can_be_confirmed_by_an_observed_candidate_identity() {
         &control,
     );
     let frame = plan.read_parent(0, &control).unwrap();
-    let binding = crate::binding::DestinationBinding::acquire(
+    let binding = crate::save_folder::DestinationBinding::acquire(
         &plan,
         0,
         &frame,
         &control,
-        &mut crate::binding::PublicationDirectories::default(),
+        &mut crate::save_folder::PublicationDirectories::default(),
     )
     .ok()
     .unwrap();
@@ -1190,6 +1190,10 @@ fn save_folder_loss_after_qualification_preserves_final_create_receipts() {
         fs::rename(&output, &moved).unwrap();
         let mut outcome = RunOutcome {
             presentation: Default::default(),
+            selected_paths: 0,
+            email_count: 0,
+            residue: Vec::new(),
+            mirrors_into_source_tree: false,
             published: 0,
             unknown_publication: 0,
             unresolved_cleanup: 0,
@@ -1785,6 +1789,10 @@ fn item_terminal_observations_keep_interruption_and_prior_source_folder_loss() {
     let mut sink = NoEvents;
     let new_outcome = || RunOutcome {
         presentation: Default::default(),
+        selected_paths: 0,
+        email_count: 0,
+        residue: Vec::new(),
+        mirrors_into_source_tree: false,
         published: 0,
         unknown_publication: 0,
         unresolved_cleanup: 0,

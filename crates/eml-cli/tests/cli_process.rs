@@ -1427,7 +1427,11 @@ fn cli_final_line_uses_shared_verdict_and_parts() {
 fn help_and_usage_are_exact_prose() {
     let root = root();
     let help = invoke(root.path(), &["--help"], None);
-    assert_eq!(help.stdout, include_bytes!("support/field-help.txt"));
+    #[cfg(not(windows))]
+    let expected_help = include_bytes!("support/field-help.txt").as_slice();
+    #[cfg(windows)]
+    let expected_help = include_bytes!("support/field-help-windows.txt").as_slice();
+    assert_eq!(help.stdout, expected_help);
     assert!(help.stderr.is_empty());
     let usage = invoke(root.path(), &["--format", "bogus"], None);
     assert_eq!(usage.stderr, include_bytes!("support/field-usage.txt"));

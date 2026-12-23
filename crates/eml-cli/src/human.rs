@@ -131,6 +131,16 @@ fn write_human(writer: &mut impl Write, event: &Event<'_>, checking: bool) -> io
         }
         Event::Item(value) => write_item(writer, value, checking),
         Event::Summary(value) => {
+            if value.mirrors_into_source_tree() {
+                writeln!(writer, "{}", eml_core::catalog::MIRRORED_SOURCE_NOTICE)?;
+            }
+            for residue in value.residue() {
+                writeln!(writer, "{}", eml_core::catalog::residue_notice(residue))?;
+                for file in &residue.paths {
+                    let path = eml_core::display::DisplayPath::new(&file.path);
+                    writeln!(writer, "    {path} · {}", format_bytes(file.bytes))?;
+                }
+            }
             if let Some(error) = value.additional_folder_loss() {
                 write_error(writer, error)?;
             }

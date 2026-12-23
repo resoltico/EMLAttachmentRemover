@@ -43,6 +43,8 @@ pub(super) fn start() -> RunStart {
         output_unavailable: false,
         check: true,
         total: 1,
+        selected_paths: 1,
+        email_count: 1,
         collection_complete: true,
     }
 }

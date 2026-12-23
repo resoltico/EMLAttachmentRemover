@@ -167,7 +167,7 @@ impl RunStart {
         self.run_error
             .as_ref()
             .and_then(OperationFailure::refusal_headline)
-            .unwrap_or_else(|| catalog::email_count(self.total))
+            .unwrap_or_else(|| catalog::selection_inventory(self.selected_paths, self.email_count))
     }
 
     /// Unreported discovered positions after an incomplete settled run.

@@ -22,8 +22,18 @@ enum Format {
     Human,
     Json,
 }
+const WINDOWS_POWERSHELL_UTF8: &str = "\n\nFor Windows PowerShell 5.1, set UTF-8 output before piping or capturing text:\n  [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding";
+
+fn help_epilogue() -> String {
+    let mut help = "Examples:\n  emlattachmentremover -- message.eml\n  emlattachmentremover --check --output-dir copies -- mail-folder\n  emlattachmentremover --format json -- message.eml".to_owned();
+    if cfg!(windows) {
+        help.push_str(WINDOWS_POWERSHELL_UTF8);
+    }
+    help
+}
+
 #[derive(Debug, Parser)]
-#[command(name=env!("CARGO_PKG_NAME"),bin_name=env!("CARGO_PKG_NAME"),version=eml_core::product::VERSION_WITH_REVISION.as_str(),about=eml_core::product::PURPOSE,color=clap::ColorChoice::Never,disable_help_subcommand=true,after_help="Examples:\n  emlattachmentremover -- message.eml\n  emlattachmentremover --check --output-dir copies -- mail-folder\n  emlattachmentremover --format json -- message.eml")]
+#[command(name=env!("CARGO_PKG_NAME"),bin_name=env!("CARGO_PKG_NAME"),version=eml_core::product::VERSION_WITH_REVISION.as_str(),about=eml_core::product::PURPOSE,color=clap::ColorChoice::Never,disable_help_subcommand=true,after_help=help_epilogue())]
 struct Arguments {
     /// Save copies in an existing folder; mirror selected directory trees.
     #[arg(long = "output-dir", value_name = "DIR", conflicts_with = "request")]
@@ -190,6 +200,10 @@ fn install_termination_handler(control: &RunControl) -> Result<(), ctrlc::Error>
     // handler. Count delivered callbacks; standard Unix signals can coalesce.
     ctrlc::set_handler(move || {
         if already_stopped {
+            let _ = writeln!(
+                io::stderr(),
+                "Stopped immediately after a second termination request."
+            );
             std::process::exit(130);
         }
         already_stopped = true;
@@ -340,12 +354,13 @@ pub(super) fn entry() -> u8 {
     };
     match result {
         Ok(outcome) => {
-            if outcome.delivery_failure().is_some() {
+            if let Some(delivery) = outcome.delivery_failure() {
                 let total = outcome.total();
                 let done = total.saturating_sub(outcome.counts().not_processed());
                 let message = catalog::delivery_stopped(done, total);
                 let mut stderr = io::stderr().lock();
                 let _ = writeln!(stderr, "{message}");
+                let _ = writeln!(stderr, "{}", delivery.operation_failure().diagnostic());
                 if let Some(effects) = catalog::delivery_effects(&outcome) {
                     let _ = writeln!(stderr, "{effects}");
                 }

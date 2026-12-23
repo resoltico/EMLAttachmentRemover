@@ -245,3 +245,7 @@ validating diagnostic pairs can use the core code and phase declarations.
 `MAILBOX_FILE` refuses an mbox envelope containing several messages before writing.
 A single message with a From envelope remains supported. Removal reasons are
 `attachment` and `unreferenced_file`. See the [MIME policy](mime.md).
+
+On Unix, the CLI handles `SIGINT`, `SIGTERM` and `SIGHUP` as cooperative stops.
+It returns 130 when stopped. A second delivered termination request asks the
+CLI to exit immediately with the same status.

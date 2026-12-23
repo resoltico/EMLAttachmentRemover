@@ -243,7 +243,7 @@ pub(super) fn source_before_publication(source: &PreparedSource) -> Result<(), O
     })
 }
 pub(super) fn destination_still_absent(
-    binding: &crate::binding::DestinationBinding,
+    binding: &crate::save_folder::DestinationBinding,
     info: &crate::DestinationInfo,
     ids: &HashSet<Identity>,
     reserved: &HashSet<Identity>,
@@ -321,7 +321,7 @@ pub(super) fn stage_failure(
 }
 pub(super) fn reconcile_held_effect(
     state: crate::fs::PublicationState,
-    binding: &crate::binding::DestinationBinding,
+    binding: &crate::save_folder::DestinationBinding,
     identity: Identity,
     name: &std::ffi::OsStr,
 ) -> crate::fs::PublicationState {
@@ -366,7 +366,7 @@ pub(super) fn record_publication_address(
 pub(super) fn verify_published_address(
     plan: &DestinationPlan<'_>,
     index: usize,
-    binding: &crate::binding::DestinationBinding,
+    binding: &crate::save_folder::DestinationBinding,
     identity: Identity,
     source: &PreparedSource,
     confirmed: &mut bool,
@@ -683,14 +683,14 @@ fn prepare_candidate<'a>(
     data: MessageMetadata<'a>,
 ) -> Result<
     (
-        crate::binding::DestinationBinding,
+        crate::save_folder::DestinationBinding,
         crate::fs::ReadyCandidate,
     ),
     Box<ItemFailure<'a>>,
 > {
     #[cfg(test)]
     (context.before_binding)(plan, index);
-    let binding = match crate::binding::DestinationBinding::acquire(
+    let binding = match crate::save_folder::DestinationBinding::acquire(
         plan,
         index,
         &frame,
@@ -750,7 +750,7 @@ fn check_publication_edge(
     plan: &DestinationPlan<'_>,
     index: usize,
     source: &PreparedSource,
-    binding: &crate::binding::DestinationBinding,
+    binding: &crate::save_folder::DestinationBinding,
     identity: Identity,
     context: &RunContext,
     control: &RunControl,
@@ -794,7 +794,7 @@ struct PublicationEvidence {
 impl PublicationEvidence {
     fn from_attempt(
         attempt: crate::fs::PublishAttempt,
-        binding: &crate::binding::DestinationBinding,
+        binding: &crate::save_folder::DestinationBinding,
         info: &crate::DestinationInfo,
     ) -> (Self, crate::fs::PublicationCandidate) {
         let collision = attempt.is_name_collision();
@@ -845,7 +845,7 @@ impl PublicationEvidence {
     fn observe_effect(
         &mut self,
         source: &PreparedSource,
-        binding: &mut crate::binding::DestinationBinding,
+        binding: &mut crate::save_folder::DestinationBinding,
         context: &mut RunContext,
     ) {
         if self.state != crate::fs::PublicationState::NotPublished {
@@ -868,7 +868,7 @@ impl PublicationEvidence {
         &mut self,
         plan: &DestinationPlan<'_>,
         index: usize,
-        binding: &crate::binding::DestinationBinding,
+        binding: &crate::save_folder::DestinationBinding,
         source: &PreparedSource,
     ) {
         let Some(identity) = self.identity else {
@@ -1137,12 +1137,12 @@ mod tests {
             &control,
         );
         let frame = plan.read_parent(0, &control).unwrap();
-        let binding = crate::binding::DestinationBinding::acquire(
+        let binding = crate::save_folder::DestinationBinding::acquire(
             &plan,
             0,
             &frame,
             &control,
-            &mut crate::binding::PublicationDirectories::default(),
+            &mut crate::save_folder::PublicationDirectories::default(),
         )
         .ok()
         .unwrap();

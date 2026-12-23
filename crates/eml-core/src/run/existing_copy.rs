@@ -141,7 +141,7 @@ pub(super) fn inspect_existing<'a>(
     #[cfg(not(test))]
     let comparison = compare_existing(source, bound, control);
     #[cfg(test)]
-    let comparison = crate::existing::compare_existing_with(
+    let comparison = crate::existing_copy::compare_existing_with(
         source,
         bound,
         control,

@@ -690,6 +690,10 @@ pub struct RunStart {
     pub check: bool,
     /// Bounded known work count.
     pub total: usize,
+    /// Number of selected operands before directory expansion.
+    pub selected_paths: usize,
+    /// Number of known regular-email work items after directory expansion.
+    pub email_count: usize,
     /// Actual discovery completeness, independent of later stop.
     pub collection_complete: bool,
 }
@@ -753,6 +757,10 @@ pub struct RunOutcome {
     pub(super) published: usize,
     pub(super) unknown_publication: usize,
     pub(super) unresolved_cleanup: usize,
+    pub(super) selected_paths: usize,
+    pub(super) email_count: usize,
+    pub(super) residue: Vec<crate::Residue>,
+    pub(super) mirrors_into_source_tree: bool,
     pub(super) total: usize,
     pub(super) counts: Counts,
     pub(super) collection_complete: bool,
@@ -762,6 +770,14 @@ pub struct RunOutcome {
     pub(super) delivery_failure: Option<DeliveryFailure>,
 }
 impl RunOutcome {
+    /// Leftover temporary files observed in planned output directories.
+    pub fn residue(&self) -> &[crate::Residue] {
+        &self.residue
+    }
+    /// A selected directory contains at least one planned mirrored path.
+    pub fn mirrors_into_source_tree(&self) -> bool {
+        self.mirrors_into_source_tree
+    }
     /// Bounded known work count.
     pub fn total(&self) -> usize {
         self.total

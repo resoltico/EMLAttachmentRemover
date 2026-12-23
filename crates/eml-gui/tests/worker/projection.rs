@@ -206,6 +206,8 @@ fn view(items: Vec<SettledItem>, kind: Kind) -> Rc<crate::DesktopController> {
             output_unavailable: false,
             check: kind == Kind::Check,
             total,
+            selected_paths: total,
+            email_count: total,
             collection_complete: true,
         }),
         items,
@@ -1016,6 +1018,8 @@ fn active_create_projects_current_facts_without_inheriting_preview_metadata() {
         start: Some(RunStart {
             known,
             total: 3,
+            selected_paths: 3,
+            email_count: 3,
             skipped: Default::default(),
             run_error: None,
             output_unavailable: false,
@@ -1091,6 +1095,8 @@ fn active_projection_work_is_bounded_by_changed_rows() {
         handle.0.borrow_mut().start = Some(RunStart {
             known,
             total: size,
+            selected_paths: size,
+            email_count: size,
             check: true,
             collection_complete: true,
             skipped: Default::default(),
