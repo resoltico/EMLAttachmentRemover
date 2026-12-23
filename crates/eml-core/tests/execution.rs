@@ -1,7 +1,7 @@
 //! Real serial copy publication and verification through the reusable business operation.
 #![cfg(any(unix, windows))]
 use eml_core::{
-    AddressState, Counts, ErrorCode, ErrorPhase, Event, EventSink, FailureEffect, ItemResult,
+    AddressState, Counts, ErrorCode, ErrorPhase, Event, EventSink, FailureEffect, ItemOutcome,
     OutputLocation, RunControl, RunMode, RunRequest, RunResult, run,
 };
 use std::{
@@ -34,7 +34,7 @@ struct Item {
 }
 #[derive(Default)]
 struct Sink {
-    dry_run: bool,
+    check: bool,
     items: Vec<Item>,
     summary: Option<Counts>,
     fail_item: bool,
@@ -56,14 +56,14 @@ impl EventSink for Sink {
     fn emit(&mut self, event: Event<'_>) -> io::Result<()> {
         match event {
             Event::Start(start) => {
-                assert_eq!(start.dry_run, self.dry_run);
+                assert_eq!(start.check, self.check);
                 if let Some(action) = self.after_start.take() {
                     action();
                 }
             }
             Event::Item(event) => {
                 let item = match &event.result {
-                    ItemResult::Created(copy, metadata) => {
+                    ItemOutcome::Created(copy, metadata) => {
                         assert_eq!(copy.publication().address(), AddressState::Verified);
                         assert_eq!(
                             copy.publication().file_sync().unwrap().state,
@@ -85,7 +85,7 @@ impl EventSink for Sink {
                             equality: None,
                         }
                     }
-                    ItemResult::UpToDate(copy, _) => {
+                    ItemOutcome::Verified(copy, _) => {
                         let copy = copy.observation();
                         assert_eq!(copy.address, AddressState::Verified);
                         assert!(copy.stable);
@@ -99,7 +99,10 @@ impl EventSink for Sink {
                             equality: copy.bytes_equal,
                         }
                     }
-                    ItemResult::Failed(failure) => {
+                    ItemOutcome::Failed(failure)
+                    | ItemOutcome::Refused(failure)
+                    | ItemOutcome::Stopped(failure)
+                    | ItemOutcome::Uncertain(failure) => {
                         assert!(failure.error().code().allows_phase(failure.error().phase()));
                         let FailureEffect::NotPublished { cleanup, .. } = failure.effect() else {
                             panic!("Unexpected publication failure: {failure:?}");
@@ -114,7 +117,7 @@ impl EventSink for Sink {
                             equality: failure.existing().and_then(|observed| observed.bytes_equal),
                         }
                     }
-                    ItemResult::NoChange(facts) => {
+                    ItemOutcome::NoChange(facts) => {
                         assert!(event.destination.is_none());
                         assert!(facts.source_bytes > 0);
                         Item {
@@ -124,11 +127,8 @@ impl EventSink for Sink {
                             equality: None,
                         }
                     }
-                    ItemResult::Planned(_) => {
-                        assert!(
-                            self.dry_run,
-                            "Create execution cannot silently become a plan"
-                        );
+                    ItemOutcome::Planned(_) => {
+                        assert!(self.check, "Create execution cannot silently become a plan");
                         Item {
                             status: "planned",
                             code: None,
@@ -1003,18 +1003,18 @@ fn disjoint_unicode_names_are_planned_and_saved_together() {
             output.map_or(OutputLocation::BesideSource, |_| {
                 OutputLocation::Directory(save.clone())
             }),
-            RunMode::DryRun,
+            RunMode::Check,
         )
         .unwrap();
-        for mode in [RunMode::DryRun, RunMode::Create] {
+        for mode in [RunMode::Check, RunMode::Create] {
             request.mode = mode;
             let mut sink = Sink {
-                dry_run: mode == RunMode::DryRun,
+                dry_run: mode == RunMode::Check,
                 ..Sink::default()
             };
             let outcome = run(&request, &RunControl::default(), &mut sink).unwrap();
             assert_eq!(outcome.result(), RunResult::Success, "{:?}", sink.items);
-            if mode == RunMode::DryRun {
+            if mode == RunMode::Check {
                 assert_eq!(outcome.counts().planned(), names.len());
             } else {
                 assert_eq!(outcome.counts().created(), names.len());
@@ -1022,7 +1022,7 @@ fn disjoint_unicode_names_are_planned_and_saved_together() {
             for name in names {
                 let target = save.join(name).with_extension("attachments-removed.eml");
                 assert_eq!(fs::read(source.join(name)).unwrap(), INPUT);
-                if mode == RunMode::DryRun {
+                if mode == RunMode::Check {
                     assert!(!target.exists());
                 } else {
                     assert_eq!(fs::read(target).unwrap(), GOLDEN);
@@ -1044,10 +1044,10 @@ fn native_unicode_case_aliases_refuse_both_missing_copies() {
         fs::write(scratch.path().join(path), INPUT).unwrap();
     }
     let mut request = request(scratch.path(), &paths, Some("out"));
-    for mode in [RunMode::DryRun, RunMode::Create] {
+    for mode in [RunMode::Check, RunMode::Create] {
         request.mode = mode;
         let mut sink = Sink {
-            dry_run: mode == RunMode::DryRun,
+            dry_run: mode == RunMode::Check,
             ..Sink::default()
         };
         let outcome = run(&request, &RunControl::default(), &mut sink).unwrap();
@@ -1104,10 +1104,10 @@ fn native_case_equivalence_controls_both_leaf_and_mirror_reservations() {
                 ["one/a.eml", "two/A.eml"]
             };
             let mut request = request(&input, &paths, Some("out"));
-            for mode in [RunMode::DryRun, RunMode::Create] {
+            for mode in [RunMode::Check, RunMode::Create] {
                 request.mode = mode;
                 let mut sink = Sink {
-                    dry_run: mode == RunMode::DryRun,
+                    dry_run: mode == RunMode::Check,
                     ..Sink::default()
                 };
                 let outcome = run(&request, &RunControl::default(), &mut sink).unwrap();
@@ -1282,14 +1282,14 @@ fn apfs_unicode_alias_groups_leave_disjoint_edits_available() {
                     let mut request = RunRequest::from_absolute(
                         paths,
                         OutputLocation::Directory(out.clone()),
-                        RunMode::DryRun,
+                        RunMode::Check,
                     )
                     .unwrap();
                     let mut failed_in_check = None;
-                    for mode in [RunMode::DryRun, RunMode::Create] {
+                    for mode in [RunMode::Check, RunMode::Create] {
                         request.mode = mode;
                         let mut sink = Sink {
-                            dry_run: mode == RunMode::DryRun,
+                            dry_run: mode == RunMode::Check,
                             ..Sink::default()
                         };
                         let outcome = run(&request, &RunControl::default(), &mut sink).unwrap();
@@ -1327,7 +1327,7 @@ fn apfs_unicode_alias_groups_leave_disjoint_edits_available() {
                                 + outcome.counts().planned(),
                             3 - failed
                         );
-                        if mode == RunMode::DryRun {
+                        if mode == RunMode::Check {
                             assert_eq!(targets[2].exists(), established);
                             failed_in_check = Some(failed);
                         } else {

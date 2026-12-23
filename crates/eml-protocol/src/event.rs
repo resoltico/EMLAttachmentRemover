@@ -2,7 +2,7 @@
 use crate::{PathValue, records::ResultValue};
 use eml_core::{
     AddressState, CleanupReceipt, CleanupState, Counts, Event, ExistingObservation, FailureEffect,
-    Identity, ItemEvent, ItemResult, MessageMetadata, NamespaceObservation, OperationFailure,
+    Identity, ItemEvent, ItemOutcome, MessageMetadata, NamespaceObservation, OperationFailure,
     PlanAction, PublishedCopy, RemovedPart, RunOutcome, RunStart, SyncMethod, SyncReceipt,
     SyncState,
 };
@@ -19,7 +19,7 @@ struct Start<'a> {
     protocol: u32,
     program: &'a str,
     version: &'a str,
-    dry_run: bool,
+    check: bool,
     full_detail: bool,
     total: usize,
     collection_complete: bool,
@@ -373,7 +373,7 @@ fn item<'a>(value: &'a ItemEvent<'a>, full_detail: bool) -> Item<'a> {
         _,
         _,
     ) = match &value.result {
-        ItemResult::NoChange(_) => (
+        ItemOutcome::NoChange(_) => (
             "no_change",
             None,
             None,
@@ -381,7 +381,7 @@ fn item<'a>(value: &'a ItemEvent<'a>, full_detail: bool) -> Item<'a> {
             None,
             None,
         ),
-        ItemResult::Created(copy, data) => (
+        ItemOutcome::Created(copy, data) => (
             "created",
             Some(*data),
             None,
@@ -389,7 +389,7 @@ fn item<'a>(value: &'a ItemEvent<'a>, full_detail: bool) -> Item<'a> {
             None,
             None,
         ),
-        ItemResult::UpToDate(copy, data) => (
+        ItemOutcome::Verified(copy, data) => (
             "up_to_date",
             Some(*data),
             None,
@@ -397,7 +397,7 @@ fn item<'a>(value: &'a ItemEvent<'a>, full_detail: bool) -> Item<'a> {
             Some(existing(copy.observation())),
             None,
         ),
-        ItemResult::Planned(copy) => (
+        ItemOutcome::Planned(copy) => (
             "planned",
             Some(copy.metadata()),
             Some(match copy.action() {
@@ -409,8 +409,11 @@ fn item<'a>(value: &'a ItemEvent<'a>, full_detail: bool) -> Item<'a> {
             copy.existing().map(existing),
             None,
         ),
-        ItemResult::Failed(failure) => (
-            if value.result.canceled() {
+        ItemOutcome::Failed(failure)
+        | ItemOutcome::Refused(failure)
+        | ItemOutcome::Stopped(failure)
+        | ItemOutcome::Uncertain(failure) => (
+            if value.result.stopped() {
                 "canceled"
             } else if failure.uncertain() {
                 "uncertain"
@@ -455,7 +458,7 @@ fn start(value: &RunStart, full_detail: bool) -> Start<'static> {
         protocol: crate::PROTOCOL_VERSION,
         program: PROGRAM,
         version: VERSION,
-        dry_run: value.dry_run,
+        check: value.check,
         full_detail,
         total: value.total,
         collection_complete: value.collection_complete,

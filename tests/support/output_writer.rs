@@ -41,7 +41,7 @@ pub(super) fn start() -> RunStart {
         skipped: Default::default(),
         run_error: None,
         output_unavailable: false,
-        dry_run: true,
+        check: true,
         total: 1,
         collection_complete: true,
     }

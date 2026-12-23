@@ -299,10 +299,10 @@ pub(super) fn settle_existing<'a>(
     context: &mut RunContext,
     control: &RunControl,
     data: MessageMetadata<'a>,
-) -> ItemResult<'a> {
+) -> ItemOutcome<'a> {
     let copy = match qualify_matching(plan, index, source, matched, control, data) {
         Ok(copy) => copy,
-        Err(item) => return ItemResult::Failed(item),
+        Err(item) => return ItemOutcome::from_failure(item),
     };
     let info = plan.records()[index]
         .destination()
@@ -318,13 +318,13 @@ pub(super) fn settle_existing<'a>(
             let mut item = failure(error);
             item.metadata = Some(data);
             item.existing = Some(copy.observation().clone());
-            return ItemResult::Failed(item);
+            return ItemOutcome::from_failure(item);
         }
     }
     context
         .reserved_outputs
         .insert(matched.comparison.signature().identity);
-    ItemResult::UpToDate(copy, data)
+    ItemOutcome::Verified(copy, data)
 }
 
 pub(super) fn bind_inspected_existing(
@@ -432,7 +432,7 @@ fn existing_copy_checks_both_reservation_sets_against_the_opened_identity() {
     let request = RunRequest::from_absolute(
         vec![source],
         crate::OutputLocation::BesideSource,
-        RunMode::DryRun,
+        RunMode::Check,
     )
     .unwrap();
     let control = RunControl::default();

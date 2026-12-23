@@ -1,7 +1,7 @@
 //! Core human-outcome acceptance, independent of interface rendering.
 use eml_core::{
     AddressState, CleanupReceipt, CleanupState, NamespaceObservation, PlanAction, SyncMethod,
-    SyncReceipt, SyncState, vocabulary::*,
+    SyncReceipt, SyncState, catalog::*,
 };
 fn facts() -> OutcomeFacts {
     let synced = SyncReceipt {
@@ -92,7 +92,7 @@ fn outcomes_preserve_qualified_rules_and_typed_failures() {
         assert_eq!(
             outcome,
             if *code == eml_core::ErrorCode::Interrupted {
-                Outcome::Canceled
+                Outcome::Stopped
             } else {
                 Outcome::Failed(*code)
             }
@@ -205,12 +205,12 @@ fn field_incomplete_qualification_does_not_invent_a_new_write() {
     assert!(
         meaning
             .consequences
-            .contains(&eml_core::vocabulary::Consequence::NoPublication)
+            .contains(&eml_core::catalog::Consequence::NoPublication)
     );
     assert!(
         meaning
             .consequences
-            .contains(&eml_core::vocabulary::Consequence::ExistingUnqualified)
+            .contains(&eml_core::catalog::Consequence::ExistingUnqualified)
     );
     assert_eq!(
         Consequence::ExistingUnqualified.text(),
@@ -224,7 +224,7 @@ fn field_incomplete_qualification_does_not_invent_a_new_write() {
 
 #[test]
 fn completed_cleanup_with_a_native_error_is_not_reported_as_unconfirmed() {
-    use eml_core::vocabulary::Consequence;
+    use eml_core::catalog::Consequence;
     let mut f = facts();
     f.result = ResultKind::Failed;
     f.publication = Publication::NotPublished;
@@ -269,10 +269,10 @@ fn completed_cleanup_with_a_native_error_is_not_reported_as_unconfirmed() {
 
 #[test]
 fn remaining_work_and_explicitly_interrupted_items_are_counted_once() {
-    let totals = BatchTotals::from([(Some(Outcome::Canceled), Removals::default())], 4);
+    let totals = BatchTotals::from([(Some(Outcome::Stopped), Removals::default())], 4);
     assert_eq!(totals.emails, 5);
     assert_eq!(totals.count(Outcome::NotProcessed), 4);
-    assert_eq!(totals.count(Outcome::Canceled), 1);
+    assert_eq!(totals.count(Outcome::Stopped), 1);
     assert_eq!(totals.problems(), 0);
 }
 

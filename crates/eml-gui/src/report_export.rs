@@ -109,8 +109,8 @@ impl DesktopController {
                     decision,
                 })
             }
-            Err(error) => self.message(&eml_core::vocabulary::interface_io_error(
-                eml_core::vocabulary::InterfaceIo::SaveReport,
+            Err(error) => self.message(&eml_core::catalog::interface_io_error(
+                eml_core::catalog::InterfaceIo::SaveReport,
                 &error,
             )),
         }
@@ -143,11 +143,11 @@ impl DesktopController {
                     self.accept_ingress();
                 }
             }
-            Ok(Err(error)) => self.message(&eml_core::vocabulary::interface_io_error(
-                eml_core::vocabulary::InterfaceIo::SaveReport,
+            Ok(Err(error)) => self.message(&eml_core::catalog::interface_io_error(
+                eml_core::catalog::InterfaceIo::SaveReport,
                 &error,
             )),
-            Err(_) => self.message(eml_core::vocabulary::REPORT_WRITER_STOPPED),
+            Err(_) => self.message(eml_core::catalog::REPORT_WRITER_STOPPED),
         }
     }
     /// Native path of the most recent successful report save.

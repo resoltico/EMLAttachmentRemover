@@ -62,7 +62,7 @@ fn report_uses_current_protocol_from_real_core() {
         assert_eq!(start.program, "emlattachmentremover");
         assert_eq!(start.version, eml_core::product::VERSION);
         assert_eq!(start.total, 3);
-        assert!(!start.dry_run);
+        assert!(!start.check);
         for record in &records[1..4] {
             let EventRecord::Item(item) = record else {
                 panic!("terminal item required")
@@ -320,7 +320,7 @@ fn all_no_change_preview_finishes_without_offering_create_and_can_save_report() 
     else {
         panic!("expected settled preview")
     };
-    assert!(start.dry_run);
+    assert!(start.check);
     assert_eq!(item.status, ItemStatus::NoChange);
     assert!(item.destination.value().is_none());
     assert_eq!(summary.counts.no_change, 1);

@@ -103,7 +103,7 @@ fn cwd_must_be_absolute_but_paths_are_not_resolved_or_rewritten() {
     let before = std::env::current_dir().unwrap();
     let mut input = request(vec![PathBuf::from("a/link/../letter.eml")]);
     input.output = OutputLocation::Directory(PathBuf::from("absent/output"));
-    input.mode = RunMode::DryRun;
+    input.mode = RunMode::Check;
     let original = input.clone();
     assert_eq!(input.validate_path_limits(), Ok(()));
     assert_eq!(input, original);
@@ -287,14 +287,14 @@ fn absolute_frontend_constructor_owns_admission_without_io() {
     let request = RunRequest::from_absolute(
         vec![source.clone()],
         OutputLocation::BesideSource,
-        RunMode::DryRun,
+        RunMode::Check,
     )
     .unwrap();
     assert_eq!(request.paths, [source]);
     assert_eq!(request.working_directory, root());
-    assert_eq!(request.mode, RunMode::DryRun);
+    assert_eq!(request.mode, RunMode::Check);
     assert_eq!(
-        RunRequest::from_absolute(vec![], OutputLocation::BesideSource, RunMode::DryRun),
+        RunRequest::from_absolute(vec![], OutputLocation::BesideSource, RunMode::Check),
         Err(RequestPathError::NoPaths)
     );
     assert_eq!(

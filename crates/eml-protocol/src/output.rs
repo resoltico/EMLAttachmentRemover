@@ -107,7 +107,7 @@ mod tests {
     use super::*;
     fn expected_json_start() -> String {
         format!(
-            "{{\"type\":\"start\",\"protocol\":4,\"program\":\"emlattachmentremover\",\"version\":\"{}\",\"dry_run\":true,\"full_detail\":false,\"total\":1,\"collection_complete\":true,\"skipped\":{{\"hidden\":0,\"link\":0,\"reserved_name\":0,\"other_extension\":0}}}}\n",
+            "{{\"type\":\"start\",\"protocol\":4,\"program\":\"emlattachmentremover\",\"version\":\"{}\",\"check\":true,\"full_detail\":false,\"total\":1,\"collection_complete\":true,\"skipped\":{{\"hidden\":0,\"link\":0,\"reserved_name\":0,\"other_extension\":0}}}}\n",
             env!("CARGO_PKG_VERSION")
         )
     }
@@ -117,7 +117,7 @@ mod tests {
         sink.emit(Event::Start(&start())).unwrap();
         let writer = sink.into_inner();
         let expected = format!(
-            "{{\"type\":\"start\",\"protocol\":4,\"program\":\"emlattachmentremover\",\"version\":\"{}\",\"dry_run\":true,\"full_detail\":false,\"total\":1,\"collection_complete\":true,\"skipped\":{{\"hidden\":0,\"link\":0,\"reserved_name\":0,\"other_extension\":0}}}}\n",
+            "{{\"type\":\"start\",\"protocol\":4,\"program\":\"emlattachmentremover\",\"version\":\"{}\",\"check\":true,\"full_detail\":false,\"total\":1,\"collection_complete\":true,\"skipped\":{{\"hidden\":0,\"link\":0,\"reserved_name\":0,\"other_extension\":0}}}}\n",
             env!("CARGO_PKG_VERSION")
         );
         assert_eq!(writer.bytes, expected.as_bytes());

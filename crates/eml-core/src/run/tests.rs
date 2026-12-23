@@ -221,6 +221,13 @@ fn stage_checkpoint_origin_is_distinct_from_a_native_interrupted_error() {
 fn prepublication_receipts_keep_changed_unverified_and_unchecked_addresses_distinct() {
     let metadata = MessageMetadata {
         retention: crate::Retention::default(),
+        kept: &[],
+        all_kept: &[],
+        attachments_kept: false,
+        note: crate::NoteFacts {
+            entries: 0,
+            bytes: 0,
+        },
         source_bytes: 4,
         copy_bytes: 2,
         removed: &[],
@@ -433,7 +440,7 @@ fn mirrored_destinations_probe_once_per_filesystem_for_eligible_edits() {
                     .parent()
                     .is_some_and(|parent| parent.ends_with("refusing"))
             {
-                let ItemResult::Failed(result) = &event.result else {
+                let Some(result) = event.result.failure() else {
                     panic!("Refusing filesystem should stop the item");
                 };
                 assert_eq!(
@@ -601,13 +608,18 @@ fn check_requires_directory_write_access_for_the_first_probe_or_a_new_copy() {
         fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
             if let Event::Item(item) = event {
                 let result = match &item.result {
-                    ItemResult::Planned(plan) => {
+                    ItemOutcome::Planned(plan) => {
                         if plan.action() == PlanAction::VerifyExisting {
                             assert_eq!(plan.existing().unwrap().bytes_equal, Some(true));
                         }
                         Ok(plan.action())
                     }
-                    ItemResult::Failed(item) => Err((item.error().code(), item.error().phase())),
+                    ItemOutcome::Failed(item)
+                    | ItemOutcome::Refused(item)
+                    | ItemOutcome::Stopped(item)
+                    | ItemOutcome::Uncertain(item) => {
+                        Err((item.error().code(), item.error().phase()))
+                    }
                     _ => panic!("Check cannot publish or synchronize copies"),
                 };
                 self.0
@@ -634,7 +646,7 @@ fn check_requires_directory_write_access_for_the_first_probe_or_a_new_copy() {
     let request = RunRequest::from_absolute(
         vec![root.join("input")],
         crate::OutputLocation::Directory(root.join("out")),
-        RunMode::DryRun,
+        RunMode::Check,
     )
     .unwrap();
     let denied = Err((ErrorCode::StageFailed, ErrorPhase::Admission));
@@ -688,7 +700,7 @@ fn check_admission_predicts_each_publication_capability() {
     impl EventSink for Observed {
         fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
             if let Event::Item(item) = event
-                && let ItemResult::Failed(failure) = &item.result
+                && let Some(failure) = item.result.failure()
             {
                 self.0 = Some(failure.error().clone());
             }
@@ -704,7 +716,7 @@ fn check_admission_predicts_each_publication_capability() {
     let request = RunRequest::from_absolute(
         vec![input],
         crate::OutputLocation::Directory(output.clone()),
-        RunMode::DryRun,
+        RunMode::Check,
     )
     .unwrap();
     type Capability = fn(&BoundDirectory) -> std::io::Result<PublicationCapability>;
@@ -738,10 +750,7 @@ fn check_admission_predicts_each_publication_capability() {
                 let error = observed.0.as_ref().unwrap();
                 assert_eq!((error.code(), error.phase()), (code, ErrorPhase::Admission));
                 assert!(error.explanation().contains(wording));
-                assert_eq!(
-                    result.totals().plans,
-                    crate::vocabulary::PlanCounts::default()
-                );
+                assert_eq!(result.totals().plans, crate::catalog::PlanCounts::default());
                 assert_eq!(result.counts().failed(), 1);
             }
             None => assert_eq!(result.counts().planned(), 1),
@@ -760,7 +769,7 @@ fn a_moved_save_folder_keeps_the_staged_cleanup_with_its_item() {
     impl EventSink for Observed {
         fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
             if let Event::Item(event) = event
-                && let ItemResult::Failed(item) = &event.result
+                && let Some(item) = event.result.failure()
             {
                 self.failed += 1;
                 assert_eq!(event.index, 1);
@@ -855,7 +864,7 @@ fn losing_the_final_items_source_after_staging_prevents_publication() {
         fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
             if let Event::Item(event) = event {
                 assert_eq!(event.index, 0);
-                let ItemResult::Failed(item) = &event.result else {
+                let Some(item) = event.result.failure() else {
                     panic!(
                         "The staged copy must remain unpublished: {:?}",
                         event.result
@@ -946,7 +955,7 @@ fn losing_the_final_items_source_after_inspection_prevents_check_or_existing_suc
     impl EventSink for NoItem {
         fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
             if let Event::Item(item) = event {
-                let ItemResult::Failed(failure) = &item.result else {
+                let Some(failure) = item.result.failure() else {
                     panic!("Expected unsettled result");
                 };
                 assert!(failure.uncertain());
@@ -956,8 +965,8 @@ fn losing_the_final_items_source_after_inspection_prevents_check_or_existing_suc
     }
 
     for (mode, existing) in [
-        (RunMode::DryRun, false),
-        (RunMode::DryRun, true),
+        (RunMode::Check, false),
+        (RunMode::Check, true),
         (RunMode::Create, true),
     ] {
         let root = tempfile::tempdir().unwrap();
@@ -1016,8 +1025,11 @@ fn check_final_plan_after_save_folder_move(expected: PlanAction) {
         fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
             if let Event::Item(event) = event {
                 match &event.result {
-                    ItemResult::Planned(copy) => self.0.push(copy.action),
-                    ItemResult::Failed(item) => {
+                    ItemOutcome::Planned(copy) => self.0.push(copy.action),
+                    ItemOutcome::Failed(item)
+                    | ItemOutcome::Refused(item)
+                    | ItemOutcome::Stopped(item)
+                    | ItemOutcome::Uncertain(item) => {
                         assert!(item.uncertain());
                         if let Some(compared) = item.existing() {
                             assert_eq!(compared.bytes_equal, Some(true));
@@ -1058,7 +1070,7 @@ fn check_final_plan_after_save_folder_move(expected: PlanAction) {
         let request = RunRequest::from_absolute(
             vec![source],
             OutputLocation::Directory(output),
-            RunMode::DryRun,
+            RunMode::Check,
         )
         .unwrap();
         let mut plans = Plans::default();
@@ -1118,14 +1130,14 @@ fn save_folder_loss_after_qualification_preserves_final_create_receipts() {
                 assert_eq!(event.index, 0);
                 assert!(!std::mem::replace(&mut self.0, true));
                 match &event.result {
-                    ItemResult::Created(copy, _) => {
+                    ItemOutcome::Created(copy, _) => {
                         let copy = copy.publication();
                         assert_eq!(copy.address(), AddressState::Verified);
                         assert!(copy.file_sync().unwrap().succeeded());
                         assert!(copy.namespace_sync().succeeded());
                         assert_eq!(copy.cleanup().state, CleanupState::Complete);
                     }
-                    ItemResult::UpToDate(copy, _) => {
+                    ItemOutcome::Verified(copy, _) => {
                         let observed = copy.observation();
                         assert_eq!(observed.address, AddressState::Verified);
                         assert!(observed.file_sync.is_none());
@@ -1232,7 +1244,7 @@ fn a_failed_winner_qualification_preserves_losing_candidate_cleanup() {
             if let Event::Item(event) = event {
                 assert_eq!(event.index, 0);
                 assert!(!std::mem::replace(&mut self.0, true));
-                let ItemResult::Failed(item) = &event.result else {
+                let Some(item) = event.result.failure() else {
                     panic!("Expected a failed competing-copy qualification");
                 };
                 let FailureEffect::NotPublished { cleanup, .. } = item.effect() else {
@@ -1326,20 +1338,25 @@ fn check_destination_receipts_after_folder_move(existing: bool) {
             };
             assert!(!std::mem::replace(&mut self.saw_item, true));
             match &event.result {
-                ItemResult::Created(copy, _) if self.address_verified && !self.existing => {
+                ItemOutcome::Created(copy, _) if self.address_verified && !self.existing => {
                     let copy = copy.publication();
                     assert_eq!(copy.address(), AddressState::Verified);
                     assert!(copy.file_sync().unwrap().succeeded());
                     assert!(copy.namespace_sync().succeeded());
                     assert_eq!(copy.cleanup().state, CleanupState::Complete);
                 }
-                ItemResult::UpToDate(copy, _) if self.address_verified && self.existing => {
+                ItemOutcome::Verified(copy, _) if self.address_verified && self.existing => {
                     let copy = copy.observation();
                     assert_eq!(copy.address, AddressState::Verified);
                     assert!(copy.file_sync.is_none());
                     assert!(copy.namespace_sync.is_unattempted());
                 }
-                ItemResult::Failed(item) if !self.address_verified => {
+                ItemOutcome::Failed(item)
+                | ItemOutcome::Refused(item)
+                | ItemOutcome::Stopped(item)
+                | ItemOutcome::Uncertain(item)
+                    if !self.address_verified =>
+                {
                     if self.existing {
                         let copy = item.existing().unwrap();
                         assert_eq!(copy.bytes_equal, Some(true));
@@ -1499,7 +1516,7 @@ fn matching_copy_never_requires_dry_run_capability_or_publication_probe() {
         before_binding: |_, _| panic!("A matching copy uses only a read-only binding"),
         ..PublicationChecks::default()
     };
-    for mode in [RunMode::DryRun, RunMode::Create] {
+    for mode in [RunMode::Check, RunMode::Create] {
         let request = RunRequest::from_absolute(
             vec![source.clone()],
             crate::OutputLocation::Directory(output.clone()),
@@ -1511,7 +1528,7 @@ fn matching_copy_never_requires_dry_run_capability_or_publication_probe() {
         assert_eq!(outcome.result(), crate::RunResult::Success);
         assert_eq!(
             outcome.counts().planned(),
-            usize::from(mode == RunMode::DryRun)
+            usize::from(mode == RunMode::Check)
         );
         assert_eq!(
             outcome.counts().up_to_date(),
@@ -1560,7 +1577,7 @@ fn existing_copy_read_failure_stops_check_and_create_only_when_the_save_folder_i
         fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
             if let Event::Item(event) = event {
                 assert_eq!(event.index, 0);
-                let ItemResult::Failed(item) = &event.result else {
+                let Some(item) = event.result.failure() else {
                     panic!("Expected an existing-copy read failure");
                 };
                 assert_eq!(
@@ -1585,7 +1602,7 @@ fn existing_copy_read_failure_stops_check_and_create_only_when_the_save_folder_i
         }
     }
 
-    for mode in [RunMode::DryRun, RunMode::Create] {
+    for mode in [RunMode::Check, RunMode::Create] {
         for (lose_output, read_existing) in [
             (false, fail_existing_read::<false, false> as _),
             (true, fail_existing_read::<true, false> as _),
@@ -1662,7 +1679,7 @@ fn read_only_mount_preflight_is_check_only_and_probe_cache_respects_error_scope(
     let request = RunRequest::from_absolute(
         vec![root.path().join("mail.eml")],
         crate::OutputLocation::BesideSource,
-        RunMode::DryRun,
+        RunMode::Check,
     )
     .unwrap();
     let control = RunControl::default();
@@ -1677,7 +1694,7 @@ fn read_only_mount_preflight_is_check_only_and_probe_cache_respects_error_scope(
     };
     assert_eq!(
         checks
-            .admit(&first, RunMode::DryRun, &mut context, &control)
+            .admit(&first, RunMode::Check, &mut context, &control)
             .unwrap_err()
             .native_error()
             .unwrap()
@@ -1714,7 +1731,7 @@ fn read_only_mount_preflight_is_check_only_and_probe_cache_respects_error_scope(
 
         ..PublicationChecks::default()
     };
-    for (mode, second_allowed) in [(RunMode::DryRun, false), (RunMode::Create, true)] {
+    for (mode, second_allowed) in [(RunMode::Check, false), (RunMode::Create, true)] {
         let mut context = RunContext::new(&sources);
         assert!(checks.admit(&first, mode, &mut context, &control).is_err());
         assert_eq!(
@@ -1735,11 +1752,11 @@ fn read_only_mount_preflight_is_check_only_and_probe_cache_respects_error_scope(
     let mut context = RunContext::new(&sources);
     assert!(
         checks
-            .admit(&first, RunMode::DryRun, &mut context, &control)
+            .admit(&first, RunMode::Check, &mut context, &control)
             .is_err()
     );
     checks
-        .admit(&second, RunMode::DryRun, &mut context, &control)
+        .admit(&second, RunMode::Check, &mut context, &control)
         .unwrap();
 }
 
@@ -1751,7 +1768,7 @@ fn item_terminal_observations_keep_interruption_and_prior_source_folder_loss() {
     let request = RunRequest::from_absolute(
         vec![path],
         crate::OutputLocation::BesideSource,
-        RunMode::DryRun,
+        RunMode::Check,
     )
     .unwrap();
     let control = RunControl::default();
@@ -1786,7 +1803,7 @@ fn item_terminal_observations_keep_interruption_and_prior_source_folder_loss() {
     assert!(emit_item(
         &plan,
         0,
-        ItemResult::Failed(failure(interrupted(ErrorPhase::Prepare))),
+        ItemOutcome::from_failure(failure(interrupted(ErrorPhase::Prepare))),
         &mut outcome,
         &mut sink
     ));
@@ -1802,7 +1819,7 @@ fn item_terminal_observations_keep_interruption_and_prior_source_folder_loss() {
     assert!(!finish_item(
         &plan,
         0,
-        ItemResult::Failed(failure(error)),
+        ItemOutcome::from_failure(failure(error)),
         true,
         &mut outcome,
         &mut sink
@@ -1822,7 +1839,7 @@ fn no_change_never_reaches_destination_admission_inspection_or_writes() {
         }
         fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
             if let Event::Item(item) = event {
-                assert!(matches!(item.result, ItemResult::NoChange(_)));
+                assert!(matches!(item.result, ItemOutcome::NoChange(_)));
                 assert!(item.destination.is_none());
                 assert!(item.result.metadata().is_none());
                 self.0 += 1;
@@ -1854,7 +1871,7 @@ fn no_change_never_reaches_destination_admission_inspection_or_writes() {
         capability: |_| panic!("read-only capability probe"),
         entry_creation_access: |_, _| panic!("creation access check"),
     };
-    for mode in [RunMode::DryRun, RunMode::Create] {
+    for mode in [RunMode::Check, RunMode::Create] {
         let request = RunRequest::from_absolute(
             vec![input.clone()],
             crate::OutputLocation::Directory(output.clone()),
@@ -1889,7 +1906,7 @@ fn removal_detail_byte_budget_omits_one_byte_over_without_changing_edit_facts() 
     let request = RunRequest::from_absolute(
         vec![input],
         crate::OutputLocation::BesideSource,
-        RunMode::DryRun,
+        RunMode::Check,
     )
     .unwrap();
     let control = RunControl::default();
@@ -1906,13 +1923,13 @@ fn removal_detail_byte_budget_omits_one_byte_over_without_changing_edit_facts() 
         entries: 0,
         bytes: MAX_REMOVAL_METADATA_BYTES - charge + 1,
     };
-    let omitted = bound_detail(&source, &mut budget);
+    let omitted = bound_detail(&source, &mut budget, &mut RemovalBudget::default());
     assert_eq!(omitted.removal_count(), 1);
     assert_eq!(omitted.omitted_removal_count(), 1);
     assert_eq!(omitted.removed_bytes(), source.message().removed()[0].bytes);
     assert_eq!(budget.entries, 0);
     budget.bytes -= 1;
-    let admitted = bound_detail(&source, &mut budget);
+    let admitted = bound_detail(&source, &mut budget, &mut RemovalBudget::default());
     assert_eq!(admitted.removed.len(), 1);
     assert_eq!(budget.bytes, MAX_REMOVAL_METADATA_BYTES);
 }
@@ -1936,15 +1953,15 @@ fn classification_stop_reports_the_started_read_and_no_copy_effect() {
                     }
                 }
                 Event::Item(event) => {
-                    if matches!(event.result, ItemResult::NoChange(_)) {
+                    if matches!(event.result, ItemOutcome::NoChange(_)) {
                         assert_eq!(event.index, 0);
                         self.no_change += 1;
                         return Ok(());
                     }
-                    let ItemResult::Failed(item) = &event.result else {
+                    let Some(item) = event.result.failure() else {
                         panic!("expected only a canceled observation");
                     };
-                    assert!(event.result.canceled());
+                    assert!(event.result.stopped());
                     assert!(matches!(
                         item.effect(),
                         FailureEffect::NotPublished {
@@ -1978,7 +1995,7 @@ fn classification_stop_reports_the_started_read_and_no_copy_effect() {
     }
     fs::write(&paths[0], b"Subject: already clean\r\n\r\nBody\r\n").unwrap();
     type StopAtPhase = fn(usize, ErrorPhase, &RunControl);
-    for mode in [RunMode::DryRun, RunMode::Create] {
+    for mode in [RunMode::Check, RunMode::Create] {
         let request =
             RunRequest::from_absolute(paths.to_vec(), crate::OutputLocation::BesideSource, mode)
                 .unwrap();
@@ -2046,7 +2063,7 @@ impl EventSink for ReviewSink<'_> {
     fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
         self.events += 1;
         if let Event::Item(item) = event
-            && matches!(item.result, ItemResult::Created(..))
+            && matches!(item.result, ItemOutcome::Created(..))
             && let Some(control) = self.stop_after_copy
         {
             control.request_stop();
@@ -2057,7 +2074,7 @@ impl EventSink for ReviewSink<'_> {
 
 fn approved(request: &RunRequest) -> ReviewedPlan {
     let check = RunRequest {
-        mode: RunMode::DryRun,
+        mode: RunMode::Check,
         ..request.clone()
     };
     let (outcome, review) = check_review(
@@ -2265,7 +2282,7 @@ fn verification_target_lost_after_review_admission_cannot_be_recreated() {
             match event {
                 Event::Start(_) => fs::remove_file(self.path)?,
                 Event::Item(item) => {
-                    let ItemResult::Failed(failure) = &item.result else {
+                    let Some(failure) = item.result.failure() else {
                         panic!("Missing verification target must produce a refusal");
                     };
                     let error = failure.error();

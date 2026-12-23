@@ -56,7 +56,7 @@ impl PublicationChecks {
         context: &mut RunContext,
         control: &RunControl,
     ) -> Result<(), OperationFailure> {
-        if mode == RunMode::DryRun {
+        if mode == RunMode::Check {
             check_capability((self.mount_access)(directory))?;
         }
         let identity = directory.identity();
@@ -69,7 +69,7 @@ impl PublicationChecks {
         }
         let result = match mode {
             RunMode::Create => (self.probe)(directory, control),
-            RunMode::DryRun => {
+            RunMode::Check => {
                 // Predict the first write probe, including the configured root.
                 self.check_entry_creation_access(directory, EntryToCreate::File)?;
                 check_capability((self.capability)(directory))
@@ -91,7 +91,7 @@ impl PublicationChecks {
         // only an established filesystem property so a sibling can still work.
         if result.as_ref().err().is_none_or(|error| {
             error.code() == ErrorCode::DestinationUnsupported
-                || (mode == RunMode::DryRun
+                || (mode == RunMode::Check
                     && error.native_error().is_some_and(|native| {
                         native.kind() == std::io::ErrorKind::ReadOnlyFilesystem
                     }))
@@ -461,11 +461,11 @@ pub(super) fn publish_item<'a>(
     context: &mut RunContext,
     control: &RunControl,
     data: MessageMetadata<'a>,
-) -> ItemResult<'a> {
+) -> ItemOutcome<'a> {
     let (mut binding, ready) =
         match prepare_candidate(plan, index, source, frame, context, control, data) {
             Ok(value) => value,
-            Err(error) => return ItemResult::Failed(error),
+            Err(error) => return ItemOutcome::from_failure(error),
         };
     let info = plan.records()[index]
         .destination()
@@ -487,7 +487,7 @@ pub(super) fn publish_item<'a>(
         let namespace = binding.namespace();
         let cleanup = binding
             .cleanup_before_publication(ready.cleanup(), &mut context.publication_directories);
-        return ItemResult::Failed(new_copy_failure(
+        return ItemOutcome::from_failure(new_copy_failure(
             error,
             data,
             Some(identity),
@@ -517,7 +517,7 @@ pub(super) fn publish_item<'a>(
         let namespace = binding.namespace();
         let cleanup =
             binding.cleanup_before_publication(cleanup, &mut context.publication_directories);
-        return ItemResult::Failed(new_copy_failure(
+        return ItemOutcome::from_failure(new_copy_failure(
             evidence.error.unwrap_or_else(|| {
                 OperationFailure::new(
                     ErrorCode::WriteFailed,
@@ -547,9 +547,9 @@ fn reconcile_winner<'a>(
     control: &RunControl,
     data: MessageMetadata<'a>,
     cleanup: CleanupReceipt,
-) -> ItemResult<'a> {
+) -> ItemOutcome<'a> {
     if !cleanup.succeeded() {
-        return ItemResult::Failed(new_copy_failure(
+        return ItemOutcome::from_failure(new_copy_failure(
             OperationFailure::new(
                 ErrorCode::CleanupFailed,
                 ErrorPhase::Cleanup,
@@ -578,7 +578,7 @@ fn reconcile_winner<'a>(
             settle_existing(plan, index, source, &matched, context, control, data)
         }
         Ok(Inspection::Missing(_)) => {
-            return ItemResult::Failed(new_copy_failure(
+            return ItemOutcome::from_failure(new_copy_failure(
                 OperationFailure::new(
                     ErrorCode::AddressChanged,
                     ErrorPhase::Address,
@@ -591,10 +591,10 @@ fn reconcile_winner<'a>(
                 cleanup,
             ));
         }
-        Err(item) => ItemResult::Failed(item),
+        Err(item) => ItemOutcome::from_failure(item),
     };
     // Observing a matching winner creates no entries to clean up.
-    if let ItemResult::Failed(item) = &mut result
+    if let Some(item) = result.failure_mut()
         && let FailureEffect::NotPublished {
             cleanup: receipt, ..
         } = &mut item.effect
@@ -899,7 +899,7 @@ impl PublicationEvidence {
         data: MessageMetadata<'a>,
         namespace: NamespaceObservation,
         cleanup: CleanupReceipt,
-    ) -> ItemResult<'a> {
+    ) -> ItemOutcome<'a> {
         if self.confirmed {
             self.state = crate::fs::PublicationState::Published;
         }
@@ -913,7 +913,7 @@ impl PublicationEvidence {
             );
             if self.error.is_none() {
                 match crate::CreatedCopy::qualify(publication) {
-                    Ok(copy) => return ItemResult::Created(copy, data),
+                    Ok(copy) => return ItemOutcome::Created(copy, data),
                     Err(publication) => {
                         let mut item = failure(OperationFailure::new(
                             ErrorCode::AddressUnverified,
@@ -922,14 +922,14 @@ impl PublicationEvidence {
                         ));
                         item.metadata = Some(data);
                         item.effect = FailureEffect::Published(*publication);
-                        return ItemResult::Failed(item);
+                        return ItemOutcome::from_failure(item);
                     }
                 }
             }
             let mut item = failure(self.error.expect("known publication failure"));
             item.metadata = Some(data);
             item.effect = FailureEffect::Published(publication);
-            ItemResult::Failed(item)
+            ItemOutcome::from_failure(item)
         } else {
             let mut item = failure(self.error.unwrap_or_else(|| {
                 OperationFailure::new(
@@ -946,7 +946,7 @@ impl PublicationEvidence {
                 namespace,
                 cleanup,
             ));
-            ItemResult::Failed(item)
+            ItemOutcome::from_failure(item)
         }
     }
 }
@@ -1091,13 +1091,15 @@ mod tests {
             );
             match winner {
                 Winner::Matching => {
-                    assert!(matches!(result, ItemResult::UpToDate(..)));
+                    assert!(matches!(result, ItemOutcome::Verified(..)));
                     assert_eq!(std::fs::read(output).unwrap(), bytes);
                 }
                 Winner::Different | Winner::Directory => {
-                    assert!(matches!(result, ItemResult::Failed(item)
+                    assert!(
+                        matches!(result, ItemOutcome::Failed(item) | ItemOutcome::Refused(item) | ItemOutcome::Stopped(item) | ItemOutcome::Uncertain(item)
                         if item.error().code() == ErrorCode::DestinationExists
-                        && item.error().explanation().contains("An existing entry")));
+                        && item.error().explanation().contains("An existing entry"))
+                    );
                     if matches!(winner, Winner::Directory) {
                         assert!(output.is_dir());
                     } else {
@@ -1105,7 +1107,7 @@ mod tests {
                     }
                 }
                 Winner::Disappeared => {
-                    let ItemResult::Failed(item) = result else {
+                    let Some(item) = result.failure() else {
                         panic!("A vanished competing output must be refused");
                     };
                     assert_eq!(

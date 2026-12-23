@@ -636,7 +636,7 @@ fn displaying_the_saved_report_text_does_not_enable_reveal() {
         path: root.path().join("saved.jsonl"),
         generation: 0,
     });
-    c.message(eml_core::vocabulary::REPORT_SAVED);
+    c.message(eml_core::catalog::REPORT_SAVED);
     assert!(!c.can_show_report());
     c.set_notice(Notice::ReportSaved);
     assert!(c.can_show_report());
@@ -644,7 +644,7 @@ fn displaying_the_saved_report_text_does_not_enable_reveal() {
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(5_999));
     c.tick();
     assert!(c.can_show_report());
-    assert_eq!(c.ui.get_view().notice, eml_core::vocabulary::REPORT_SAVED);
+    assert_eq!(c.ui.get_view().notice, eml_core::catalog::REPORT_SAVED);
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(1));
     assert!(!c.can_show_report());
     c.refresh();

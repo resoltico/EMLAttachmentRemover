@@ -920,7 +920,7 @@ fn protocol_has_no_core_outcome_converter_or_wire_lookup() {
     for path in rust_sources(&root.join("crates/eml-protocol/src")) {
         let source = fs::read_to_string(path).unwrap();
         assert!(
-            !source.contains("OutcomeFacts") && !source.contains("vocabulary::Outcome"),
+            !source.contains("OutcomeFacts") && !source.contains("catalog::Outcome"),
             "Wire records still convert to core outcomes"
         );
     }

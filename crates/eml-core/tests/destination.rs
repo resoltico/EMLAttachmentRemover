@@ -56,7 +56,7 @@ fn request(root: &Path, paths: &[&str], output: Option<&str>) -> RunRequest {
         output: output.map_or(OutputLocation::BesideSource, |path| {
             OutputLocation::Directory(PathBuf::from(path))
         }),
-        mode: RunMode::DryRun,
+        mode: RunMode::Check,
     }
 }
 
@@ -444,7 +444,7 @@ fn actual_combined_path_budget_retains_all_source_positions_and_only_admitted_de
         paths,
         working_directory: root.path().to_owned(),
         output: OutputLocation::Directory(out.into()),
-        mode: RunMode::DryRun,
+        mode: RunMode::Check,
     };
     assert!(req.validate_path_limits().is_ok());
     let sources = collect_sources(&req, &RunControl::default()).unwrap();
@@ -780,10 +780,10 @@ mod selected_output_links {
         let mut request = RunRequest::from_absolute(
             vec![input.clone()],
             OutputLocation::Directory(alias),
-            RunMode::DryRun,
+            RunMode::Check,
         )
         .unwrap();
-        for mode in [RunMode::DryRun, RunMode::Create] {
+        for mode in [RunMode::Check, RunMode::Create] {
             request.mode = mode;
             let result = eml_core::run(&request, &control, &mut BindingEvents::default()).unwrap();
             assert_eq!(result.result(), eml_core::RunResult::Success);
@@ -817,7 +817,7 @@ mod selected_output_links {
         let request = RunRequest::from_absolute(
             vec![input],
             OutputLocation::Directory(broken),
-            RunMode::DryRun,
+            RunMode::Check,
         )
         .unwrap();
         let mut sink = BindingEvents::default();

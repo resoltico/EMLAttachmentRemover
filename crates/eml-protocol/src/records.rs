@@ -144,7 +144,7 @@ record! { /// Directory entries excluded from work.
     SkippedRecord {hidden:u32,link:u32,reserved_name:u32,other_extension:u32}
 }
 record! { /// Start facts emitted after core collection/admission.
-    StartRecord {#[serde(deserialize_with = "protocol_version")] protocol:u32,program:String,version:String,dry_run:bool,full_detail:bool,total:u32,collection_complete:bool,skipped:SkippedRecord}
+    StartRecord {#[serde(deserialize_with = "protocol_version")] protocol:u32,program:String,version:String,check:bool,full_detail:bool,total:u32,collection_complete:bool,skipped:SkippedRecord}
 }
 record! { /// Summary counts checked against accepted item observations.
     CountRecord {no_change:u32,created:u32,up_to_date:u32,planned:u32,failed:u32,canceled:u32,uncertain:u32,not_processed:u32}

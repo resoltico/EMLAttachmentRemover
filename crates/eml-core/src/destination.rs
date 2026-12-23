@@ -1345,7 +1345,7 @@ mod execution_tests {
         let request = crate::RunRequest::from_absolute(
             vec![inbox, explicit],
             OutputLocation::Directory(out.clone()),
-            crate::RunMode::DryRun,
+            crate::RunMode::Check,
         )
         .unwrap();
         let control = RunControl::default();
@@ -1388,7 +1388,7 @@ mod execution_tests {
             let request = crate::RunRequest::from_absolute(
                 vec![source.clone()],
                 OutputLocation::Directory(destination.clone()),
-                crate::RunMode::DryRun,
+                crate::RunMode::Check,
             )
             .unwrap();
             let plan = plan_destinations(
@@ -1671,7 +1671,7 @@ mod reservation_tests {
         let request = crate::RunRequest::from_absolute(
             vec![source],
             OutputLocation::BesideSource,
-            crate::RunMode::DryRun,
+            crate::RunMode::Check,
         )
         .unwrap();
         let control = RunControl::default();
@@ -1714,7 +1714,7 @@ mod reservation_tests {
         let request = crate::RunRequest::from_absolute(
             vec![source],
             OutputLocation::BesideSource,
-            crate::RunMode::DryRun,
+            crate::RunMode::Check,
         )
         .unwrap();
         let control = RunControl::default();

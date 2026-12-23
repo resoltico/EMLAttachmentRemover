@@ -30,7 +30,7 @@ pub const MAX_WALK_DEPTH: usize = 64;
 #[derive(Debug)]
 pub enum InvalidRequest {
     /// The explicit read-only operation requires a read-only request.
-    DryRunModeRequired,
+    CheckModeRequired,
     /// Pure native representation/resource validation failed.
     Paths(RequestPathError),
     /// The supplied absolute working directory could not bind.
@@ -78,7 +78,7 @@ impl InvalidRequest {
                 "Run request failed path admission",
                 io::Error::new(io::ErrorKind::InvalidInput, e),
             ),
-            Self::DryRunModeRequired => OperationFailure::new(
+            Self::CheckModeRequired => OperationFailure::new(
                 ErrorCode::InputAdmissionFailed,
                 ErrorPhase::Admission,
                 "The read-only operation requires a read-only request",
@@ -89,13 +89,13 @@ impl InvalidRequest {
 impl std::fmt::Display for InvalidRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::DryRunModeRequired => f.write_str("dry_run requires RunMode::DryRun"),
+            Self::CheckModeRequired => f.write_str("dry_run requires RunMode::Check"),
             Self::Paths(error) => error.fmt(f),
             Self::WorkingDirectory { path, .. } => {
-                f.write_str(&crate::vocabulary::working_folder_unavailable(path))
+                f.write_str(&crate::catalog::working_folder_unavailable(path))
             }
             Self::OutputDirectory { path, .. } => {
-                f.write_str(&crate::vocabulary::output_folder_unavailable(path))
+                f.write_str(&crate::catalog::output_folder_unavailable(path))
             }
         }
     }
@@ -103,7 +103,7 @@ impl std::fmt::Display for InvalidRequest {
 impl std::error::Error for InvalidRequest {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(match self {
-            Self::DryRunModeRequired => return None,
+            Self::CheckModeRequired => return None,
             Self::Paths(error) => error,
             Self::WorkingDirectory { error, .. } | Self::OutputDirectory { error, .. } => error,
         })

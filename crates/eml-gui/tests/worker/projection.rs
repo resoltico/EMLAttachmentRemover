@@ -7,7 +7,7 @@ use crate::{
 use eml_core::{
     AddressState, CleanupReceipt, CleanupState, ErrorCode, NamespaceObservation, PlanAction,
     SyncMethod, SyncReceipt, SyncState,
-    vocabulary::{ExistingFacts, Outcome, OutcomeFacts, Publication, ResultKind},
+    catalog::{ExistingFacts, Outcome, OutcomeFacts, Publication, ResultKind},
 };
 use slint::{ComponentHandle, Model};
 
@@ -16,7 +16,7 @@ fn dropping_a_worker_requests_stop_in_both_operation_modes() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("sample.eml");
     for (mode, thread_name) in [
-        (eml_core::RunMode::DryRun, "eml-check"),
+        (eml_core::RunMode::Check, "eml-check"),
         (eml_core::RunMode::Create, "eml-create"),
     ] {
         let request = RunRequest::from_absolute(
@@ -37,7 +37,7 @@ fn dropping_a_worker_requests_stop_in_both_operation_modes() {
                     thread::current().name().unwrap().to_owned(),
                 ))
                 .unwrap();
-                Err(InvalidRequest::DryRunModeRequired)
+                Err(InvalidRequest::CheckModeRequired)
             },
         );
         let worker = WorkerRun::start(runner, request).unwrap();
@@ -155,7 +155,7 @@ fn observation(outcome: Outcome, root: &std::path::Path, name: &str) -> SettledI
             facts.plan = None;
             facts.publication = Publication::Unknown;
         }
-        Outcome::NotProcessed | Outcome::Canceled => {
+        Outcome::NotProcessed | Outcome::Stopped => {
             facts.result = ResultKind::Failed;
             facts.plan = None;
             facts.error = Some(ErrorCode::Interrupted);
@@ -239,14 +239,10 @@ fn view(items: Vec<SettledItem>, kind: Kind) -> Rc<crate::DesktopController> {
 fn every_core_outcome_and_error_label_reaches_the_view() {
     i_slint_backend_testing::init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
-    let mut create = vec![
-        Outcome::CopySaved,
-        Outcome::AlreadyExists,
-        Outcome::Canceled,
-    ];
+    let mut create = vec![Outcome::CopySaved, Outcome::AlreadyExists, Outcome::Stopped];
     create.extend(ErrorCode::ALL.iter().copied().map(|code| {
         if code == ErrorCode::Interrupted {
-            Outcome::Canceled
+            Outcome::Stopped
         } else {
             Outcome::Failed(code)
         }
@@ -277,7 +273,7 @@ fn every_core_outcome_and_error_label_reaches_the_view() {
             assert_eq!(row.status, outcome.short_label_for(None));
             let tone = match outcome {
                 Outcome::Ready | Outcome::WillVerify => crate::Tone::Accent,
-                Outcome::NoChange | Outcome::Canceled | Outcome::NotProcessed => crate::Tone::Muted,
+                Outcome::NoChange | Outcome::Stopped | Outcome::NotProcessed => crate::Tone::Muted,
                 Outcome::CopySaved | Outcome::AlreadyExists => crate::Tone::Ok,
                 Outcome::NeedsChecking | Outcome::CopyUnverified | Outcome::Unknown => {
                     crate::Tone::Warn
@@ -411,7 +407,7 @@ fn core_consequences_are_shared_by_details_and_copy_details() {
             assert!(!row.size_text().contains('→'));
             assert!(
                 !row.details()
-                    .contains(eml_core::vocabulary::fields::COPY_BYTES)
+                    .contains(eml_core::catalog::fields::COPY_BYTES)
             );
         }
     }
@@ -553,7 +549,7 @@ fn report_capture_limit_keeps_later_observations_and_disables_export_for_the_cre
     assert!(c.capture_export().is_none());
     assert_eq!(
         c.window().get_view().footer_notice,
-        eml_core::vocabulary::REPORT_CAPTURE_FAILED
+        eml_core::catalog::REPORT_CAPTURE_FAILED
     );
 }
 
@@ -624,7 +620,7 @@ fn assert_incomplete_create(mode: IncompleteDelivery) {
     .unwrap();
     let c = crate::DesktopController::new(
         move |request, control, sink| {
-            if request.mode == eml_core::RunMode::DryRun {
+            if request.mode == eml_core::RunMode::Check {
                 eml_core::run(request, control, sink)
             } else {
                 eml_core::run(request, control, &mut IncompleteSink { sink, mode })
@@ -904,7 +900,7 @@ fn preview_headline_distinguishes_partial_known_count_from_no_observation() {
     );
     let runtime = controller.runtime.borrow();
     assert_eq!(runtime.batch.state(), crate::state::State::Ready);
-    let totals = eml_core::vocabulary::BatchTotals::from([], 0);
+    let totals = eml_core::catalog::BatchTotals::from([], 0);
     for (inventory, title) in [
         (None, "Emails not checked"),
         (Some((0, false)), "Emails not checked"),
@@ -1002,7 +998,7 @@ fn active_create_projects_current_facts_without_inheriting_preview_metadata() {
             skipped: Default::default(),
             run_error: None,
             output_unavailable: false,
-            dry_run: false,
+            check: false,
             collection_complete: true,
         }),
         copying: Some(0),
@@ -1074,7 +1070,7 @@ fn active_projection_work_is_bounded_by_changed_rows() {
         handle.0.borrow_mut().start = Some(RunStart {
             known,
             total: size,
-            dry_run: true,
+            check: true,
             collection_complete: true,
             skipped: Default::default(),
             run_error: None,
@@ -1174,7 +1170,7 @@ fn active_projection_work_is_bounded_by_changed_rows() {
 #[test]
 fn stopped_report_survives_destination_recovery_until_a_new_create() {
     use crate::{BatchState, DesktopController, preferences::Preferences};
-    use eml_core::{GuardedRun, ItemResult};
+    use eml_core::{GuardedRun, ItemOutcome};
     use std::{
         fs,
         time::{Duration, Instant},
@@ -1184,7 +1180,7 @@ fn stopped_report_survives_destination_recovery_until_a_new_create() {
     impl EventSink for StopAfterCopy<'_> {
         fn emit(&mut self, event: Event<'_>) -> io::Result<()> {
             if let Event::Item(item) = &event
-                && matches!(item.result, ItemResult::Created(..))
+                && matches!(item.result, ItemOutcome::Created(..))
             {
                 self.1.request_stop();
             }

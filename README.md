@@ -58,7 +58,7 @@ executable path in the commands below or add its folder to PATH. Preview a file
 first, then make the copy:
 
 ```sh
-emlattachmentremover --dry-run -- message.eml
+emlattachmentremover --check -- message.eml
 emlattachmentremover -- message.eml
 ```
 
@@ -69,7 +69,7 @@ matching copy if one already exists. To mirror a folder into a separate
 directory that already exists:
 
 ```sh
-emlattachmentremover --dry-run --output-dir copies -- mail-folder
+emlattachmentremover --check --output-dir copies -- mail-folder
 emlattachmentremover --output-dir copies -- mail-folder
 ```
 

@@ -369,7 +369,7 @@ fn whitespace_after_end_keeps_the_no_change_result_without_a_copy() {
     assert!(sink.items[0].removed.is_empty());
     assert_eq!(
         sink.items[0].outcome(),
-        eml_core::vocabulary::Outcome::NoChange
+        eml_core::catalog::Outcome::NoChange
     );
     assert!(sink.items[0].copy_bytes.is_none());
     assert!(sink.items[0].destination.is_none());

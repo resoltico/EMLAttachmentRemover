@@ -26,7 +26,7 @@ pub enum RunMode {
     /// Verify existing copies or publish complete prepared copies.
     Create,
     /// Inspect and plan without creating entries or attempting synchronization.
-    DryRun,
+    Check,
 }
 
 /// Frontend-independent request; all paths retain their original native units.
@@ -57,7 +57,7 @@ pub enum RequestPath {
 }
 impl std::fmt::Display for RequestPath {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        crate::vocabulary::request_path(*self, f)
+        crate::catalog::request_path(*self, f)
     }
 }
 
@@ -99,7 +99,7 @@ pub enum RequestPathError {
 }
 impl std::fmt::Display for RequestPathError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        crate::vocabulary::request_path_error(*self, f)
+        crate::catalog::request_path_error(*self, f)
     }
 }
 impl std::error::Error for RequestPathError {}

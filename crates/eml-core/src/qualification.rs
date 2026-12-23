@@ -1,7 +1,7 @@
 //! Shared receipt qualification. These predicates do not perform I/O or grant
 //! construction of private execution successes; native binding/readback remains required.
 use crate::{
-    AddressState, CleanupReceipt, NamespaceObservation, SyncReceipt, vocabulary::Publication,
+    AddressState, CleanupReceipt, NamespaceObservation, SyncReceipt, catalog::Publication,
 };
 
 /// The file flush succeeded and each namespace request succeeded or was unavailable.

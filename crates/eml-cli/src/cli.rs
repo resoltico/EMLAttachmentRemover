@@ -4,7 +4,7 @@ use clap::{
     Parser, ValueEnum,
     error::{ContextKind, ContextValue, ErrorKind},
 };
-use eml_core::vocabulary::{self, InterfaceIo};
+use eml_core::catalog::{self, InterfaceIo};
 use eml_core::{InvalidRequest, OutputLocation, RunControl, RunMode, RunRequest, RunResult};
 use eml_protocol::{JsonSink, MAX_REQUEST_BYTES, decode_request};
 use std::{
@@ -23,14 +23,14 @@ enum Format {
     Json,
 }
 #[derive(Debug, Parser)]
-#[command(name=env!("CARGO_PKG_NAME"),bin_name=env!("CARGO_PKG_NAME"),version=eml_core::product::VERSION_WITH_REVISION.as_str(),about=eml_core::product::PURPOSE,color=clap::ColorChoice::Never,disable_help_subcommand=true,after_help="Examples:\n  emlattachmentremover -- message.eml\n  emlattachmentremover --dry-run --output-dir copies -- mail-folder\n  emlattachmentremover --format json -- message.eml")]
+#[command(name=env!("CARGO_PKG_NAME"),bin_name=env!("CARGO_PKG_NAME"),version=eml_core::product::VERSION_WITH_REVISION.as_str(),about=eml_core::product::PURPOSE,color=clap::ColorChoice::Never,disable_help_subcommand=true,after_help="Examples:\n  emlattachmentremover -- message.eml\n  emlattachmentremover --check --output-dir copies -- mail-folder\n  emlattachmentremover --format json -- message.eml")]
 struct Arguments {
     /// Save copies in an existing folder; mirror selected directory trees.
     #[arg(long = "output-dir", value_name = "DIR", conflicts_with = "request")]
     output_directory: Option<PathBuf>,
     /// Check inputs and planned destinations without writing copies.
     #[arg(long, conflicts_with = "request")]
-    dry_run: bool,
+    check: bool,
     /// Choose readable results or protocol-4 JSON lines.
     #[arg(long, value_enum, default_value = "human")]
     format: Format,
@@ -38,7 +38,7 @@ struct Arguments {
     #[arg(long, requires = "format")]
     full_detail: bool,
     /// Read a protocol-4 JSON request from FILE, or from stdin with '-'.
-    #[arg(long,value_name="FILE|-",conflicts_with_all=["paths","output_directory","dry_run"])]
+    #[arg(long,value_name="FILE|-",conflicts_with_all=["paths","output_directory","check"])]
     request: Option<OsString>,
     /// EML files or folders to process. Use '--' before filenames starting with '-'.
     /// Select hidden entries directly: scans skip dot names and Windows Hidden entries.
@@ -205,28 +205,24 @@ fn document_request(
         Ok(bytes) => bytes,
         Err(InputError::Cancelled) => return Err(130),
         Err(InputError::TooLarge) => {
-            return Err(diagnostic(
-                vocabulary::REQUEST_DOCUMENT_TOO_LARGE,
-                2,
-                control,
-            ));
+            return Err(diagnostic(catalog::REQUEST_DOCUMENT_TOO_LARGE, 2, control));
         }
         Err(InputError::Io(error)) => {
             return Err(diagnostic(
-                &vocabulary::interface_io_error(InterfaceIo::ReadRequest, &error),
+                &catalog::interface_io_error(InterfaceIo::ReadRequest, &error),
                 2,
                 control,
             ));
         }
         Err(InputError::Setup(error)) => {
             return Err(diagnostic(
-                &vocabulary::interface_io_error(InterfaceIo::StartRequest, &error),
+                &catalog::interface_io_error(InterfaceIo::StartRequest, &error),
                 1,
                 control,
             ));
         }
         Err(InputError::Disconnected) => {
-            return Err(diagnostic(vocabulary::REQUEST_READER_ENDED, 1, control));
+            return Err(diagnostic(catalog::REQUEST_READER_ENDED, 1, control));
         }
     };
     if control.is_stopped() {
@@ -246,7 +242,7 @@ fn document_request(
 pub(super) fn entry() -> u8 {
     let control = RunControl::default();
     if install_termination_handler(&control).is_err() {
-        return diagnostic(vocabulary::STOP_HANDLER_UNAVAILABLE, 1, &control);
+        return diagnostic(catalog::STOP_HANDLER_UNAVAILABLE, 1, &control);
     }
     let mut raw: Vec<_> = std::env::args_os().collect();
     if cfg!(windows) {
@@ -296,7 +292,7 @@ pub(super) fn entry() -> u8 {
         Ok(value) => value,
         Err(error) => {
             return diagnostic(
-                &vocabulary::interface_io_error(InterfaceIo::WorkingFolder, &error),
+                &catalog::interface_io_error(InterfaceIo::WorkingFolder, &error),
                 2,
                 &control,
             );
@@ -315,8 +311,8 @@ pub(super) fn entry() -> u8 {
             output: arguments
                 .output_directory
                 .map_or(OutputLocation::BesideSource, OutputLocation::Directory),
-            mode: if arguments.dry_run {
-                RunMode::DryRun
+            mode: if arguments.check {
+                RunMode::Check
             } else {
                 RunMode::Create
             },
@@ -347,10 +343,10 @@ pub(super) fn entry() -> u8 {
             if outcome.delivery_failure().is_some() {
                 let total = outcome.total();
                 let done = total.saturating_sub(outcome.counts().not_processed());
-                let message = vocabulary::delivery_stopped(done, total);
+                let message = catalog::delivery_stopped(done, total);
                 let mut stderr = io::stderr().lock();
                 let _ = writeln!(stderr, "{message}");
-                if let Some(effects) = vocabulary::delivery_effects(&outcome) {
+                if let Some(effects) = catalog::delivery_effects(&outcome) {
                     let _ = writeln!(stderr, "{effects}");
                 }
             }
@@ -391,7 +387,7 @@ mod tests {
             Arguments::try_parse_from(["tool", "--request", "-", "--format", "json"]).unwrap();
         assert!(matches!(args.format, Format::Json));
         assert_eq!(args.request, Some("-".into()));
-        for args in [vec!["tool"], vec!["tool", "--dry-run"]] {
+        for args in [vec!["tool"], vec!["tool", "--check"]] {
             assert_eq!(
                 Arguments::try_parse_from(args).unwrap_err().kind(),
                 ErrorKind::MissingRequiredArgument

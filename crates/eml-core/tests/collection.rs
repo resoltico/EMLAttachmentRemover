@@ -355,7 +355,7 @@ fn explicit_output_checks_hidden_and_generated_branches_before_any_write() {
         let mut req = request(root.path(), &["selected"]);
         req.output =
             OutputLocation::Directory(PathBuf::from("selected").join(branch).join("output"));
-        req.mode = RunMode::DryRun;
+        req.mode = RunMode::Check;
         let found = collect_sources(&req, &RunControl::default()).unwrap();
         assert_eq!(found.state(), CollectionState::OutputOverlap, "{branch}");
         assert_eq!(found.run_error().unwrap().code(), ErrorCode::OutputOverlap);
@@ -405,7 +405,7 @@ fn source_charge_counts_complete_display_or_expanded_reported_native_value() {
             paths: vec![PathBuf::from(&spelling)],
             working_directory: root.path().to_owned(),
             output: OutputLocation::BesideSource,
-            mode: RunMode::DryRun,
+            mode: RunMode::Check,
         };
         let found = collect_sources(&req, &RunControl::default()).unwrap();
         assert_eq!(found.state(), CollectionState::Collected);
@@ -1031,7 +1031,7 @@ fn collection_reports_naturally_ordered_work_and_excluded_entries() {
     #[cfg(unix)]
     std::os::unix::fs::symlink("b2.eml", folder.join("link.eml")).unwrap();
     let request =
-        RunRequest::from_absolute(vec![folder], OutputLocation::BesideSource, RunMode::DryRun)
+        RunRequest::from_absolute(vec![folder], OutputLocation::BesideSource, RunMode::Check)
             .unwrap();
     let result = collect_sources(&request, &RunControl::default()).unwrap();
     assert_eq!(result.state(), CollectionState::Collected);

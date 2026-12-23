@@ -99,7 +99,7 @@ impl RunReport {
         }
         self.items.get(position)?.reveal_path().map(PathBuf::from)
     }
-    pub(super) fn settled_totals(&self) -> Option<eml_core::vocabulary::BatchTotals> {
+    pub(super) fn settled_totals(&self) -> Option<eml_core::catalog::BatchTotals> {
         Some(self.summary.as_ref()?.totals())
     }
     pub(super) fn results_cover_inventory(&self) -> bool {
@@ -179,7 +179,7 @@ impl WorkerRun {
         approval: Option<Arc<eml_core::ReviewedPlan>>,
     ) -> io::Result<Self> {
         Self::spawn(request, move |request, control, sink| {
-            if request.mode == eml_core::RunMode::DryRun {
+            if request.mode == eml_core::RunMode::Check {
                 let (outcome, review) = eml_core::check_review(request, control, sink)?;
                 return Ok(NativeResult::Ran(Box::new(outcome), review.map(Arc::new)));
             }
@@ -214,7 +214,7 @@ impl WorkerRun {
         let control = RunControl::default();
         let run_control = control.clone();
         let (sender, receiver) = mpsc::channel();
-        let name = if request.mode == eml_core::RunMode::DryRun {
+        let name = if request.mode == eml_core::RunMode::Check {
             "eml-check"
         } else {
             "eml-create"

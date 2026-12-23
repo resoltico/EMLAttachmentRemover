@@ -2,8 +2,8 @@
 #![cfg(any(unix, windows))]
 use eml_core::{
     Counts, DeliveryPhase, ErrorCode, ErrorPhase, Event, EventSink, FailureEffect, InvalidRequest,
-    ItemResult, OutputLocation, PlanAction, RunControl, RunMode, RunRequest, RunResult, RunStart,
-    dry_run,
+    ItemOutcome, OutputLocation, PlanAction, RunControl, RunMode, RunRequest, RunResult, RunStart,
+    check,
 };
 use std::{
     fs, io,
@@ -23,7 +23,7 @@ fn request(root: &Path, paths: &[&str], output: Option<&str>) -> RunRequest {
         output: output.map_or(OutputLocation::BesideSource, |path| {
             OutputLocation::Directory(path.into())
         }),
-        mode: RunMode::DryRun,
+        mode: RunMode::Check,
     }
 }
 #[derive(Debug)]
@@ -52,7 +52,7 @@ impl EventSink for Sink {
         let phase = match event {
             Event::Start(start) => {
                 assert!(self.start.replace(start.clone()).is_none());
-                assert!(start.dry_run);
+                assert!(start.check);
                 if let Some(action) = self.after_start.take() {
                     action();
                 }
@@ -106,14 +106,17 @@ impl Sink {
         assert!(self.summary.is_none());
         assert!(self.items.last().is_none_or(|last| last.index < item.index));
         let (action, error, metadata, existing) = match &item.result {
-            ItemResult::NoChange(_) => (None, None, None, None),
-            ItemResult::Planned(plan) => (
+            ItemOutcome::NoChange(_) => (None, None, None, None),
+            ItemOutcome::Planned(plan) => (
                 Some(plan.action()),
                 None,
                 Some(plan.metadata()),
                 plan.existing(),
             ),
-            ItemResult::Failed(failure) => {
+            ItemOutcome::Failed(failure)
+            | ItemOutcome::Refused(failure)
+            | ItemOutcome::Stopped(failure)
+            | ItemOutcome::Uncertain(failure) => {
                 assert!(failure.error().code().allows_phase(failure.error().phase()));
                 match failure.effect() {
                     FailureEffect::NotPublished {
@@ -387,11 +390,11 @@ fn mode_and_output_admission_errors_precede_events_and_processing() {
     let mut sink = Sink::default();
     assert!(matches!(
         dry_run(&req, &RunControl::default(), &mut sink),
-        Err(InvalidRequest::DryRunModeRequired)
+        Err(InvalidRequest::CheckModeRequired)
     ));
     fs::write(root.path().join("a.eml"), b"Subject: Mail\r\n\r\nBody\r\n").unwrap();
     req = request(root.path(), &["a.eml"], Some("nonexistent"));
-    for mode in [RunMode::DryRun, RunMode::Create] {
+    for mode in [RunMode::Check, RunMode::Create] {
         req.mode = mode;
         assert!(matches!(
             eml_core::run(&req, &RunControl::default(), &mut sink),
@@ -772,7 +775,7 @@ fn native_filename_units_survive_actual_serial_preparation_and_destination_repor
         paths: vec![PathBuf::from(&name)],
         working_directory: root.path().to_owned(),
         output: OutputLocation::BesideSource,
-        mode: RunMode::DryRun,
+        mode: RunMode::Check,
     };
     let mut sink = Sink::default();
     let outcome = dry_run(&req, &RunControl::default(), &mut sink).unwrap();
@@ -906,7 +909,7 @@ fn check_admits_unavailable_folder_but_create_stays_prestream() {
     let mut request = RunRequest::from_absolute(
         inputs.to_vec(),
         OutputLocation::Directory(missing.clone()),
-        RunMode::DryRun,
+        RunMode::Check,
     )
     .unwrap();
     let control = RunControl::default();
@@ -949,7 +952,7 @@ fn check_admits_unavailable_folder_but_create_stays_prestream() {
     ));
     assert!(create.start.is_none() && create.items.is_empty());
 
-    request.mode = RunMode::DryRun;
+    request.mode = RunMode::Check;
     request.output = OutputLocation::Directory(file);
     let mut check = Sink::default();
     assert!(matches!(

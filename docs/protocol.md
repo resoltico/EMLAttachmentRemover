@@ -10,7 +10,7 @@ observations.
 ## Requests
 
 `--request FILE|-` accepts one complete EOF-terminated JSON document, at most 8 MiB.
-It cannot be combined with positional paths, `--output-dir` or `--dry-run`.
+It cannot be combined with positional paths, `--output-dir` or `--check`.
 The document must be UTF-8. One leading UTF-8 byte order mark is accepted.
 UTF-16 and UTF-32 requests are refused with UTF-8 guidance when a byte order
 mark or encoded JSON object identifies the encoding.
@@ -19,7 +19,7 @@ Unknown or duplicate fields are rejected. A protocol mismatch fails before
 native path admission or stream start.
 
 ```json
-{"protocol":4,"paths":[{"encoding":"unix-bytes","base64":"bWVzc2FnZS5lbWw="}],"output_directory":null,"dry_run":true}
+{"protocol":4,"paths":[{"encoding":"unix-bytes","base64":"bWVzc2FnZS5lbWw="}],"output_directory":null,"check":true}
 ```
 
 This checks `message.eml` relative to the CLI's captured working directory.

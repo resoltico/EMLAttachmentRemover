@@ -1,4 +1,4 @@
-$ --dry-run -- one.eml plain.eml
+$ --check -- one.eml plain.eml
 emlattachmentremover @VERSION@ — 2 emails · check only, nothing is written
 Ready                    one.eml → one.attachments-removed.eml · 1 attachment · 1.0 kB → 834 B
                          report.pdf · 507 B
@@ -18,7 +18,7 @@ Copy already exists      one.eml → one.attachments-removed.eml · 1 attachment
                          Net size reduction: 194 B
 No removable attachments plain.eml · 24 B
 Finished · 1 already existed · 1 with no removable attachments. Exit 0
-$ --dry-run -- empty.eml garbage.eml notes.txt
+$ --check -- empty.eml garbage.eml notes.txt
 emlattachmentremover @VERSION@ — 3 emails · check only, nothing is written
 Not an email             empty.eml
                          This file isn’t an email. It may be empty or a different kind of file.

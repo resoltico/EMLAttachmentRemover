@@ -1,7 +1,7 @@
 //! Human rendering of core outcomes; never a GUI protocol.
 use eml_core::{
     Event, EventSink,
-    vocabulary::{
+    catalog::{
         HeadlineMode, Outcome, OutcomeFacts, RemovalMode, Removals, Severity, classify, fields,
         format_bytes,
     },
@@ -46,7 +46,7 @@ impl<W: Write> EventSink for HumanSink<W> {
             write_human(&mut buffer, &event, self.checking)?;
             self.deliver(buffer.bytes())?;
             if let Event::Start(start) = event {
-                self.checking = start.dry_run;
+                self.checking = start.check;
             }
             Ok(())
         })();
@@ -75,7 +75,7 @@ fn write_cleanup(writer: &mut impl Write, cleanup: &eml_core::CleanupReceipt) ->
         "{:PATH_COLUMN$}[{}: {}",
         "",
         fields::CLEANUP,
-        eml_core::vocabulary::cleanup_label(cleanup.state)
+        eml_core::catalog::cleanup_label(cleanup.state)
     )?;
     if let Some(code) = cleanup.native_code {
         write!(writer, " · {}: {code}", fields::NATIVE_CODE)?;
@@ -105,14 +105,14 @@ fn write_human(writer: &mut impl Write, event: &Event<'_>, checking: bool) -> io
             let inventory = if inventory_refusal(value.run_error.as_ref()) {
                 String::new()
             } else {
-                format!(" — {}", eml_core::vocabulary::email_count(value.total))
+                format!(" — {}", eml_core::catalog::email_count(value.total))
             };
             writeln!(
                 writer,
                 "{} {}{inventory}{}{}",
                 env!("CARGO_PKG_NAME"),
                 eml_core::product::VERSION_WITH_REVISION.as_str(),
-                if value.dry_run {
+                if value.check {
                     " · check only, nothing is written"
                 } else {
                     ""
@@ -120,15 +120,15 @@ fn write_human(writer: &mut impl Write, event: &Event<'_>, checking: bool) -> io
                 if value.collection_complete || value.run_error.is_some() {
                     String::new()
                 } else {
-                    format!(" · {}", eml_core::vocabulary::COLLECTION_INCOMPLETE_NOTICE)
+                    format!(" · {}", eml_core::catalog::COLLECTION_INCOMPLETE_NOTICE)
                 }
             )?;
-            if let Some(summary) = eml_core::vocabulary::skipped_summary(value.skipped) {
+            if let Some(summary) = eml_core::catalog::skipped_summary(value.skipped) {
                 writeln!(writer, "{summary}")?;
             }
             Ok(())
         }
-        Event::Item(value) => write_item(writer, value),
+        Event::Item(value) => write_item(writer, value, checking),
         Event::Summary(value) => {
             if let Some(error) = value.additional_folder_loss() {
                 write_error(writer, error)?;
@@ -185,14 +185,16 @@ fn write_run_failure(
     }
     writeln!(writer, "Exit {}", crate::cli::status(result))
 }
-fn write_item(writer: &mut impl Write, value: &eml_core::ItemEvent<'_>) -> io::Result<()> {
+fn write_item(
+    writer: &mut impl Write,
+    value: &eml_core::ItemEvent<'_>,
+    checking: bool,
+) -> io::Result<()> {
+    use eml_core::catalog::{Locale, Message};
     let facts = OutcomeFacts::from(&value.result);
     let data = value.result.metadata();
-    let outcome = Outcome::from(&facts);
-    let failure = match &value.result {
-        eml_core::ItemResult::Failed(f) => Some(f.error()),
-        _ => None,
-    };
+    let outcome = Outcome::from(&value.result);
+    let failure = value.result.failure().map(|item| item.error());
     write_label(writer, outcome.label_for(failure), value.source.display)?;
     let conflict = failure.is_some_and(|error| {
         matches!(
@@ -229,13 +231,13 @@ fn write_item(writer: &mut impl Write, value: &eml_core::ItemEvent<'_>) -> io::R
             )?;
         }
     }
-    if let eml_core::ItemResult::NoChange(facts) = &value.result {
+    if let eml_core::ItemOutcome::NoChange(facts) = &value.result {
         write!(writer, " · {}", format_bytes(facts.source_bytes))?;
     }
     writeln!(writer)?;
     if let Some(data) = data {
         for part in data.removed {
-            let name = eml_core::vocabulary::part_name(part);
+            let name = eml_core::catalog::part_name(part);
             write!(writer, "{:PATH_COLUMN$}{name}", "")?;
             writeln!(writer, " · {}", format_bytes(part.bytes))?;
         }
@@ -247,27 +249,57 @@ fn write_item(writer: &mut impl Write, value: &eml_core::ItemEvent<'_>) -> io::R
             writer,
             "{:PATH_COLUMN$}{}",
             "",
-            eml_core::vocabulary::omitted_removal_detail(data.omitted_removal_count())
+            eml_core::catalog::omitted_removal_detail(data.omitted_removal_count())
         )?;
     }
     let meaning = classify(&facts);
-    if meaning.removal_mode != RemovalMode::Selected
-        && let Some(reduction) = data.and_then(|data| data.copy_size_reduction())
-    {
-        writeln!(
-            writer,
-            "{:PATH_COLUMN$}{}: {}",
-            "",
-            fields::NET_REDUCTION,
-            format_bytes(reduction)
-        )?;
+    if let Some(data) = data {
+        if meaning.removal_mode != RemovalMode::Selected {
+            let message = Message::SizeChange {
+                bytes: data.size_change_bytes(),
+            };
+            writeln!(
+                writer,
+                "{:PATH_COLUMN$}{}",
+                "",
+                message.render(Locale::English)
+            )?;
+        }
+        if data.stripped_fields.iter().any(|field| {
+            matches!(
+                field.rsplit(':').next(),
+                Some(
+                    "dkim-signature"
+                        | "domainkey-signature"
+                        | "arc-seal"
+                        | "arc-message-signature"
+                        | "arc-authentication-results"
+                )
+            )
+        }) {
+            let message = if checking {
+                Message::SignatureWillBeRemoved
+            } else {
+                Message::SignatureRemoved
+            };
+            writeln!(
+                writer,
+                "{:PATH_COLUMN$}{}",
+                "",
+                message.render(Locale::English)
+            )?;
+        }
     }
-    if let eml_core::ItemResult::Failed(failure) = &value.result {
+    if let Some(failure) = value.result.failure() {
         writeln!(
             writer,
             "{:PATH_COLUMN$}{}",
             "",
-            failure.error().explanation()
+            if checking {
+                failure.error().check_explanation()
+            } else {
+                failure.error().explanation()
+            }
         )?;
         write_error(writer, failure.error())?;
         for consequence in meaning.consequences {
@@ -275,10 +307,31 @@ fn write_item(writer: &mut impl Write, value: &eml_core::ItemEvent<'_>) -> io::R
         }
         write_item_cleanup(writer, &facts.cleanup, failure.error().cleanup())?;
     }
-    if let Some(retention) = value.result.retention() {
-        for notice in eml_core::vocabulary::retention_notices(retention) {
-            writeln!(writer, "{:PATH_COLUMN$}{notice}", "")?;
-        }
+    if value.result.attachments_kept() {
+        writeln!(
+            writer,
+            "{:PATH_COLUMN$}{}",
+            "",
+            Message::AttachmentsKept.render(Locale::English)
+        )?;
+    }
+    for part in value.result.kept() {
+        let name = part
+            .filename
+            .as_ref()
+            .map(eml_core::Filename::to_string_lossy);
+        let name =
+            eml_core::display::DisplayText::new(name.as_deref().unwrap_or(&part.content_type));
+        let message = Message::Kept {
+            name,
+            reason: part.reason,
+        };
+        writeln!(
+            writer,
+            "{:PATH_COLUMN$}{}",
+            "",
+            message.render(Locale::English)
+        )?;
     }
     Ok(())
 }
@@ -303,7 +356,7 @@ mod output_writer;
 mod tests {
     use super::output_writer::{Writer, start};
     use super::*;
-    use eml_core::vocabulary::BatchTotals;
+    use eml_core::catalog::BatchTotals;
     use eml_core::{OutputLocation, RunControl, RunMode, RunRequest, RunResult, run};
     use std::{
         fs,
@@ -376,7 +429,7 @@ mod tests {
             b"Content-Type: multipart/mixed\r\n\r\nbroken",
         )
         .unwrap();
-        let req = request(root.path(), RunMode::DryRun);
+        let req = request(root.path(), RunMode::Check);
         let mut human = HumanSink::new(Vec::new());
         let outcome = run(&req, &RunControl::default(), &mut human).unwrap();
         assert_eq!(outcome.counts().failed(), 1);
@@ -457,7 +510,7 @@ mod tests {
     fn unavailable_save_folder_is_refused_before_preview_items() {
         let root = root();
         fs::write(root.path().join("a.eml"), b"Subject: Mail\r\n\r\nBody\r\n").unwrap();
-        let mut req = request(root.path(), RunMode::DryRun);
+        let mut req = request(root.path(), RunMode::Check);
         req.output = OutputLocation::Directory("missing".into());
         let mut sink = HumanSink::new(Vec::new());
         assert!(matches!(

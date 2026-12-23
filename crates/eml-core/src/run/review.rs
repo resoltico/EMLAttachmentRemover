@@ -71,8 +71,8 @@ pub fn check_review(
     control: &RunControl,
     sink: &mut impl EventSink,
 ) -> Result<(RunOutcome, Option<ReviewedPlan>), InvalidRequest> {
-    if request.mode != RunMode::DryRun {
-        return Err(InvalidRequest::DryRunModeRequired);
+    if request.mode != RunMode::Check {
+        return Err(InvalidRequest::CheckModeRequired);
     }
     let mut cohort = None;
     let outcome = run_with_review(
@@ -302,7 +302,7 @@ pub(super) fn review_candidate(
                     checks,
                     metadata(&source)
                 ),
-                ItemResult::Planned(_)
+                ItemOutcome::Planned(_)
             )
         {
             // An unapproved source can still appear or become actionable after Check.
@@ -413,7 +413,7 @@ fn observe_reviewed_edit(
             context,
             control,
             checks,
-            RunMode::DryRun,
+            RunMode::Check,
         )?;
         checks.check_entry_creation_access(&frame.directory, entry_kind)?;
         PlanAction::Create
@@ -431,10 +431,10 @@ fn observe_reviewed_edit(
     })
 }
 
-fn changed_item(data: MessageMetadata<'_>) -> ItemResult<'_> {
+fn changed_item(data: MessageMetadata<'_>) -> ItemOutcome<'_> {
     let mut item = failure(review_drift());
     item.metadata = Some(data);
-    ItemResult::Failed(item)
+    ItemOutcome::from_failure(item)
 }
 
 pub(super) fn unapproved_item<'a>(
@@ -445,10 +445,10 @@ pub(super) fn unapproved_item<'a>(
     control: &RunControl,
     checks: &PublicationChecks,
     data: MessageMetadata<'a>,
-) -> ItemResult<'a> {
+) -> ItemOutcome<'a> {
     let result = plan_prepared(plan, index, source, context, control, checks, data);
     match result {
-        failure @ ItemResult::Failed(_) => failure,
+        failure if failure.failure().is_some() => failure,
         _ => changed_item(data),
     }
 }
@@ -518,7 +518,7 @@ mod tests {
         let mut request = RunRequest::from_absolute(
             vec![first, later.clone()],
             crate::OutputLocation::BesideSource,
-            RunMode::DryRun,
+            RunMode::Check,
         )
         .unwrap();
         let control = RunControl::default();
@@ -593,7 +593,7 @@ mod tests {
             }
         }
         let mut check = request.clone();
-        check.mode = RunMode::DryRun;
+        check.mode = RunMode::Check;
         let mut sink = RenewedSink::default();
         let (_, renewed) = check_review(&check, &control, &mut sink).unwrap();
         assert_eq!(sink.0, [b"report.pdf".to_vec(), expected_filename.to_vec()]);
@@ -656,7 +656,7 @@ mod tests {
 
         // Isolate the per-item gate from cohort admission. Its prepared source
         // has the same native facts as the approval but different bytes.
-        let ItemResult::Failed(item) = execute_prepared(
+        let failed_result = execute_prepared(
             &plan,
             index,
             &source,
@@ -664,9 +664,10 @@ mod tests {
             &control,
             &checks,
             metadata(&source),
-        ) else {
-            panic!("Guarded execution must refuse the changed snapshot");
-        };
+        );
+        let item = failed_result
+            .failure()
+            .expect("Guarded execution must refuse the changed snapshot");
         assert_eq!(
             (item.error().code(), item.error().phase()),
             (ErrorCode::AddressChanged, ErrorPhase::Address)

@@ -1,4 +1,5 @@
 //! Stable semantic diagnostics; no JSON, native error parsing or process state.
+#![deny(clippy::wildcard_enum_match_arm)]
 
 /// Operation responsible for a core failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -79,7 +80,7 @@ macro_rules! error_codes {
             $(#[doc = $doc] $name,)+
         }
         impl ErrorCode {
-            /// Exhaustive code vocabulary, in contract order.
+            /// Exhaustive code catalog, in contract order.
             pub const ALL: &'static [Self] = &[$(Self::$name,)+];
             /// Stable protocol-4 spelling, without a JSON dependency.
             pub const fn as_str(self) -> &'static str {

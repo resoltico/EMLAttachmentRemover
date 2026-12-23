@@ -1,8 +1,6 @@
 //! One-list product language; protocol diagnostics remain verbatim in exports.
 use crate::state::{Batch, ReportSource, State};
-use eml_core::vocabulary::{
-    BatchTotals, HeadlineMode, ORIGINALS_UNCHANGED, REMOVALS, format_bytes,
-};
+use eml_core::catalog::{BatchTotals, HeadlineMode, ORIGINALS_UNCHANGED, REMOVALS, format_bytes};
 pub(super) struct Header {
     pub title: String,
     pub summary: String,
@@ -47,8 +45,8 @@ pub(super) fn header(
                     vec![
                         format!(
                             "{} of {} checked",
-                            eml_core::vocabulary::format_count(checked),
-                            eml_core::vocabulary::format_count(n as usize)
+                            eml_core::catalog::format_count(checked),
+                            eml_core::catalog::format_count(n as usize)
                         ),
                         "nothing is written yet".into(),
                     ]
@@ -80,7 +78,7 @@ pub(super) fn header(
             if missing > 0 {
                 h.parts.push(format!(
                     "{} no longer found",
-                    eml_core::vocabulary::format_count(missing)
+                    eml_core::catalog::format_count(missing)
                 ));
             }
             (h.verdict, h.parts)
@@ -110,7 +108,7 @@ pub(super) fn estimate(seconds: Option<u64>) -> String {
         Some(0..=59) => "Less than a minute".into(),
         Some(seconds) => format!(
             "About {} {}",
-            eml_core::vocabulary::format_count(seconds.div_ceil(60) as usize),
+            eml_core::catalog::format_count(seconds.div_ceil(60) as usize),
             if seconds.div_ceil(60) == 1 {
                 "minute"
             } else {
@@ -151,7 +149,7 @@ pub(super) fn controls() -> crate::AppWords {
         details_label: "Email details".into(),
         attachments: REMOVALS.into(),
         size: "Size".into(),
-        status: eml_core::vocabulary::fields::STATUS.into(),
+        status: eml_core::catalog::fields::STATUS.into(),
         show_copy: "Show Copy".into(),
         show_original: "Show Original".into(),
         copy_details: "Copy Details".into(),
@@ -210,8 +208,8 @@ pub(super) fn footer(state: State) -> String {
 pub(super) fn progress(done: usize, total: u32, remaining: Option<u64>) -> String {
     format!(
         "{} of {} done · {}",
-        eml_core::vocabulary::format_count(done),
-        eml_core::vocabulary::format_count(total as usize),
+        eml_core::catalog::format_count(done),
+        eml_core::catalog::format_count(total as usize),
         estimate(remaining)
     )
 }
@@ -233,7 +231,7 @@ pub(super) fn request_error(error: &eml_core::RequestPathError) -> String {
 pub(super) const OPENING: &str = "Opening…";
 
 pub(super) fn attachment_name(part: &eml_core::RemovedPart) -> String {
-    eml_core::vocabulary::part_name(part).to_string()
+    eml_core::catalog::part_name(part).to_string()
 }
 pub(super) const WAITING: &str = "Waiting";
 pub(super) const WAITING_DETAIL: &str = "Waiting to be copied.";
@@ -298,7 +296,7 @@ pub(super) const EML_FILTER: &str = "EML messages";
 pub(super) const REPORT_FILTER: &str = "JSON Lines report";
 
 pub(super) fn failure_details(error: &eml_core::OperationFailure) -> String {
-    use eml_core::vocabulary::fields;
+    use eml_core::catalog::fields;
     let detail = eml_core::display::DisplayText::new(error.detail());
     let native = error
         .native_diagnostic()
@@ -318,7 +316,7 @@ pub(super) fn failure_details(error: &eml_core::OperationFailure) -> String {
             details,
             "{}: {}",
             fields::CLEANUP,
-            eml_core::vocabulary::cleanup_label(cleanup.state)
+            eml_core::catalog::cleanup_label(cleanup.state)
         );
         if let Some(code) = cleanup.native_code {
             let _ = writeln!(details, "{}: {code}", fields::NATIVE_CODE);
@@ -393,8 +391,8 @@ pub(super) const REPORT_SAVE_IN_PROGRESS: &str =
 pub(super) fn primary(state: State, full_batch: bool) -> &'static str {
     match (state, full_batch) {
         (State::Stopped, true) => "Continue Full Batch",
-        (State::Stopped, false) => eml_core::vocabulary::CONTINUE_COPY,
+        (State::Stopped, false) => eml_core::catalog::CONTINUE_COPY,
         (_, true) => "Remove from Full Batch",
-        (_, false) => eml_core::vocabulary::remove_attachments_label(),
+        (_, false) => eml_core::catalog::remove_attachments_label(),
     }
 }

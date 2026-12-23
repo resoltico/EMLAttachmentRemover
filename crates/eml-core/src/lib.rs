@@ -26,7 +26,7 @@ pub use existing::{
 #[cfg(any(unix, windows))]
 pub use outcome::{
     AddressState, Counts, CreatedCopy, DeliveryFailure, DeliveryPhase, Event, EventSink,
-    ExistingCopy, ExistingObservation, FailureEffect, ItemEvent, ItemFailure, ItemResult,
+    ExistingCopy, ExistingObservation, FailureEffect, ItemEvent, ItemFailure, ItemOutcome,
     KnownSource, MAX_NAMESPACE_EDGES, MessageMetadata, NamespaceObservation, NoChange, PlanAction,
     PlannedCopy, PublishedCopy, ReportPath, RunOutcome, RunResult, RunStart, UnknownPublication,
 };
@@ -77,14 +77,15 @@ pub use request::{
 #[cfg(any(unix, windows))]
 pub use source::{PreparedSource, SourcePreparation, SourcePreparationError, prepare_source};
 
+pub mod catalog;
 pub mod display;
 pub mod product;
 /// Pure domain qualification shared by execution and report consumers.
 pub mod qualification;
-pub mod vocabulary;
 pub use eml_message::{
-    Filename, MAX_MESSAGE_BYTES, MAX_MESSAGE_PARTS, Preparation, PreparationError, PreparedMessage,
-    Refusal, RemovalReason, RemovedPart, Retention, RunControl, prepare_message,
+    Filename, KeepReason, KeptPart, MAX_MESSAGE_BYTES, MAX_MESSAGE_PARTS, NoteFacts, Preparation,
+    PreparationError, PreparedMessage, Refusal, RemovalReason, RemovedPart, Retention, RunControl,
+    prepare_message,
 };
 pub(crate) fn error(kind: Refusal, detail: &'static str) -> PreparationError {
     PreparationError::Refused {

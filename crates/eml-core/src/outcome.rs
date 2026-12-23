@@ -1,4 +1,5 @@
 //! Typed workflow observations. Native success is never inferred from a path.
+#![deny(clippy::wildcard_enum_match_arm)]
 use crate::fs::{CleanupReceipt, Identity, SyncReceipt};
 use crate::{OperationFailure, RemovedPart};
 use std::{io, path::Path, sync::Arc};
@@ -137,7 +138,7 @@ pub struct CreatedCopy(PublishedCopy);
 impl CreatedCopy {
     pub(super) fn qualify(publication: PublishedCopy) -> Result<Self, Box<PublishedCopy>> {
         if crate::qualification::publication(
-            crate::vocabulary::Publication::Published,
+            crate::catalog::Publication::Published,
             publication.identity.is_some(),
             publication.address,
             publication.file_sync,
@@ -251,6 +252,13 @@ pub enum FailureEffect {
 pub struct MessageMetadata<'a> {
     /// Bounded observations about retained entities.
     pub retention: crate::Retention,
+    /// Bounded kept-part detail for regular reports and human interfaces.
+    pub kept: &'a [crate::KeptPart],
+    pub(super) all_kept: &'a [crate::KeptPart],
+    /// Whether a protection preserved otherwise removable content.
+    pub attachments_kept: bool,
+    /// Removal note written into the candidate.
+    pub note: crate::NoteFacts,
     /// Original held-source length.
     pub source_bytes: u64,
     /// Verified candidate length.
@@ -278,6 +286,18 @@ impl<'a> MessageMetadata<'a> {
     /// Number of detail records omitted from the bounded representation.
     pub fn omitted_removal_count(&self) -> usize {
         self.removal_count() - self.removed.len()
+    }
+    /// Exact count of kept attachment-like parts.
+    pub fn kept_count(&self) -> usize {
+        self.all_kept.len()
+    }
+    /// Full kept-part detail for sinks that explicitly stream it.
+    pub fn full_kept_detail(&self) -> &'a [crate::KeptPart] {
+        self.all_kept
+    }
+    /// Candidate size minus source size in bytes.
+    pub fn size_change_bytes(&self) -> i64 {
+        self.copy_bytes as i64 - self.source_bytes as i64
     }
     /// Source size less verified candidate size.
     pub fn copy_size_reduction(&self) -> Option<u64> {
@@ -352,54 +372,204 @@ impl<'a> ItemFailure<'a> {
     }
 }
 /// Observed source facts for a successful inspection without a copy.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NoChange {
     /// Original held-source length.
     pub source_bytes: u64,
     /// Bounded observations about retained entities.
     pub retention: crate::Retention,
+    /// Bounded kept-part detail retained for this item.
+    pub kept: Vec<crate::KeptPart>,
+    /// Exact kept-part count, including detail omitted by the run budget.
+    pub kept_count: usize,
+    /// Whether a protection preserved otherwise removable content.
+    pub attachments_kept: bool,
 }
 
 /// Exactly one terminal item result. Successful qualification values have private
 /// construction; a known destination never manufactures a publication result.
 #[derive(Debug)]
-pub enum ItemResult<'a> {
+pub enum ItemOutcome<'a> {
     /// No supported removal and no destination action.
     NoChange(NoChange),
     /// Qualified new publication.
     Created(CreatedCopy, MessageMetadata<'a>),
     /// Qualified byte-identical existing copy.
-    UpToDate(ExistingCopy, MessageMetadata<'a>),
+    Verified(ExistingCopy, MessageMetadata<'a>),
     /// Verified read-only plan.
     Planned(PlannedCopy<'a>),
-    /// Actual failure, potentially with published/unknown evidence.
+    /// Input or destination constraints refused the operation.
+    Refused(Box<ItemFailure<'a>>),
+    /// A required operation failed, with independent effect evidence.
     Failed(Box<ItemFailure<'a>>),
+    /// A complete copy may exist but its outcome could not be established.
+    Uncertain(Box<ItemFailure<'a>>),
+    /// The operation observed a stop, with any independent effects retained.
+    Stopped(Box<ItemFailure<'a>>),
 }
-impl<'a> ItemResult<'a> {
-    /// A started attempt that observed cancellation, independently of effects.
-    pub fn canceled(&self) -> bool {
-        matches!(self, Self::Failed(failure) if failure.error().code() == crate::ErrorCode::Interrupted)
+impl<'a> ItemOutcome<'a> {
+    pub(super) fn from_failure(item: Box<ItemFailure<'a>>) -> Self {
+        if item.error().code() == crate::ErrorCode::Interrupted {
+            Self::Stopped(item)
+        } else if item.uncertain() {
+            Self::Uncertain(item)
+        } else if Self::refusal(&item) {
+            Self::Refused(item)
+        } else {
+            Self::Failed(item)
+        }
+    }
+    /// A started attempt that observed a stop, independently of effects.
+    pub fn stopped(&self) -> bool {
+        matches!(self, Self::Stopped(_))
+    }
+    /// Input or destination constraints refused the operation before publication.
+    pub fn is_refused(&self) -> bool {
+        matches!(self, Self::Refused(_))
+    }
+    /// Failure evidence, independent of the category of the item.
+    pub fn failure(&self) -> Option<&ItemFailure<'a>> {
+        match self {
+            Self::Refused(item)
+            | Self::Failed(item)
+            | Self::Uncertain(item)
+            | Self::Stopped(item) => Some(item),
+            Self::NoChange(_) | Self::Created(_, _) | Self::Verified(_, _) | Self::Planned(_) => {
+                None
+            }
+        }
+    }
+    pub(super) fn failure_mut(&mut self) -> Option<&mut ItemFailure<'a>> {
+        match self {
+            Self::Refused(item)
+            | Self::Failed(item)
+            | Self::Uncertain(item)
+            | Self::Stopped(item) => Some(item),
+            Self::NoChange(_) | Self::Created(_, _) | Self::Verified(_, _) | Self::Planned(_) => {
+                None
+            }
+        }
+    }
+    fn refusal(item: &ItemFailure<'_>) -> bool {
+        use crate::ErrorCode;
+        matches!(item.effect(), FailureEffect::NotPublished { .. })
+            && match item.error().code() {
+                ErrorCode::SourceNotRegular
+                | ErrorCode::MailboxFile
+                | ErrorCode::Malformed
+                | ErrorCode::LimitExceeded
+                | ErrorCode::InputAdmissionFailed
+                | ErrorCode::InputLimitExceeded
+                | ErrorCode::NoInputs
+                | ErrorCode::OutputSeparationUnverified
+                | ErrorCode::OutputOverlap
+                | ErrorCode::DestinationCollision
+                | ErrorCode::DestinationExists
+                | ErrorCode::SourceDestinationAlias
+                | ErrorCode::DestinationUnsupported
+                | ErrorCode::DownloadMarkTooLarge => true,
+                ErrorCode::ReadFailed
+                | ErrorCode::SourceChanged
+                | ErrorCode::Internal
+                | ErrorCode::BindFailed
+                | ErrorCode::StageFailed
+                | ErrorCode::WriteFailed
+                | ErrorCode::FileSyncFailed
+                | ErrorCode::NamespaceSyncFailed
+                | ErrorCode::AddressChanged
+                | ErrorCode::AddressUnverified
+                | ErrorCode::CleanupFailed
+                | ErrorCode::Interrupted
+                | ErrorCode::OutputFailed => false,
+            }
     }
     /// Observed source length, including no-change.
     pub fn source_bytes(&self) -> Option<u64> {
         match self {
             Self::NoChange(facts) => Some(facts.source_bytes),
-            _ => self.metadata().map(|data| data.source_bytes),
+            Self::Created(_, _)
+            | Self::Verified(_, _)
+            | Self::Planned(_)
+            | Self::Refused(_)
+            | Self::Failed(_)
+            | Self::Uncertain(_)
+            | Self::Stopped(_) => self.metadata().map(|data| data.source_bytes),
         }
     }
     /// Observed retained MIME facts, including no-change.
     pub fn retention(&self) -> Option<crate::Retention> {
         match self {
             Self::NoChange(facts) => Some(facts.retention),
-            _ => self.metadata().map(|data| data.retention),
+            Self::Created(_, _)
+            | Self::Verified(_, _)
+            | Self::Planned(_)
+            | Self::Refused(_)
+            | Self::Failed(_)
+            | Self::Uncertain(_)
+            | Self::Stopped(_) => self.metadata().map(|data| data.retention),
+        }
+    }
+    /// Kept-part details contained in this event.
+    pub fn kept(&self) -> &[crate::KeptPart] {
+        match self {
+            Self::NoChange(facts) => &facts.kept,
+            Self::Created(_, data) | Self::Verified(_, data) => data.kept,
+            Self::Planned(plan) => plan.metadata().kept,
+            Self::Refused(failure)
+            | Self::Failed(failure)
+            | Self::Uncertain(failure)
+            | Self::Stopped(failure) => failure.metadata().map_or(&[], |data| data.kept),
+        }
+    }
+    /// Full detail available to a streaming consumer.
+    pub fn full_kept_detail(&self) -> &[crate::KeptPart] {
+        match self {
+            Self::NoChange(facts) => &facts.kept,
+            Self::Created(_, data) | Self::Verified(_, data) => data.full_kept_detail(),
+            Self::Planned(plan) => plan.metadata().full_kept_detail(),
+            Self::Refused(failure)
+            | Self::Failed(failure)
+            | Self::Uncertain(failure)
+            | Self::Stopped(failure) => failure
+                .metadata()
+                .map_or(&[], |data| data.full_kept_detail()),
+        }
+    }
+    /// Exact kept-part count, independent of bounded detail.
+    pub fn kept_count(&self) -> usize {
+        match self {
+            Self::NoChange(facts) => facts.kept_count,
+            Self::Created(_, data) | Self::Verified(_, data) => data.kept_count(),
+            Self::Planned(plan) => plan.metadata().kept_count(),
+            Self::Refused(failure)
+            | Self::Failed(failure)
+            | Self::Uncertain(failure)
+            | Self::Stopped(failure) => failure.metadata().map_or(0, |data| data.kept_count()),
+        }
+    }
+    /// Whether otherwise-removable content stayed because of a protection.
+    pub fn attachments_kept(&self) -> bool {
+        match self {
+            Self::NoChange(facts) => facts.attachments_kept,
+            Self::Created(_, data) | Self::Verified(_, data) => data.attachments_kept,
+            Self::Planned(plan) => plan.metadata().attachments_kept,
+            Self::Refused(failure)
+            | Self::Failed(failure)
+            | Self::Uncertain(failure)
+            | Self::Stopped(failure) => {
+                failure.metadata().is_some_and(|data| data.attachments_kept)
+            }
         }
     }
     /// Fully admitted immutable message metadata, when available.
     pub fn metadata(&self) -> Option<MessageMetadata<'a>> {
         match self {
-            Self::Created(_, data) | Self::UpToDate(_, data) => Some(*data),
+            Self::Created(_, data) | Self::Verified(_, data) => Some(*data),
             Self::Planned(plan) => Some(plan.metadata()),
-            Self::Failed(failure) => failure.metadata(),
+            Self::Refused(failure)
+            | Self::Failed(failure)
+            | Self::Uncertain(failure)
+            | Self::Stopped(failure) => failure.metadata(),
             Self::NoChange(_) => None,
         }
     }
@@ -480,7 +650,7 @@ pub struct RunStart {
     /// Core observed that the explicit save folder could not be opened.
     pub output_unavailable: bool,
     /// Whether this execution is read-only.
-    pub dry_run: bool,
+    pub check: bool,
     /// Bounded known work count.
     pub total: usize,
     /// Actual discovery completeness, independent of later stop.
@@ -496,7 +666,7 @@ pub struct ItemEvent<'a> {
     /// Known intended destination, never a publication assertion.
     pub destination: Option<ReportPath<'a>>,
     /// Actual terminal result.
-    pub result: ItemResult<'a>,
+    pub result: ItemOutcome<'a>,
 }
 /// Which frontend delivery failed; user cancellation is separate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -542,7 +712,7 @@ pub enum RunResult {
 /// Final counts and actual outcome; no message bytes or per-item list is retained.
 #[derive(Clone, Debug)]
 pub struct RunOutcome {
-    pub(super) presentation: crate::vocabulary::BatchTotals,
+    pub(super) presentation: crate::catalog::BatchTotals,
     pub(super) published: usize,
     pub(super) unknown_publication: usize,
     pub(super) unresolved_cleanup: usize,
@@ -564,7 +734,7 @@ impl RunOutcome {
         self.counts
     }
     /// Summary of shared human outcomes, including known work never started.
-    pub fn totals(&self) -> crate::vocabulary::BatchTotals {
+    pub fn totals(&self) -> crate::catalog::BatchTotals {
         self.presentation
             .clone()
             .with_unstarted(self.counts.not_processed())

@@ -52,7 +52,7 @@ fn older_export_finishes_without_accepting_ingress_for_a_new_report() {
     assert!(
         std::fs::read_to_string(path)
             .unwrap()
-            .contains("\"dry_run\":true")
+            .contains("\"check\":true")
     );
     assert!(c.ui.get_view().confirm_ingress);
     assert_eq!(c.runtime.borrow().batch.state(), State::Done);

@@ -1,7 +1,7 @@
 //! Retained native event facts and their interpretation, independent of a renderer.
 use crate::{
-    ItemEvent, ItemResult, OperationFailure, RemovedPart, RunOutcome, RunStart,
-    vocabulary::{self, Outcome, OutcomeFacts},
+    ItemEvent, ItemOutcome, OperationFailure, RemovedPart, RunOutcome, RunStart,
+    catalog::{self, Outcome, OutcomeFacts},
 };
 use std::path::{Path, PathBuf};
 
@@ -28,6 +28,14 @@ pub struct SettledItem {
     pub copy_bytes: Option<u64>,
     /// Observed bounded retention facts.
     pub retention: Option<crate::Retention>,
+    /// Bounded kept-part detail, independently of total count.
+    pub kept: Vec<crate::KeptPart>,
+    /// Total attachment-like parts retained, including omitted detail.
+    pub kept_count: usize,
+    /// Attachments-kept warning for protected content.
+    pub attachments_kept: bool,
+    /// Information about the note in a prepared copy.
+    pub note: Option<crate::NoteFacts>,
     /// Actual operation failure, including its native cause.
     pub failure: Option<OperationFailure>,
     /// MIME section named by the failure, if any.
@@ -37,7 +45,12 @@ impl From<&ItemEvent<'_>> for SettledItem {
     fn from(item: &ItemEvent<'_>) -> Self {
         let metadata = item.result.metadata();
         let (failure, section) = match &item.result {
-            ItemResult::Failed(f) => (Some(f.error().clone()), f.section().map(str::to_owned)),
+            ItemOutcome::Failed(f)
+            | ItemOutcome::Refused(f)
+            | ItemOutcome::Stopped(f)
+            | ItemOutcome::Uncertain(f) => {
+                (Some(f.error().clone()), f.section().map(str::to_owned))
+            }
             _ => (None, None),
         };
         Self {
@@ -51,6 +64,10 @@ impl From<&ItemEvent<'_>> for SettledItem {
             source_bytes: item.result.source_bytes(),
             copy_bytes: metadata.map(|m| m.copy_bytes),
             retention: item.result.retention(),
+            kept: item.result.kept().to_vec(),
+            kept_count: item.result.kept_count(),
+            attachments_kept: item.result.attachments_kept(),
+            note: metadata.map(|value| value.note),
             failure,
             section,
         }
@@ -58,14 +75,22 @@ impl From<&ItemEvent<'_>> for SettledItem {
 }
 impl SettledItem {
     /// Counts are known only for an item with admitted metadata.
-    pub fn removals(&self) -> Option<vocabulary::Removals> {
-        self.source_bytes.map(|_| vocabulary::Removals {
+    pub fn removals(&self) -> Option<catalog::Removals> {
+        self.source_bytes.map(|_| catalog::Removals {
             attachments: self.removal_count,
         })
     }
     /// Canonical interpretation of this item and its removal metadata.
     pub fn outcome(&self) -> Outcome {
         Outcome::from(&self.facts)
+    }
+    /// Whether the item should appear under problems.
+    pub fn is_problem(&self) -> bool {
+        self.attachments_kept || self.outcome().severity().is_problem()
+    }
+    /// Candidate size minus original size, independent of publication.
+    pub fn size_change_bytes(&self) -> Option<i64> {
+        Some(self.copy_bytes? as i64 - self.source_bytes? as i64)
     }
     /// Candidate reduction, not space freed or proof that a copy exists.
     pub fn copy_size_reduction(&self) -> Option<u64> {
@@ -104,9 +129,9 @@ impl crate::KnownSource {
             source: self.native.clone(),
             destination: None,
             facts: OutcomeFacts {
-                result: vocabulary::ResultKind::Unobserved,
+                result: catalog::ResultKind::Unobserved,
                 plan: None,
-                publication: vocabulary::Publication::NotPublished,
+                publication: catalog::Publication::NotPublished,
                 address: crate::AddressState::NotChecked,
                 candidate_identity_known: false,
                 final_readback: None,
@@ -126,6 +151,10 @@ impl crate::KnownSource {
             source_bytes: None,
             copy_bytes: None,
             retention: None,
+            kept: Vec::new(),
+            kept_count: 0,
+            attachments_kept: false,
+            note: None,
             failure: None,
             section: None,
         }
@@ -138,7 +167,7 @@ impl RunStart {
         self.run_error
             .as_ref()
             .and_then(OperationFailure::refusal_headline)
-            .unwrap_or_else(|| vocabulary::email_count(self.total))
+            .unwrap_or_else(|| catalog::email_count(self.total))
     }
 
     /// Unreported discovered positions after an incomplete settled run.
@@ -159,7 +188,7 @@ impl RunOutcome {
     /// Whether all discovered work is accounted for without delivery uncertainty.
     pub fn results_cover_inventory(&self) -> bool {
         self.delivery_failure().is_none()
-            && vocabulary::results_cover_inventory(
+            && catalog::results_cover_inventory(
                 self.collection_complete(),
                 self.interrupted(),
                 self.counts().not_processed(),
@@ -224,7 +253,7 @@ impl CopyPreview<'_> {
             Self::Retry => Available,
             Self::Pending(None) if explicit_output => AwaitingSaveFolder,
             Self::Pending(start) => {
-                if vocabulary::blocks_copy(
+                if catalog::blocks_copy(
                     start
                         .and_then(|s| s.run_error.as_ref())
                         .map(OperationFailure::code),
@@ -238,10 +267,9 @@ impl CopyPreview<'_> {
                 let error = summary
                     .and_then(RunOutcome::run_error)
                     .map(OperationFailure::code);
-                if vocabulary::blocks_copy(error) {
+                if catalog::blocks_copy(error) {
                     BlockedPreview
-                } else if vocabulary::can_offer_copy(items.iter().map(SettledItem::outcome), error)
-                {
+                } else if catalog::can_offer_copy(items.iter().map(SettledItem::outcome), error) {
                     Available
                 } else {
                     NoActionableItems

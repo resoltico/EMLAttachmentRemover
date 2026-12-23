@@ -125,7 +125,7 @@ impl OperationFailure {
         let mut failure = Self::new(
             ErrorCode::OutputFailed,
             ErrorPhase::Delivery,
-            crate::vocabulary::DELIVERY_DETAIL,
+            crate::catalog::DELIVERY_DETAIL,
         );
         failure.cause = Some(error.into());
         failure
@@ -144,11 +144,22 @@ impl OperationFailure {
     }
     /// Plain core-owned guidance, preserving the facts responsible for failure.
     pub fn explanation(&self) -> String {
-        crate::vocabulary::operation_explanation(self, &self.context)
+        crate::catalog::operation_explanation(self, &self.context)
+    }
+    /// Plain core-owned guidance during a read-only Check.
+    pub fn check_explanation(&self) -> String {
+        match (self.code, &self.context) {
+            (ErrorCode::Malformed, FailureContext::Message(crate::Refusal::Malformed | crate::Refusal::HeaderSyntax { .. }, _)) => {
+                "This email’s structure is damaged or incomplete. No copy will be made.".into()
+            }
+            (ErrorCode::Internal, _) => "An internal check failed. No copy will be made. Please report the code and detail shown.".into(),
+            (ErrorCode::DownloadMarkTooLarge, _) => "The original Windows download mark exceeds the preservation limit. No copy will be made.".into(),
+            _ => self.explanation(),
+        }
     }
     /// Short human label selected from the same typed context as the explanation.
     pub fn label(&self) -> &'static str {
-        crate::vocabulary::operation_label(self.code, self.phase, &self.context)
+        crate::catalog::operation_label(self.code, self.phase, &self.context)
     }
     /// Whether an explicit work-item count (rather than a path/depth bound) was exceeded.
     pub fn is_selection_limit(&self) -> bool {
@@ -219,7 +230,7 @@ impl OperationFailure {
     /// A refusal verdict, rather than a misleading partial inventory count.
     pub fn refusal_headline(&self) -> Option<String> {
         (self.code == ErrorCode::InputLimitExceeded)
-            .then(|| crate::vocabulary::limit_headline(&self.context))
+            .then(|| crate::catalog::limit_headline(&self.context))
     }
     /// Core diagnostic fields for pre-stream refusals; native errors remain numeric.
     pub fn diagnostic(&self) -> String {
@@ -229,11 +240,11 @@ impl OperationFailure {
         format!(
             "{}\n[{}: {} · {}: {} · {}: {}{native}]",
             self.explanation(),
-            crate::vocabulary::fields::CODE,
+            crate::catalog::fields::CODE,
             self.code,
-            crate::vocabulary::fields::PHASE,
+            crate::catalog::fields::PHASE,
             self.phase,
-            crate::vocabulary::fields::DETAIL,
+            crate::catalog::fields::DETAIL,
             self.detail
         )
     }
@@ -368,7 +379,7 @@ struct ReportCleanupFailure {
 }
 impl std::fmt::Display for ReportCleanupFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&crate::vocabulary::report_cleanup_explanation(
+        f.write_str(&crate::catalog::report_cleanup_explanation(
             &self.primary,
             &self.path,
             &self.cleanup,
@@ -448,8 +459,8 @@ mod tests {
     #[test]
     fn raw_message_size_and_mime_complexity_have_distinct_guidance() {
         for (refusal, guidance) in [
-            (Refusal::MessageTooLarge, "268.4 MB"),
-            (Refusal::LimitExceeded, "inspected MIME part or header"),
+            (Refusal::MessageTooLarge, "256 MiB"),
+            (Refusal::LimitExceeded, "10,000 inspected parts"),
         ] {
             let failure = OperationFailure::new(
                 ErrorCode::LimitExceeded,

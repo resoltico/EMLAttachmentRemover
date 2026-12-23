@@ -10,7 +10,7 @@ fn cli_renders_every_core_outcome_label() {
         Outcome::WillVerify,
         Outcome::NeedsChecking,
         Outcome::Unknown,
-        Outcome::Canceled,
+        Outcome::Stopped,
         Outcome::NotProcessed,
     ];
     outcomes.extend(

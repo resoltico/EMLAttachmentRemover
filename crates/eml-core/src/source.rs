@@ -22,7 +22,7 @@ pub enum SourcePreparationError {
     Preparation(PreparationError),
 }
 impl SourcePreparationError {
-    /// Classify through the one core semantic vocabulary, never error prose.
+    /// Classify through the one core semantic catalog, never error prose.
     pub const fn code(&self) -> ErrorCode {
         match self {
             Self::InterruptedRead => ErrorCode::Interrupted,
@@ -351,6 +351,9 @@ pub(super) fn prepare_source_observed(
         crate::Preparation::NoChange(facts) => SourcePreparation::NoChange(crate::NoChange {
             source_bytes: initial.size,
             retention: facts.retention,
+            kept_count: facts.kept.len(),
+            kept: facts.kept,
+            attachments_kept: facts.attachments_kept,
         }),
         crate::Preparation::Edited(message) => {
             SourcePreparation::Edited(Box::new(PreparedSource {

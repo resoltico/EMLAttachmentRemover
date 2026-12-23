@@ -94,7 +94,7 @@ fn wire_names_are_unique_exact_and_do_not_invent_unknown_codes() {
     assert!(!names.contains("malformed"));
     assert!(!names.contains("FUTURE_CODE"));
     assert!(
-        eml_core::vocabulary::Outcome::Failed(ErrorCode::Malformed)
+        eml_core::catalog::Outcome::Failed(ErrorCode::Malformed)
             .explanation()
             .contains("No copy was made.")
     );

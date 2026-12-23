@@ -6,7 +6,7 @@ use crate::{
 };
 use eml_core::{
     OperationFailure, SettledItem,
-    vocabulary::{BatchTotals, Outcome, RemovalMode, Severity, classify, fields, format_bytes},
+    catalog::{BatchTotals, Outcome, RemovalMode, Severity, classify, fields, format_bytes},
 };
 use slint::{Model, VecModel};
 use std::{
@@ -41,7 +41,7 @@ impl RowStatus {
             Self::Copying => wording::COPYING_DETAIL,
             Self::Missing => wording::MISSING_DETAIL,
             Self::StartFailed => wording::LAUNCH_FAILED,
-            Self::UnprocessedAfterFailure => eml_core::vocabulary::NOT_PROCESSED_AFTER_FAILURE,
+            Self::UnprocessedAfterFailure => eml_core::catalog::NOT_PROCESSED_AFTER_FAILURE,
         }
     }
     pub(crate) fn severity(self) -> Severity {
@@ -84,7 +84,7 @@ impl Row {
 
     pub(super) fn label(&self) -> &'static str {
         if self.historical {
-            return eml_core::vocabulary::EARLIER_COPY;
+            return eml_core::catalog::EARLIER_COPY;
         }
         match self.status {
             RowStatus::Settled(outcome) => outcome.short_label_for(self.item.failure.as_ref()),
@@ -93,7 +93,7 @@ impl Row {
     }
     fn spoken_status(&self) -> &'static str {
         if self.historical {
-            return eml_core::vocabulary::EARLIER_COPY;
+            return eml_core::catalog::EARLIER_COPY;
         }
         match self.status {
             RowStatus::Settled(outcome) => outcome.spoken_status(self.item.failure.as_ref()),
@@ -115,12 +115,12 @@ impl Row {
         };
         let mut lines = Vec::new();
         if self.historical {
-            lines.push(eml_core::vocabulary::EARLIER_COPY_DETAIL.to_owned());
+            lines.push(eml_core::catalog::EARLIER_COPY_DETAIL.to_owned());
         }
         lines.push(base);
         // A waiting/missing/unconfirmed replacement must not reuse old outcome claims.
         if self.status == RowStatus::Settled(self.item.outcome()) {
-            let meaning = eml_core::vocabulary::classify(&self.item.facts);
+            let meaning = eml_core::catalog::classify(&self.item.facts);
             lines.extend(meaning.consequences.iter().map(|c| c.text().to_owned()));
         }
         lines.join("\n")
@@ -129,7 +129,7 @@ impl Row {
         if self.status == RowStatus::Settled(self.item.outcome())
             && let Some(retention) = self.item.retention
         {
-            return eml_core::vocabulary::retention_notices(retention)
+            return eml_core::catalog::retention_notices(retention)
                 .collect::<Vec<_>>()
                 .join("\n");
         }
@@ -190,7 +190,7 @@ impl Row {
             text += &format!(
                 "{}: {}\n",
                 fields::CLEANUP,
-                eml_core::vocabulary::cleanup_label(facts.cleanup.state)
+                eml_core::catalog::cleanup_label(facts.cleanup.state)
             );
             if let Some(code) = facts.cleanup.native_code {
                 text += &format!("{}: {code}\n", fields::NATIVE_CODE);
@@ -419,7 +419,7 @@ pub(super) fn folder_unavailable(batch: &Batch) -> bool {
 fn folder_notice(batch: &Batch) -> String {
     if folder_unavailable(batch) {
         batch.destination.as_ref().map_or_else(String::new, |p| {
-            eml_core::vocabulary::output_folder_unavailable(p)
+            eml_core::catalog::output_folder_unavailable(p)
         })
     } else {
         String::new()
@@ -436,10 +436,10 @@ pub(super) fn banner(batch: &Batch) -> String {
         return match run_failure(batch) {
             Some(error) => format!(
                 "{} {}",
-                eml_core::vocabulary::REVIEW_CHANGED,
+                eml_core::catalog::REVIEW_CHANGED,
                 error.explanation()
             ),
-            None => eml_core::vocabulary::REVIEW_CHANGED.into(),
+            None => eml_core::catalog::REVIEW_CHANGED.into(),
         };
     }
     if let Some(error) = run_failure(batch) {
@@ -451,7 +451,7 @@ pub(super) fn banner(batch: &Batch) -> String {
             crate::worker::WorkerState::Panicked | crate::worker::WorkerState::Incomplete
         )
     }) {
-        return eml_core::vocabulary::RUN_INCOMPLETE.into();
+        return eml_core::catalog::RUN_INCOMPLETE.into();
     }
     String::new()
 }
@@ -610,7 +610,7 @@ impl crate::DesktopController {
                         0,
                     );
                     view.summary = header.summary.into();
-                    if let Some(skipped) = eml_core::vocabulary::skipped_summary(start.skipped) {
+                    if let Some(skipped) = eml_core::catalog::skipped_summary(start.skipped) {
                         view.summary = format!("{} · {skipped}", view.summary).into();
                     }
                 }
@@ -657,8 +657,8 @@ impl crate::DesktopController {
         let removals = row.item.removals();
         let description = format!("{folder}; {size_text}");
         let accessible_label =
-            eml_core::vocabulary::accessible_email_label(&name, row.spoken_status(), removals);
-        let removals_chip = eml_core::vocabulary::Removals::chip(removals);
+            eml_core::catalog::accessible_email_label(&name, row.spoken_status(), removals);
+        let removals_chip = eml_core::catalog::Removals::chip(removals);
         EmailRow {
             source_size: row
                 .item
@@ -716,7 +716,7 @@ impl crate::DesktopController {
                     if !notice.is_empty() {
                         notice.push('\n');
                     }
-                    notice.push_str(&eml_core::vocabulary::omitted_removal_detail(omitted));
+                    notice.push_str(&eml_core::catalog::omitted_removal_detail(omitted));
                 }
                 notice.into()
             },
@@ -854,7 +854,7 @@ impl crate::DesktopController {
             .displayed_run()
             .and_then(|s| s.report.as_ref())
             .and_then(|h| h.with_report(|report| report.start().map(|s| s.skipped)))
-            .and_then(eml_core::vocabulary::skipped_summary);
+            .and_then(eml_core::catalog::skipped_summary);
         let mut header = wording::header(
             &r.batch,
             &totals,
@@ -1015,7 +1015,7 @@ impl crate::DesktopController {
                         matches!(completion.capture, worker::ReportCapture::Failed)
                     })
                 {
-                    eml_core::vocabulary::REPORT_CAPTURE_FAILED.into()
+                    eml_core::catalog::REPORT_CAPTURE_FAILED.into()
                 } else if r.preferences.status() == SettingsStatus::Unreadable {
                     wording::SETTINGS_UNREADABLE.into()
                 } else {

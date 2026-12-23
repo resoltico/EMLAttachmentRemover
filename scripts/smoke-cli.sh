@@ -221,7 +221,7 @@ def verify_result(result, contract, version, name, status, facts, details, work,
     require(not result.stderr, f"unexpected stderr: {result.stderr!r}")
     start, item, summary = read_records(result.stdout)
     fields(start, type="start", protocol=4, program="emlattachmentremover", version=version,
-           dry_run=False, full_detail=False, total=1, collection_complete=True)
+           check=False, full_detail=False, total=1, collection_complete=True)
     fields(start["skipped"], hidden=0, link=0, reserved_name=0, other_extension=0)
     expected = {"edited": "created", "refused": "failed", "no_change": "no_change"}[status]
     fields(item, type="item", index=0, status=expected, plan=None, existing_observation=None,
@@ -429,7 +429,7 @@ def self_test(repo):
         def scenario(fixture, source, status, facts, golden=None, details=None, removed=None):
             records = [json.loads(line.replace("@VERSION@", version)) for line in
                        (repo / "tests" / "contract" / "protocol" / fixture).read_text(encoding="utf-8").splitlines()]
-            records[0]["dry_run"] = False
+            records[0]["check"] = False
             (contract / "inputs" / "a.eml").write_bytes(source)
             input_path = work / "a.eml"
             input_path.write_bytes(source)

@@ -10,8 +10,8 @@ fn record_core(
     control: &RunControl,
     sink: &mut eml_gui::RunSink,
 ) -> Result<RunOutcome, InvalidRequest> {
-    if request.mode != RunMode::DryRun {
-        return Err(InvalidRequest::DryRunModeRequired);
+    if request.mode != RunMode::Check {
+        return Err(InvalidRequest::CheckModeRequired);
     }
     let result = eml_core::run(request, control, sink);
     let executable = std::env::current_exe().expect("native probe executable");

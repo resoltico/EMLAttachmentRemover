@@ -353,7 +353,7 @@ fn secondary_about_and_license_details_support_copy_and_select_all() {
 
 #[test]
 fn shared_outcome_explanations_avoid_implementation_terms() {
-    use eml_core::vocabulary::{Consequence::*, *};
+    use eml_core::catalog::{Consequence::*, *};
     let mut texts: Vec<_> = [
         DestinationQualificationDeferred,
         Published,
@@ -524,7 +524,7 @@ pub(super) fn gate(root: &Path) -> (Rc<DesktopController>, Release) {
 }
 #[test]
 fn real_core_rows_and_headlines_for_check_done_and_rerun() {
-    use eml_core::{SettledItem, vocabulary::HeadlineMode};
+    use eml_core::{SettledItem, catalog::HeadlineMode};
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     write(root.path(), "one.eml", ATTACHMENT);
@@ -553,7 +553,7 @@ fn real_core_rows_and_headlines_for_check_done_and_rerun() {
             }
             let runs = observations.lock().unwrap();
             let (mode, items, outcome) = runs.last().unwrap();
-            let mut h = if *mode == RunMode::DryRun {
+            let mut h = if *mode == RunMode::Check {
                 outcome.totals().check_headline(Some(outcome.total()), None)
             } else {
                 outcome.totals().headline(HeadlineMode::Done {
@@ -618,7 +618,7 @@ fn adding_an_email_starts_exactly_one_read_only_request() {
     pump(&c, || !c.is_busy());
     let calls = calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].mode, RunMode::DryRun);
+    assert_eq!(calls[0].mode, RunMode::Check);
     assert_eq!(calls[0].output, eml_core::OutputLocation::BesideSource);
     assert!(!root.path().join("source.attachments-removed.eml").exists());
 }
@@ -643,7 +643,7 @@ fn changes_cancel_a_check_and_coalesce_pending_work_without_blocking_create() {
         let concurrent = running.fetch_add(1, Ordering::SeqCst) + 1;
         maximum.fetch_max(concurrent, Ordering::SeqCst);
         called.lock().unwrap().push(r.clone());
-        if r.paths.len() == 1 && r.mode == RunMode::DryRun {
+        if r.paths.len() == 1 && r.mode == RunMode::Check {
             flag.store(true, std::sync::atomic::Ordering::SeqCst);
             held.wait();
         }
@@ -714,7 +714,7 @@ fn remove_during_check_keeps_the_native_request() {
     let called = calls.clone();
     let c = controller(root.path(), move |r, control, sink| {
         called.lock().unwrap().push(r.clone());
-        if r.mode == RunMode::DryRun {
+        if r.mode == RunMode::Check {
             held.wait();
         }
         eml_core::run(r, control, sink)
@@ -903,7 +903,7 @@ fn panic_retains_report_prefix_and_a_responsive_controller() {
 }
 #[test]
 fn details_come_only_from_typed_whole_run_failure() {
-    use eml_core::vocabulary::fields;
+    use eml_core::catalog::fields;
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let c = ready(root.path(), &["good.eml"]);
@@ -1763,7 +1763,7 @@ fn refused_and_ready_sizes_render_from_the_same_projection_at_both_widths() {
 
 #[test]
 fn status_column_fits_the_full_label_at_minimum_and_default_widths() {
-    use eml_core::vocabulary::{EARLIER_COPY, Outcome};
+    use eml_core::catalog::{EARLIER_COPY, Outcome};
     use i_slint_core::{
         item_tree::ItemRc,
         items::{ComplexText, SimpleText},
@@ -1789,7 +1789,7 @@ fn status_column_fits_the_full_label_at_minimum_and_default_widths() {
         Outcome::NeedsChecking,
         Outcome::CopyUnverified,
         Outcome::Unknown,
-        Outcome::Canceled,
+        Outcome::Stopped,
         Outcome::NotProcessed,
     ]
     .into_iter()
@@ -2102,7 +2102,7 @@ fn unavailable_destination_keeps_checked_rows_and_disables_create() {
     let inputs = ["notes.eml", "agenda.eml"].map(|name| write(root.path(), name, ATTACHMENT));
     let missing = root.path().join("missing");
     let c = controller(root.path(), |request, control, sink| match request.mode {
-        RunMode::DryRun => eml_core::preview(request, control, sink),
+        RunMode::Check => eml_core::preview(request, control, sink),
         RunMode::Create => eml_core::run(request, control, sink),
     });
     c.stage(inputs.to_vec()).unwrap();
@@ -2457,7 +2457,7 @@ fn saved_check_or_stopped_report_does_not_cover_finished_create() {
         c.start_export(report.clone());
         pump(&c, || !c.is_busy());
         let prior = fs::read_to_string(report).unwrap();
-        assert_eq!(prior.contains("\"dry_run\":true"), !stopped);
+        assert_eq!(prior.contains("\"check\":true"), !stopped);
         if stopped {
             assert!(prior.contains("\"interrupted\":true"));
         }
@@ -2589,7 +2589,7 @@ fn preinventory_folder_loss_keeps_check_and_recovers_on_same_recent_choice() {
     assert!(
         fs::read_to_string(report)
             .unwrap()
-            .contains("\"dry_run\":true")
+            .contains("\"check\":true")
     );
     fs::rename(offline, &destination).unwrap();
     let recent = ui.get_recent_destinations().row_data(0).unwrap();
@@ -2620,7 +2620,7 @@ fn reset_guards_unsaved_check_done_and_stopped_report_bytes() {
                 let c = controller(root, |request, control, sink| {
                     run_with(request, control, sink, |event, target| {
                         if let Event::Item(item) = &event
-                            && matches!(item.result, eml_core::ItemResult::Created(..))
+                            && matches!(item.result, eml_core::ItemOutcome::Created(..))
                         {
                             control.request_stop();
                         }
@@ -2669,10 +2669,7 @@ fn reset_guards_unsaved_check_done_and_stopped_report_bytes() {
         assert_eq!(ui.get_view().state, BatchState::Empty);
         let saved = fs::read_to_string(report).unwrap();
         assert!(saved.contains("one.eml") && !saved.contains("later.eml"));
-        assert_eq!(
-            saved.contains("\"dry_run\":true"),
-            state == BatchState::Ready
-        );
+        assert_eq!(saved.contains("\"check\":true"), state == BatchState::Ready);
         assert_eq!(
             saved.contains("\"interrupted\":true"),
             state == BatchState::Stopped

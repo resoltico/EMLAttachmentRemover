@@ -229,7 +229,7 @@ pub fn install_native(
             } {
                 c.open_advisory(
                     crate::OpenTarget::Main,
-                    eml_core::vocabulary::SHOW_EMAIL_FAILED,
+                    eml_core::catalog::SHOW_EMAIL_FAILED,
                     move || super::native_dialogs::reveal(&path),
                 );
             }
@@ -251,7 +251,7 @@ pub fn install_native(
         {
             c.open_advisory(
                 crate::OpenTarget::Main,
-                eml_core::vocabulary::SHOW_OUTPUT_FAILED,
+                eml_core::catalog::SHOW_OUTPUT_FAILED,
                 move || opener::open(path).map_err(|e| e.to_string()),
             );
         }
@@ -264,7 +264,7 @@ pub fn install_native(
         {
             c.open_advisory(
                 crate::OpenTarget::Main,
-                eml_core::vocabulary::SHOW_REPORT_FAILED,
+                eml_core::catalog::SHOW_REPORT_FAILED,
                 move || super::native_dialogs::reveal(&path),
             );
         }
@@ -274,7 +274,7 @@ pub fn install_native(
         if let Some(c) = weak.upgrade() {
             c.open_advisory(
                 crate::OpenTarget::Main,
-                eml_core::vocabulary::WEBSITE_FAILED,
+                eml_core::catalog::WEBSITE_FAILED,
                 || opener::open(eml_core::product::WEBSITE).map_err(|e| e.to_string()),
             );
         }
@@ -284,7 +284,7 @@ pub fn install_native(
         if let Some(c) = weak.upgrade() {
             c.open_advisory(
                 crate::OpenTarget::About,
-                eml_core::vocabulary::WEBSITE_FAILED,
+                eml_core::catalog::WEBSITE_FAILED,
                 || opener::open(eml_core::product::WEBSITE).map_err(|e| e.to_string()),
             );
         }
@@ -301,7 +301,7 @@ pub fn install_native(
             let path = notices.clone();
             c.open_advisory(
                 crate::OpenTarget::Licenses,
-                eml_core::vocabulary::LICENSES_FAILED,
+                eml_core::catalog::LICENSES_FAILED,
                 move || opener::open(path).map_err(|e| e.to_string()),
             );
         }

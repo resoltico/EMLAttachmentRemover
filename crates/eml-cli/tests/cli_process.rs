@@ -106,7 +106,7 @@ fn command_wildcards_are_flat_and_document_paths_are_literal() {
         (&["source"][..], 2, 2, 1, 1),
         (&["source", "source/*"][..], 2, 2, 1, 1),
     ] {
-        let mut args = vec!["--format", "json", "--dry-run"];
+        let mut args = vec!["--format", "json", "--check"];
         args.extend(operands);
         let output = invoke(base, &args, None);
         assert!(output.status.success());
@@ -197,11 +197,7 @@ fn windows_download_marks_are_preserved_or_refused_before_publication() {
     fs::write(&oversize_stream, &oversize).unwrap();
     let original = base.join("oversize.eml");
     let modified = fs::metadata(&original).unwrap().modified().unwrap();
-    let check = invoke(
-        base,
-        &["--format", "json", "--dry-run", "oversize.eml"],
-        None,
-    );
+    let check = invoke(base, &["--format", "json", "--check", "oversize.eml"], None);
     assert!(check.status.success());
     let checked = events(&check.stdout);
     assert_eq!(checked[1]["status"], "planned");
@@ -389,7 +385,7 @@ fn literal_and_ordinary_device_names_have_distinct_streams_and_effects() {
     fs::write(source.join("CON.eml"), INPUT).unwrap();
     fs::write(source.join("last.eml"), INPUT).unwrap();
     let target = source.join("_CON.attachments-removed.eml");
-    let check = invoke(&cwd, &["--dry-run", "--format", "json", "--", "mail"], None);
+    let check = invoke(&cwd, &["--check", "--format", "json", "--", "mail"], None);
     assert!(check.status.success());
     assert_eq!(
         events(&check.stdout).last().unwrap()["counts"]["planned"],
@@ -403,7 +399,7 @@ fn literal_and_ordinary_device_names_have_distinct_streams_and_effects() {
     assert_eq!(records[3]["counts"]["created"], 2);
     assert_eq!(fs::read(target).unwrap(), GOLDEN);
     assert_eq!(fs::read(source.join("CON.eml")).unwrap(), INPUT);
-    let ordinary = invoke(&cwd, &["--dry-run", "--", "mail\\CON.eml"], None);
+    let ordinary = invoke(&cwd, &["--check", "--", "mail\\CON.eml"], None);
     assert_eq!(ordinary.status.code(), Some(1));
     let diagnostic = String::from_utf8(ordinary.stdout).unwrap();
     assert!(
@@ -527,7 +523,7 @@ fn request_bytes(path: &Path, dry: bool) -> Vec<u8> {
             .collect::<Vec<_>>(),
         "windows-utf16le",
     );
-    serde_json::to_vec(&serde_json::json!({"protocol":4,"paths":[{"encoding":encoding,"base64":STANDARD.encode(native)}],"output_directory":null,"dry_run":dry})).unwrap()
+    serde_json::to_vec(&serde_json::json!({"protocol":4,"paths":[{"encoding":encoding,"base64":STANDARD.encode(native)}],"output_directory":null,"check":dry})).unwrap()
 }
 fn events(bytes: &[u8]) -> Vec<serde_json::Value> {
     assert_eq!(bytes.last(), Some(&b'\n'));
@@ -565,7 +561,7 @@ fn dry_run_and_create_refuse_an_unusable_output_before_streaming() {
     for folder in ["missing", "existing-file"] {
         let args = ["--output-dir", folder, "--", "message.eml"];
         let create = invoke(root.path(), &args, None);
-        let mut dry_args = vec!["--dry-run"];
+        let mut dry_args = vec!["--check"];
         dry_args.extend(args);
         let check = invoke(root.path(), &dry_args, None);
         assert_eq!(check.status.code(), Some(2));
@@ -598,7 +594,7 @@ fn actual_binary_version_help_and_argument_conflicts_have_checked_channel_contra
     );
     for args in [
         vec!["--request", "-", "a.eml"],
-        vec!["--request", "-", "--dry-run"],
+        vec!["--request", "-", "--check"],
         vec!["--request", "-", "--output-dir", "out"],
         vec!["--format", "bogus"],
     ] {
@@ -914,13 +910,13 @@ fn first_stop_interrupts_unfinished_request_fifo_after_real_reader_handshake() {
 #[test]
 fn empty_selection_is_an_invocation_error_at_both_entry_points() {
     let root = root();
-    for args in [vec![], vec!["--dry-run"], vec!["--format", "json"]] {
+    for args in [vec![], vec!["--check"], vec!["--format", "json"]] {
         let output = invoke(root.path(), &args, None);
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
         assert!(!output.stderr.is_empty());
     }
-    let empty = br#"{"protocol":4,"paths":[],"output_directory":null,"dry_run":false}"#;
+    let empty = br#"{"protocol":4,"paths":[],"output_directory":null,"check":false}"#;
     let output = invoke(
         root.path(),
         &["--request", "-", "--format", "json"],
@@ -1121,7 +1117,7 @@ fn root_admission_agrees_across_create_check_and_request_without_touching_existi
                     args.extend(["--request", "-"]);
                 } else {
                     if dry {
-                        args.push("--dry-run");
+                        args.push("--check");
                     }
                     args.extend(["--", "a.eml"]);
                 }
@@ -1168,7 +1164,7 @@ fn plain_outcomes_and_diagnostics_preserve_process_exit_contract() {
     let mut observed = String::new();
     for (args, code, labels) in [
         (
-            vec!["--dry-run", "--", "one.eml", "plain.eml"],
+            vec!["--check", "--", "one.eml", "plain.eml"],
             0,
             vec!["Ready", "No removable attachments"],
         ),
@@ -1183,7 +1179,7 @@ fn plain_outcomes_and_diagnostics_preserve_process_exit_contract() {
             vec!["Copy already exists"],
         ),
         (
-            vec!["--dry-run", "--", "empty.eml", "garbage.eml", "notes.txt"],
+            vec!["--check", "--", "empty.eml", "garbage.eml", "notes.txt"],
             1,
             vec!["Not an email"],
         ),
@@ -1257,7 +1253,7 @@ fn human_preview_reports_only_observed_resource_conflicts() {
     let input =
         include_bytes!("../../../tests/contract/mime/inputs/39-mixed-resource-conflict.eml");
     fs::write(dir.path().join("one.eml"), input).unwrap();
-    let result = invoke(dir.path(), &["--dry-run", "--", "one.eml"], None);
+    let result = invoke(dir.path(), &["--check", "--", "one.eml"], None);
     assert_eq!(result.status.code(), Some(0));
     let text = String::from_utf8(result.stdout).unwrap();
     assert!(
@@ -1313,7 +1309,7 @@ fn incomplete_collection_does_not_invent_a_read_failure() {
     assert_eq!(prefix.status.code(), Some(1));
     assert!(!text.contains("1 not processed"), "{text}");
 
-    let empty = invoke(root.path(), &["--dry-run", "--", "copies"], None);
+    let empty = invoke(root.path(), &["--check", "--", "copies"], None);
     let text = String::from_utf8(empty.stdout).unwrap();
     assert_eq!(empty.status.code(), Some(1));
     assert!(!text.contains(" · ."), "{text}");
@@ -1324,7 +1320,7 @@ fn absolute_requests_emit_paths_compatible_with_native_worker_navigation() {
     let root = root();
     let source = root.path().join("one.eml");
     fs::write(&source, INPUT).unwrap();
-    let request = serde_json::json!({"protocol":4,"paths":[eml_protocol::NativePathValue::new(&source)],"output_directory":null,"dry_run":true});
+    let request = serde_json::json!({"protocol":4,"paths":[eml_protocol::NativePathValue::new(&source)],"output_directory":null,"check":true});
     let encoded = serde_json::to_vec(&request).unwrap();
     let result = invoke(
         root.path(),
@@ -1353,7 +1349,7 @@ fn cli_omits_empty_attachment_counts_and_indents_item_details() {
     .unwrap();
     let output = invoke(
         root.path(),
-        &["--dry-run", "--", "empty.eml", "plain.eml"],
+        &["--check", "--", "empty.eml", "plain.eml"],
         None,
     );
     let text = String::from_utf8(output.stdout).unwrap();
@@ -1376,7 +1372,7 @@ fn cli_omits_empty_attachment_counts_and_indents_item_details() {
 
 #[test]
 fn cli_final_line_uses_shared_verdict_and_parts() {
-    use eml_core::vocabulary::{BatchTotals, HeadlineMode, Outcome};
+    use eml_core::catalog::{BatchTotals, HeadlineMode, Outcome};
     let root = root();
     fs::write(root.path().join("one.eml"), INPUT).unwrap();
     fs::write(
@@ -1387,7 +1383,7 @@ fn cli_final_line_uses_shared_verdict_and_parts() {
     fs::write(root.path().join("bad.eml"), b"").unwrap();
     for dry in [true, false] {
         let args = if dry {
-            vec!["--dry-run", "--", "one.eml", "plain.eml", "bad.eml"]
+            vec!["--check", "--", "one.eml", "plain.eml", "bad.eml"]
         } else {
             vec!["--", "one.eml", "plain.eml", "bad.eml"]
         };
@@ -1400,7 +1396,7 @@ fn cli_final_line_uses_shared_verdict_and_parts() {
                     } else {
                         Outcome::CopySaved
                     }),
-                    eml_core::vocabulary::Removals { attachments: 1 },
+                    eml_core::catalog::Removals { attachments: 1 },
                 ),
                 (Some(Outcome::NoChange), Default::default()),
                 (
@@ -1517,15 +1513,15 @@ fn request_document_names_the_reason_once() {
     let root = root();
     for (wire, reason) in [
         (
-            r#"{"protocol":4,"paths":[],"output_directory":null,"dry_run":true,"colour":"red"}"#,
+            r#"{"protocol":4,"paths":[],"output_directory":null,"check":true,"colour":"red"}"#,
             "unknown field `colour`",
         ),
         (
-            r#"{"protocol":4,"protocol":4,"paths":[],"output_directory":null,"dry_run":true}"#,
+            r#"{"protocol":4,"protocol":4,"paths":[],"output_directory":null,"check":true}"#,
             "duplicate field `protocol`",
         ),
         (
-            r#"{"protocol":4,"paths":[],"output_directory":null,"dry_run":true} trailing"#,
+            r#"{"protocol":4,"paths":[],"output_directory":null,"check":true} trailing"#,
             "trailing characters",
         ),
     ] {
@@ -1551,7 +1547,7 @@ fn cli_failure_labels_and_file_destination_are_truthful() {
     .unwrap();
     let output = invoke(
         root.path(),
-        &["--dry-run", "--", "empty.eml", "damaged.eml"],
+        &["--check", "--", "empty.eml", "damaged.eml"],
         None,
     );
     let text = String::from_utf8(output.stdout).unwrap();
@@ -1635,7 +1631,7 @@ fn protocol_two_request_exits_before_opening_a_stream() {
     let output = invoke(
         root.path(),
         &["--format", "json", "--request", "-"],
-        Some(br#"{"protocol":2,"paths":[],"output_directory":null,"dry_run":true}"#),
+        Some(br#"{"protocol":2,"paths":[],"output_directory":null,"check":true}"#),
     );
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
@@ -1710,13 +1706,13 @@ fn declared_filename_errors_are_distinct_from_literal_replacement_text() {
             "Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\n\r\nBody\r\n--B\r\nContent-Disposition: attachment; {filename}\r\n\r\nfile\r\n--B--\r\n"
         );
         fs::write(root.path().join(&name), source).unwrap();
-        let result = invoke(root.path(), &["--dry-run", "--", &name], None);
+        let result = invoke(root.path(), &["--check", "--", &name], None);
         assert!(result.status.success());
         let human_output = String::from_utf8(result.stdout).unwrap();
         assert!(human_output.contains(human), "{human_output}");
         let result = invoke(
             root.path(),
-            &["--dry-run", "--format", "json", "--", &name],
+            &["--check", "--format", "json", "--", &name],
             None,
         );
         let rows = events(&result.stdout);
@@ -1774,7 +1770,7 @@ fn depth_refusal_states_the_limit_once_and_keeps_the_remedy_before_exit() {
         (0..=eml_core::MAX_WALK_DEPTH).fold(root.path().join("deep"), |path, _| path.join("a"));
     fs::create_dir_all(&deep).unwrap();
     fs::write(deep.join("mail.eml"), INPUT).unwrap();
-    let result = invoke(root.path(), &["--dry-run", "--", "deep"], None);
+    let result = invoke(root.path(), &["--check", "--", "deep"], None);
     assert_eq!(result.status.code(), Some(1));
     let output = String::from_utf8(result.stdout).unwrap();
     assert_eq!(
@@ -1823,7 +1819,7 @@ fn explicit_save_root_overlap_is_directional_in_check_and_create() {
                 "Tree",
             ];
             if checking {
-                args.insert(0, "--dry-run");
+                args.insert(0, "--check");
             }
             let result = invoke(base, &args, None);
             let records = events(&result.stdout);

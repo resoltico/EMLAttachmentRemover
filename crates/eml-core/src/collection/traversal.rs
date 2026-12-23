@@ -451,7 +451,7 @@ fn descent_refuses_a_directory_reopened_with_a_different_identity() {
     let request = RunRequest::from_absolute(
         vec![source.clone()],
         OutputLocation::BesideSource,
-        crate::RunMode::DryRun,
+        crate::RunMode::Check,
     )
     .unwrap();
     let mut result = CollectedSources::empty(&request);

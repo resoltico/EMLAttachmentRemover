@@ -64,14 +64,11 @@ pub(crate) fn reveal(path: &Path) -> Result<(), String> {
         .arg(path)
         .status()
         .map_err(|error| {
-            eml_core::vocabulary::interface_io_error(
-                eml_core::vocabulary::InterfaceIo::OpenPath,
-                &error,
-            )
+            eml_core::catalog::interface_io_error(eml_core::catalog::InterfaceIo::OpenPath, &error)
         })?;
     if status.success() {
         Ok(())
     } else {
-        Err(eml_core::vocabulary::open_status_message(status.code()))
+        Err(eml_core::catalog::open_status_message(status.code()))
     }
 }

@@ -57,7 +57,7 @@ fn replaced_destination_mirror_reports_a_wire_address_error_without_a_publicatio
     let request = RunRequest::from_absolute(
         vec![first, source],
         OutputLocation::Directory(output),
-        RunMode::DryRun,
+        RunMode::Check,
     )
     .unwrap();
     let mut sink = ReplaceMirror {
@@ -91,7 +91,7 @@ fn actual_no_change_check_matches_hand_authored_native_path_and_outcome() {
     let input = b"Content-Type: text/plain\r\n\r\nbody\r\n";
     assert_eq!(input.len(), 34);
     fs::write(root.path().join("a.eml"), input).unwrap();
-    let req = request(root.path(), RunMode::DryRun);
+    let req = request(root.path(), RunMode::Check);
     let mut sink = JsonSink::new(Vec::new());
     let outcome = run(&req, &RunControl::default(), &mut sink).unwrap();
     assert_eq!(outcome.result(), RunResult::Success);
@@ -148,7 +148,7 @@ fn actual_check_matches_both_hand_authored_plan_actions() {
     let source = root.path().join("a.eml");
     let copy = root.path().join("a.attachments-removed.eml");
     fs::write(&source, input).unwrap();
-    let req = request(root.path(), RunMode::DryRun);
+    let req = request(root.path(), RunMode::Check);
     for existing in [false, true] {
         if existing {
             fs::write(&copy, golden).unwrap();
@@ -325,7 +325,7 @@ fn actual_json_lines_escape_unicode_separators_inside_strings() {
     let name = "mail\u{85}\u{2028}.eml";
     let input = b"Content-Type: text/plain\r\n\r\nbody\r\n";
     fs::write(root.path().join(name), input).unwrap();
-    let mut req = request(root.path(), RunMode::DryRun);
+    let mut req = request(root.path(), RunMode::Check);
     req.paths = vec![name.into()];
     let mut sink = JsonSink::new(Vec::new());
     let outcome = run(&req, &RunControl::default(), &mut sink).unwrap();
@@ -419,7 +419,7 @@ fn unavailable_preview_records_deferred_destination_plans() {
     let request = RunRequest::from_absolute(
         paths.into(),
         OutputLocation::Directory(missing.clone()),
-        RunMode::DryRun,
+        RunMode::Check,
     )
     .unwrap();
     let mut sink = JsonSink::capture();

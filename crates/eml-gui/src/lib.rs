@@ -115,7 +115,7 @@ impl Notice {
     fn text(&self) -> &str {
         match self {
             Self::Feedback(text) => text,
-            Self::ReportSaved => eml_core::vocabulary::REPORT_SAVED,
+            Self::ReportSaved => eml_core::catalog::REPORT_SAVED,
         }
     }
 }
@@ -290,7 +290,7 @@ impl DesktopController {
                 .destination
                 .clone()
                 .map_or(OutputLocation::BesideSource, OutputLocation::Directory),
-            RunMode::DryRun,
+            RunMode::Check,
         )?;
         let effect = runtime.batch.replace_inputs(request.paths);
         drop(runtime);
@@ -344,8 +344,8 @@ impl DesktopController {
         self.changed(retained_report);
         self.effect(effect);
         if let Err(e) = result {
-            self.message(&eml_core::vocabulary::interface_io_error(
-                eml_core::vocabulary::InterfaceIo::SaveSettings,
+            self.message(&eml_core::catalog::interface_io_error(
+                eml_core::catalog::InterfaceIo::SaveSettings,
                 &e,
             ));
         }
@@ -401,7 +401,7 @@ impl DesktopController {
                 .clone()
                 .map_or(OutputLocation::BesideSource, OutputLocation::Directory),
             if kind == Kind::Check {
-                RunMode::DryRun
+                RunMode::Check
             } else {
                 RunMode::Create
             },
@@ -615,7 +615,7 @@ impl DesktopController {
         if paths.is_empty() || !self.inputs_enabled() {
             return self.stage(paths);
         }
-        RunRequest::from_absolute(paths.clone(), OutputLocation::BesideSource, RunMode::DryRun)?;
+        RunRequest::from_absolute(paths.clone(), OutputLocation::BesideSource, RunMode::Check)?;
         self.request_batch_intent(BatchIntent::Ingress(paths));
         Ok(())
     }
@@ -804,7 +804,7 @@ impl DesktopController {
     fn set_open_feedback(&self, target: OpenTarget, text: &str, detail: &str) {
         let detail = eml_core::display::DisplayText::new(detail).to_string();
         match target {
-            OpenTarget::Main => self.message(&eml_core::vocabulary::open_feedback(text, &detail)),
+            OpenTarget::Main => self.message(&eml_core::catalog::open_feedback(text, &detail)),
             #[cfg(any(feature = "native", test))]
             OpenTarget::About => {
                 self.about.set_notice(text.into());
@@ -862,15 +862,11 @@ impl DesktopController {
                 continue;
             }
             match job.task.join() {
-                Ok(Ok(())) => {
-                    self.set_open_feedback(job.target, eml_core::vocabulary::OPEN_SENT, "")
-                }
+                Ok(Ok(())) => self.set_open_feedback(job.target, eml_core::catalog::OPEN_SENT, ""),
                 Ok(Err(error)) => self.set_open_feedback(job.target, job.failure, &error),
-                Err(_) => self.set_open_feedback(
-                    job.target,
-                    job.failure,
-                    eml_core::vocabulary::OPEN_FAILED,
-                ),
+                Err(_) => {
+                    self.set_open_feedback(job.target, job.failure, eml_core::catalog::OPEN_FAILED)
+                }
             }
         }
     }

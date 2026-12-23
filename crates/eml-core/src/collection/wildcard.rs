@@ -277,7 +277,7 @@ fn repeat_patterns_count_once_while_distinct_selectors_each_scan() {
         paths,
         working_directory: root.path().to_owned(),
         output: OutputLocation::BesideSource,
-        mode: crate::RunMode::DryRun,
+        mode: crate::RunMode::Check,
     };
     let selected = collect_patterns(&request, &RunControl::default()).unwrap();
     assert!(selected.collection_complete());

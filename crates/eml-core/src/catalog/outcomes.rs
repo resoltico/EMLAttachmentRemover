@@ -372,9 +372,9 @@ impl From<&crate::ExistingObservation> for ExistingFacts {
         }
     }
 }
-impl From<&crate::ItemResult<'_>> for OutcomeFacts {
-    fn from(result: &crate::ItemResult<'_>) -> Self {
-        use crate::{CleanupReceipt, CleanupState, FailureEffect, ItemResult};
+impl From<&crate::ItemOutcome<'_>> for OutcomeFacts {
+    fn from(result: &crate::ItemOutcome<'_>) -> Self {
+        use crate::{CleanupReceipt, CleanupState, FailureEffect, ItemOutcome};
         let mut facts = Self {
             result: ResultKind::Failed,
             plan: None,
@@ -393,24 +393,27 @@ impl From<&crate::ItemResult<'_>> for OutcomeFacts {
             error: None,
         };
         match result {
-            ItemResult::NoChange(_) => facts.result = ResultKind::NoChange,
-            ItemResult::Created(copy, _) => {
+            ItemOutcome::NoChange(_) => facts.result = ResultKind::NoChange,
+            ItemOutcome::Created(copy, _) => {
                 facts.result = ResultKind::Created;
                 facts.set_published(copy.publication());
                 // This private success value follows the publisher's exact
                 // readback; a mere failed publication never supplies this fact.
                 facts.final_readback = Some(true);
             }
-            ItemResult::UpToDate(copy, _) => {
+            ItemOutcome::Verified(copy, _) => {
                 facts.result = ResultKind::Existing;
                 facts.existing = Some(copy.observation().into());
             }
-            ItemResult::Planned(plan) => {
+            ItemOutcome::Planned(plan) => {
                 facts.result = ResultKind::Planned;
                 facts.plan = Some(plan.action());
                 facts.existing = plan.existing().map(Into::into);
             }
-            ItemResult::Failed(failure) => {
+            ItemOutcome::Failed(failure)
+            | ItemOutcome::Refused(failure)
+            | ItemOutcome::Stopped(failure)
+            | ItemOutcome::Uncertain(failure) => {
                 if failure.uncertain() {
                     facts.result = ResultKind::Uncertain;
                 }
@@ -486,10 +489,7 @@ mod tests {
             "Synthetic MIME refusal",
         )
         .for_message(Refusal::LimitExceeded);
-        assert_eq!(
-            limit.explanation(),
-            Outcome::Failed(ErrorCode::LimitExceeded).explanation()
-        );
+        assert!(limit.explanation().contains("10,000 inspected parts"));
         assert!(
             limit
                 .in_mime_section(Some("2".into()))
@@ -548,7 +548,7 @@ mod tests {
             skipped: Default::default(),
             run_error: None,
             output_unavailable: false,
-            dry_run: true,
+            check: true,
             total: 3,
             collection_complete: false,
         };
@@ -778,16 +778,45 @@ pub enum Outcome {
     /// The result cannot be established.
     Unknown,
     /// An attempt was stopped after work started.
-    Canceled,
+    Stopped,
     /// A known item never started.
     NotProcessed,
     /// Failure before publication, with its semantic diagnostic.
     Failed(crate::ErrorCode),
 }
+impl From<&crate::ItemOutcome<'_>> for Outcome {
+    fn from(item: &crate::ItemOutcome<'_>) -> Self {
+        use crate::{FailureEffect, ItemOutcome, PlanAction};
+        match item {
+            ItemOutcome::NoChange(_) => Self::NoChange,
+            ItemOutcome::Created(..) => Self::CopySaved,
+            ItemOutcome::Verified(..) => Self::AlreadyExists,
+            ItemOutcome::Planned(plan) => match plan.action() {
+                PlanAction::VerifyExisting => Self::WillVerify,
+                PlanAction::Create | PlanAction::DeferredDestination => Self::Ready,
+            },
+            ItemOutcome::Refused(failure) => Self::Failed(failure.error().code()),
+            ItemOutcome::Stopped(_) => Self::Stopped,
+            ItemOutcome::Uncertain(_) => Self::Unknown,
+            ItemOutcome::Failed(failure) => match failure.effect() {
+                FailureEffect::Published(_) => Self::NeedsChecking,
+                FailureEffect::Unknown(_) => Self::Unknown,
+                FailureEffect::NotPublished { .. }
+                    if failure
+                        .existing()
+                        .is_some_and(|existing| existing.bytes_equal == Some(true)) =>
+                {
+                    Self::CopyUnverified
+                }
+                FailureEffect::NotPublished { .. } => Self::Failed(failure.error().code()),
+            },
+        }
+    }
+}
 impl From<&OutcomeFacts> for Outcome {
     fn from(facts: &OutcomeFacts) -> Self {
         if explicitly_interrupted(facts) {
-            return Self::Canceled;
+            return Self::Stopped;
         }
         match classify(facts).kind {
             MeaningKind::Prepared => Self::Ready,
@@ -808,14 +837,14 @@ impl Outcome {
     pub fn label(self) -> &'static str {
         match self {
             Self::Ready => "Ready",
-            Self::NoChange => "No removable attachments",
+            Self::NoChange => "Nothing to remove",
             Self::CopySaved => "Copy saved",
             Self::AlreadyExists => "Copy already exists",
             Self::WillVerify => "Copy exists, will verify",
             Self::NeedsChecking => "Saved, needs checking",
             Self::CopyUnverified => "Copy unverified",
             Self::Unknown => "Result unknown",
-            Self::Canceled => "Stopped while processing",
+            Self::Stopped => "Stopped",
             Self::NotProcessed => "Not processed",
             Self::Failed(code) => failure(code).0,
         }
@@ -857,19 +886,44 @@ impl Outcome {
     pub fn count_label(self, n: usize) -> String {
         let phrase = match self {
             Self::Ready => "ready",
-            Self::NoChange => "with no removable attachments",
-            Self::CopySaved if n == 1 => "copy saved",
+            Self::NoChange => "with nothing to remove",
+            Self::CopySaved
+                if crate::catalog::Plural::of(crate::catalog::Locale::English, n)
+                    == crate::catalog::Plural::One =>
+            {
+                "copy saved"
+            }
             Self::CopySaved => "copies saved",
             Self::AlreadyExists => "already existed",
-            Self::WillVerify if n == 1 => "copy to verify",
+            Self::WillVerify
+                if crate::catalog::Plural::of(crate::catalog::Locale::English, n)
+                    == crate::catalog::Plural::One =>
+            {
+                "copy to verify"
+            }
             Self::WillVerify => "copies to verify",
-            Self::NeedsChecking if n == 1 => "saved, needs checking",
+            Self::NeedsChecking
+                if crate::catalog::Plural::of(crate::catalog::Locale::English, n)
+                    == crate::catalog::Plural::One =>
+            {
+                "saved, needs checking"
+            }
             Self::NeedsChecking => "saved, need checking",
-            Self::CopyUnverified if n == 1 => "matching copy unverified",
+            Self::CopyUnverified
+                if crate::catalog::Plural::of(crate::catalog::Locale::English, n)
+                    == crate::catalog::Plural::One =>
+            {
+                "matching copy unverified"
+            }
             Self::CopyUnverified => "matching copies unverified",
-            Self::Unknown if n == 1 => "result unknown",
+            Self::Unknown
+                if crate::catalog::Plural::of(crate::catalog::Locale::English, n)
+                    == crate::catalog::Plural::One =>
+            {
+                "result unknown"
+            }
             Self::Unknown => "results unknown",
-            Self::Canceled => "stopped while processing",
+            Self::Stopped => "stopped while processing",
             Self::NotProcessed => "not processed",
             Self::Failed(_) => "can’t be copied",
         };
@@ -879,7 +933,7 @@ impl Outcome {
     pub fn severity(self) -> Severity {
         match self {
             Self::Ready | Self::WillVerify => Severity::Pending,
-            Self::NoChange | Self::Canceled | Self::NotProcessed => Severity::Neutral,
+            Self::NoChange | Self::Stopped | Self::NotProcessed => Severity::Neutral,
             Self::CopySaved | Self::AlreadyExists => Severity::Success,
             Self::NeedsChecking | Self::CopyUnverified | Self::Unknown => Severity::Attention,
             Self::Failed(_) => Severity::Failure,
@@ -895,7 +949,7 @@ impl Outcome {
             }
             Self::CopySaved => "Copy saved. Removed:",
             Self::AlreadyExists => "An identical copy already exists. Nothing was written.",
-            Self::Canceled => {
+            Self::Stopped => {
                 "This attempt stopped before finishing. Earlier copy and cleanup observations are shown in the details."
             }
             Self::NotProcessed => {
@@ -974,19 +1028,6 @@ fn failure(code: crate::ErrorCode) -> (&'static str, &'static str) {
         _ => ("Couldn’t copy", "No copy was made."),
     }
 }
-/// Format decimal storage units consistently.
-pub fn format_bytes(bytes: u64) -> String {
-    if bytes < 1000 {
-        return format!("{bytes} B");
-    }
-    for (scale, unit) in [(1_000_000_000, "GB"), (1_000_000, "MB"), (1000, "kB")] {
-        if bytes >= scale {
-            return format!("{:.1} {unit}", bytes as f64 / scale as f64);
-        }
-    }
-    unreachable!()
-}
-
 /// Shared plain-language whole-run failure.
 #[derive(Clone, Copy, Debug)]
 pub struct RunFailure(pub crate::ErrorCode);
@@ -1016,7 +1057,7 @@ impl RunFailure {
         }
     }
 }
-pub(super) fn operation_explanation(
+pub(crate) fn operation_explanation(
     failure: &crate::OperationFailure,
     context: &crate::failure::FailureContext,
 ) -> String {
@@ -1103,8 +1144,12 @@ pub(super) fn operation_explanation(
             "This file isn’t an email. It may be empty or a different kind of file.".into()
         }
         Context::Message(Refusal::MessageTooLarge, _) => {
-            let limit = format_bytes(crate::MAX_MESSAGE_BYTES as u64);
-            format!("This email is larger than the {limit} limit.")
+            let limit = crate::MAX_MESSAGE_BYTES / (1024 * 1024);
+            format!("This email is larger than the {limit} MiB limit.")
+        }
+        Context::Message(Refusal::LimitExceeded, _) => {
+            let parts = format_count(crate::MAX_MESSAGE_PARTS);
+            format!("This email exceeds a MIME preparation limit. A message can have up to {parts} inspected parts.")
         }
         Context::DepthLimit => {
             let limit = format_count(crate::MAX_WALK_DEPTH);
@@ -1149,7 +1194,7 @@ pub(super) fn operation_explanation(
     }
 }
 
-pub(super) fn operation_label(
+pub(crate) fn operation_label(
     code: crate::ErrorCode,
     phase: crate::ErrorPhase,
     context: &crate::failure::FailureContext,
@@ -1190,12 +1235,12 @@ pub(super) fn operation_label(
     }
 }
 
-pub(super) fn working_folder_unavailable(path: &std::path::Path) -> String {
+pub(crate) fn working_folder_unavailable(path: &std::path::Path) -> String {
     let path = crate::display::DisplayPath::new(path);
     format!("The working folder isn’t available: {path}. Use an existing folder and try again.")
 }
 
-pub(super) fn limit_headline(context: &crate::failure::FailureContext) -> String {
+pub(crate) fn limit_headline(context: &crate::failure::FailureContext) -> String {
     match context {
         crate::failure::FailureContext::DepthLimit => "Selection too deep".into(),
         _ => "Selection too large".into(),
@@ -1277,7 +1322,13 @@ impl PlanCounts {
             format!(
                 "{} {}",
                 format_count(count),
-                if count == 1 { singular } else { plural }
+                if crate::catalog::Plural::of(crate::catalog::Locale::English, count)
+                    == crate::catalog::Plural::One
+                {
+                    singular
+                } else {
+                    plural
+                }
             )
         })
     }
@@ -1309,7 +1360,7 @@ impl BatchTotals {
         }
         totals.with_unstarted(unprocessed)
     }
-    pub(super) fn observe(&mut self, outcome: Option<Outcome>, parts: Removals) {
+    pub(crate) fn observe(&mut self, outcome: Option<Outcome>, parts: Removals) {
         self.emails += 1;
         if let Some(outcome) = outcome {
             *self.counts.entry(outcome).or_default() += 1;
@@ -1318,7 +1369,7 @@ impl BatchTotals {
             }
         }
     }
-    pub(super) fn with_unstarted(mut self, count: usize) -> Self {
+    pub(crate) fn with_unstarted(mut self, count: usize) -> Self {
         self.emails += count;
         if count > 0 {
             *self.counts.entry(Outcome::NotProcessed).or_default() += count;
@@ -1416,7 +1467,7 @@ impl BatchTotals {
         if self.removals.attachments > 0 {
             parts.push(self.removals.counts());
         }
-        for outcome in [Outcome::Canceled, Outcome::NotProcessed] {
+        for outcome in [Outcome::Stopped, Outcome::NotProcessed] {
             let count = self.count(outcome);
             if count > 0 {
                 parts.push(outcome.count_label(count));
@@ -1539,7 +1590,13 @@ pub fn email_count(n: usize) -> String {
     format!(
         "{} {}",
         format_count(n),
-        if n == 1 { "email" } else { "emails" }
+        if crate::catalog::Plural::of(crate::catalog::Locale::English, n)
+            == crate::catalog::Plural::One
+        {
+            "email"
+        } else {
+            "emails"
+        }
     )
 }
 /// Shared attachment-count noun.
@@ -1547,7 +1604,13 @@ pub fn attachment_count(n: usize) -> String {
     format!(
         "{} {}",
         format_count(n),
-        if n == 1 { "attachment" } else { "attachments" }
+        if crate::catalog::Plural::of(crate::catalog::Locale::English, n)
+            == crate::catalog::Plural::One
+        {
+            "attachment"
+        } else {
+            "attachments"
+        }
     )
 }
 
@@ -1569,7 +1632,7 @@ pub fn can_offer_copy(
         | Outcome::NeedsChecking
         | Outcome::CopyUnverified
         | Outcome::Unknown
-        | Outcome::Canceled
+        | Outcome::Stopped
         | Outcome::NotProcessed => true,
     })
 }
@@ -1587,7 +1650,7 @@ pub fn results_cover_inventory(
         && error.is_none_or(|code| code == crate::ErrorCode::NoInputs)
 }
 
-pub(super) fn output_not_directory(path: &std::path::Path, link: bool) -> String {
+pub(crate) fn output_not_directory(path: &std::path::Path, link: bool) -> String {
     let path = crate::display::DisplayPath::new(path);
     if link {
         format!("{path} is a link to something that isn’t a folder. Use a folder for the copies.")
@@ -1772,7 +1835,7 @@ pub fn request_document_error(
         RequestDocumentReason::FieldType("output_directory") => {
             "output_directory must be null or a path object with encoding and base64.".into()
         }
-        RequestDocumentReason::FieldType("dry_run") => "dry_run must be true or false".into(),
+        RequestDocumentReason::FieldType("check") => "dry_run must be true or false".into(),
         RequestDocumentReason::FieldType(field) => format!("{field} has an invalid value type"),
         RequestDocumentReason::MissingField(field) => format!("{field} is required"),
     };
@@ -1964,7 +2027,13 @@ pub fn skipped_summary(skipped: crate::SkippedEntries) -> Option<String> {
         format!(
             "{} {}",
             format_count(count),
-            if count == 1 { singular } else { plural }
+            if crate::catalog::Plural::of(crate::catalog::Locale::English, count)
+                == crate::catalog::Plural::One
+            {
+                singular
+            } else {
+                plural
+            }
         )
     })
     .collect();
@@ -1999,7 +2068,7 @@ pub fn delivery_effects(outcome: &crate::RunOutcome) -> Option<String> {
     })
 }
 
-pub(super) fn request_path(
+pub(crate) fn request_path(
     path: crate::RequestPath,
     f: &mut std::fmt::Formatter<'_>,
 ) -> std::fmt::Result {
@@ -2012,7 +2081,7 @@ pub(super) fn request_path(
     }
 }
 
-pub(super) fn request_path_error(
+pub(crate) fn request_path_error(
     error: crate::RequestPathError,
     f: &mut std::fmt::Formatter<'_>,
 ) -> std::fmt::Result {
@@ -2068,9 +2137,9 @@ pub fn accessible_email_label(name: &str, status: &str, removals: Option<Removal
     }
 }
 
-pub(super) const DELIVERY_DETAIL: &str = "Result delivery did not complete";
+pub(crate) const DELIVERY_DETAIL: &str = "Result delivery did not complete";
 
-pub(super) fn report_cleanup_explanation(
+pub(crate) fn report_cleanup_explanation(
     primary: &std::io::Error,
     path: &std::path::Path,
     cleanup: &std::io::Error,
