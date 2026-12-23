@@ -1709,6 +1709,32 @@ fn continue_keeps_saved_rows_until_current_core_results_arrive() {
     );
     assert!(c.window().get_view().summary.contains("2 attachments"));
     assert!(c.window().get_view().summary.contains("saved"));
+    let target = root.path().join("batch.jsonl");
+    c.start_export(target.clone());
+    pump(&c, || !c.is_busy());
+    let bytes = fs::read(target).unwrap();
+    eml_protocol::records::validate_batch(&bytes).unwrap();
+    let runs: Vec<_> = bytes
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .filter_map(
+            |line| match eml_protocol::records::decode_record(line).unwrap() {
+                eml_protocol::records::EventRecord::Start(start) => {
+                    Some((start.run.ordinal, start.run.kind))
+                }
+                _ => None,
+            },
+        )
+        .collect();
+    use eml_protocol::RunKind;
+    assert_eq!(
+        runs,
+        [
+            (1, RunKind::Check),
+            (2, RunKind::Create),
+            (3, RunKind::Continue)
+        ]
+    );
 }
 #[test]
 fn refused_and_ready_sizes_render_from_the_same_projection_at_both_widths() {
@@ -2462,7 +2488,8 @@ fn saved_check_or_stopped_report_does_not_cover_finished_create() {
         c.start_export(report.clone());
         pump(&c, || !c.is_busy());
         let prior = fs::read_to_string(report).unwrap();
-        assert_eq!(prior.contains("\"check\":true"), !stopped);
+        assert!(prior.contains("\"check\":true"));
+        assert_eq!(prior.contains("\"kind\":\"create\""), stopped);
         if stopped {
             assert!(prior.contains("\"interrupted\":true"));
         }
@@ -2671,7 +2698,11 @@ fn reset_guards_unsaved_check_done_and_stopped_report_bytes() {
         assert_eq!(ui.get_view().state, BatchState::Empty);
         let saved = fs::read_to_string(report).unwrap();
         assert!(saved.contains("one.eml") && !saved.contains("later.eml"));
-        assert_eq!(saved.contains("\"check\":true"), state == BatchState::Ready);
+        assert!(saved.contains("\"check\":true"));
+        assert_eq!(
+            saved.contains("\"kind\":\"create\""),
+            state != BatchState::Ready
+        );
         assert_eq!(
             saved.contains("\"interrupted\":true"),
             state == BatchState::Stopped

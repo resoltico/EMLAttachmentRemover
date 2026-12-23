@@ -116,7 +116,10 @@ fn a_continue_rejection_keeps_the_stopped_capture_during_a_new_check() {
         assert!(batch.start().is_none());
         stopped_generation
     };
-    assert_eq!(c.settled_report(), Some((generation, stopped)));
+    let runtime = c.runtime.borrow();
+    let capture = runtime.batch.exportable_report().unwrap();
+    assert_eq!(capture.generation, generation);
+    assert_eq!(capture.bytes, &stopped);
 }
 
 #[test]

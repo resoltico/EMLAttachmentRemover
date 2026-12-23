@@ -444,8 +444,8 @@ fn unobserved_replacement_does_not_reuse_the_preview_notice() {
     item.kept.push(eml_core::KeptPart {
         section: "2".into(),
         content_type: "image/png".into(),
-        filename: Some("logo.png".into()),
-        encoded_bytes: 64,
+        filename: Some(eml_core::Filename::from("display-image.png")),
+        encoded_bytes: 300,
         reason: eml_core::KeepReason::Referenced,
     });
     item.kept_count = 1;
@@ -457,14 +457,11 @@ fn unobserved_replacement_does_not_reuse_the_preview_notice() {
         copy: None,
         historical: false,
     };
-    assert!(
-        row.details()
-            .contains("Kept: logo.png (shown in the message)")
-    );
+    assert!(row.details().contains("display-image.png"));
     row.status = RowStatus::Settled(Outcome::Unknown);
     let text = row.details();
     assert!(text.contains(Outcome::Unknown.explanation()));
-    assert!(!text.contains("Kept: logo.png (shown in the message)"));
+    assert!(!text.contains("display-image.png"));
 }
 #[test]
 fn row_size_and_missing_wording_stay_independent_of_protocol() {
@@ -937,24 +934,37 @@ fn preview_headline_distinguishes_partial_known_count_from_no_observation() {
 
 #[test]
 fn document_ingress_confirms_an_admissible_replacement_of_an_unsaved_report() {
+    use std::time::{Duration, Instant};
     i_slint_backend_testing::init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let incoming = root.path().join("new.eml");
-    let completed = view(
-        vec![observation(Outcome::CopySaved, root.path(), "old.eml")],
-        Kind::Create,
-    );
-    completed
-        .runtime
-        .borrow_mut()
-        .batch
-        .create
-        .as_mut()
+    let old = root.path().join("old.eml");
+    std::fs::write(
+        &old,
+        include_bytes!("../../../../tests/contract/mime/inputs/01-gmail-attachment.eml"),
+    )
+    .unwrap();
+    let launch = || {
+        crate::DesktopController::new(
+            eml_core::run,
+            root.path().to_owned(),
+            crate::preferences::Preferences::load(root.path().join("settings")),
+        )
         .unwrap()
-        .completion
-        .as_mut()
-        .unwrap()
-        .capture = ReportCapture::Complete(Arc::from(b"synthetic report\n".as_slice()));
+    };
+    let settle = |controller: &crate::DesktopController| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while controller.is_busy() {
+            assert!(Instant::now() < deadline);
+            controller.tick();
+            std::thread::yield_now();
+        }
+    };
+    let completed = launch();
+    completed.stage(vec![old.clone()]).unwrap();
+    settle(&completed);
+    completed.start_selection();
+    settle(&completed);
     completed.open_documents(Vec::new());
     assert!(!completed.ui.get_view().confirm_ingress);
     completed.runtime.borrow_mut().quit = true;
@@ -964,21 +974,9 @@ fn document_ingress_confirms_an_admissible_replacement_of_an_unsaved_report() {
     completed.open_documents(vec![incoming.clone()]);
     assert!(completed.ui.get_view().confirm_ingress);
 
-    let checked = view(
-        vec![observation(Outcome::Ready, root.path(), "old.eml")],
-        Kind::Check,
-    );
-    checked
-        .runtime
-        .borrow_mut()
-        .batch
-        .check
-        .as_mut()
-        .unwrap()
-        .completion
-        .as_mut()
-        .unwrap()
-        .capture = ReportCapture::Complete(Arc::from(b"synthetic check\n".as_slice()));
+    let checked = launch();
+    checked.stage(vec![old]).unwrap();
+    settle(&checked);
     checked.open_documents(vec![incoming.clone()]);
     assert!(checked.ui.get_view().confirm_ingress);
     assert!(!checked.runtime.borrow().batch.inputs.contains(&incoming));
@@ -1251,6 +1249,11 @@ fn stopped_report_survives_destination_recovery_until_a_new_create() {
         WorkerRun::spawn(
             request,
             RunControl::default(),
+            RunDescriptor {
+                kind: RunKind::Create,
+                ordinal: 2,
+            },
+            eml_protocol::MAX_RUN_BYTES,
             move |request, control, sink| {
                 let GuardedRun::Executed(execution) = eml_core::run_reviewed(
                     request,
@@ -1301,10 +1304,16 @@ fn stopped_report_survives_destination_recovery_until_a_new_create() {
         settle();
         assert!(ui.get_view().can_start);
         assert!(ui.get_view().footer_notice.contains("stopped"));
-        assert_eq!(
-            c.settled_report(),
-            Some((stopped.generation, stopped.jsonl.clone()))
-        );
+        let (generation, updated) = c.settled_report().unwrap();
+        assert!(generation > stopped.generation);
+        eml_protocol::records::validate_batch(&updated).unwrap();
+        let stopped_runs = stopped
+            .jsonl
+            .splitn(2, |byte| *byte == b'\n')
+            .nth(1)
+            .unwrap();
+        let updated_runs = updated.splitn(2, |byte| *byte == b'\n').nth(1).unwrap();
+        assert!(updated_runs.starts_with(stopped_runs));
     }
     assert_eq!(fs::read_dir(&alternate).unwrap().count(), 0);
 
@@ -1312,12 +1321,10 @@ fn stopped_report_survives_destination_recovery_until_a_new_create() {
     assert!(ui.get_view().confirm_ingress);
     ui.invoke_cancel_ingress();
     let exported = root.join("stopped.jsonl");
+    let (_, expected) = c.settled_report().unwrap();
     c.start_export(exported.clone());
     settle();
-    assert_eq!(
-        fs::read(exported).unwrap().as_slice(),
-        stopped.jsonl.as_ref()
-    );
+    assert_eq!(fs::read(exported).unwrap().as_slice(), expected.as_ref());
 
     c.set_destination(Some(alternate.clone()));
     settle();

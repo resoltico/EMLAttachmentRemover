@@ -157,13 +157,17 @@ pub enum BatchRunKind {
 }
 
 /// An independently completed typed run in replay order.
-pub struct RecordedRun {
+pub struct RecordedRun<C> {
     /// One-based position in the report.
     pub ordinal: u32,
-    /// The phase requested for this run.
+    /// Phase at the time the run was scheduled.
     pub kind: BatchRunKind,
+    /// Immutable generation of the observed run.
+    pub generation: u64,
     /// Its accepted typed observations.
     pub record: RunRecordHandle,
+    /// Capture supplied by the interface for this complete run.
+    pub capture: Capture<C>,
 }
 
 /// Interface-thread handle shared between a batch slot and the event receiver.

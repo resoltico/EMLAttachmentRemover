@@ -327,10 +327,7 @@ impl DesktopController {
         };
         let result = runtime.preferences.set_destination(destination);
         runtime.presentation.reset();
-        let retained_report = runtime
-            .batch
-            .exportable_report()
-            .map(|report| report.generation);
+        let retained_report = report_export::exportable_generation(&runtime.batch);
         drop(runtime);
         self.changed(retained_report);
         self.effect(effect);
@@ -382,17 +379,20 @@ impl DesktopController {
         self.refresh();
     }
     fn start_pending(&self) {
-        self.start_pending_with_ticket(|ticket| {
-            WorkerRun::from_ticket(ticket, self.runner.clone())
+        self.start_pending_with_ticket(|ticket, capture_bytes| {
+            WorkerRun::from_ticket(ticket, self.runner.clone(), capture_bytes)
         });
     }
 
     #[cfg(test)]
     fn start_pending_with(&self, launch: impl FnOnce(RunRequest) -> io::Result<WorkerRun>) {
-        self.start_pending_with_ticket(|ticket| launch(ticket.request));
+        self.start_pending_with_ticket(|ticket, _| launch(ticket.request));
     }
 
-    fn start_pending_with_ticket(&self, launch: impl FnOnce(RunTicket) -> io::Result<WorkerRun>) {
+    fn start_pending_with_ticket(
+        &self,
+        launch: impl FnOnce(RunTicket, usize) -> io::Result<WorkerRun>,
+    ) {
         let mut runtime = self.runtime.borrow_mut();
         if runtime.quitting
             || (runtime.batch.pending == Some(Kind::Check) && runtime.retired_check.is_some())
@@ -404,7 +404,11 @@ impl DesktopController {
         };
         let result = ticket
             .map_err(|error| eml_core::InvalidRequest::Paths(error).into_failure())
-            .and_then(|ticket| launch(ticket).map_err(eml_core::OperationFailure::delivery));
+            .and_then(|ticket| {
+                let capture_bytes =
+                    report_export::remaining_report_bytes(&runtime.batch, ticket.report_ordinal);
+                launch(ticket, capture_bytes).map_err(eml_core::OperationFailure::delivery)
+            });
         match result {
             Ok(worker) => {
                 runtime.batch.slot_mut(kind).unwrap().report = Some(worker.report().clone());
@@ -654,7 +658,7 @@ impl DesktopController {
         {
             return;
         }
-        let Some((generation, _)) = self.settled_report() else {
+        let Some(generation) = self.settled_report_generation() else {
             return;
         };
         let approved = {

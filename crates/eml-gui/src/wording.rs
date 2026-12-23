@@ -387,3 +387,6 @@ pub(super) fn primary(state: State, full_batch: bool) -> &'static str {
 }
 
 pub(super) const PRIMARY_ACTION_FAILED: &str = "A primary batch action cannot contain new paths.";
+
+pub(super) const SESSION_KIND_MISMATCH: &str =
+    "The desktop worker received an unexpected session result.";

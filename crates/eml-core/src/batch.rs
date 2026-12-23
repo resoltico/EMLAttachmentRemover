@@ -107,6 +107,10 @@ pub struct RunTicket {
     pub control: RunControl,
     /// The latest reviewed plan for a guarded Create.
     pub approval: Option<Arc<crate::ReviewedPlan>>,
+    /// Phase exposed to report adapters.
+    pub report_kind: BatchRunKind,
+    /// One-based position if this run reaches a complete report.
+    pub report_ordinal: u32,
 }
 #[derive(Default)]
 /// Selection, review, run sequencing, and retained reports.
@@ -139,7 +143,7 @@ pub struct Batch<C = ()> {
     saved_copies: std::collections::BTreeMap<PathBuf, crate::SettledItem>,
     revision: u64,
     working_directory: Option<PathBuf>,
-    completed_runs: Vec<RecordedRun>,
+    completed_runs: Vec<RecordedRun<C>>,
     recorded_bytes: usize,
     report_exhausted: bool,
 }
@@ -258,6 +262,8 @@ impl<C> Batch<C> {
                 .expect("started batch has control")
                 .clone(),
             approval,
+            report_kind: self.report_kind(kind),
+            report_ordinal: self.next_report_ordinal(),
         });
         Some((kind, generation, ticket))
     }
@@ -278,7 +284,7 @@ impl<C> Batch<C> {
     }
 
     /// Complete typed runs eligible to be serialized in order.
-    pub fn report_runs(&self) -> &[RecordedRun] {
+    pub fn report_runs(&self) -> &[RecordedRun<C>] {
         &self.completed_runs
     }
 
@@ -287,7 +293,22 @@ impl<C> Batch<C> {
         self.report_exhausted
     }
 
-    fn retain_run(&mut self, kind: Kind, completion: &Completion<C>) {
+    fn report_kind(&self, kind: Kind) -> BatchRunKind {
+        match kind {
+            Kind::Check => BatchRunKind::Check,
+            Kind::Create if self.continuing => BatchRunKind::Continue,
+            Kind::Create => BatchRunKind::Create,
+        }
+    }
+
+    fn next_report_ordinal(&self) -> u32 {
+        u32::try_from(self.completed_runs.len() + 1).expect("batch run bound fits u32")
+    }
+
+    fn retain_run(&mut self, kind: Kind, generation: u64, completion: &Completion<C>)
+    where
+        C: Clone,
+    {
         if self.report_exhausted
             || !matches!(completion.state, RunState::Completed | RunState::Stopped)
         {
@@ -304,16 +325,12 @@ impl<C> Batch<C> {
             self.recorded_bytes = 0;
             return;
         }
-        let kind = match kind {
-            Kind::Check => BatchRunKind::Check,
-            Kind::Create if self.continuing => BatchRunKind::Continue,
-            Kind::Create => BatchRunKind::Create,
-        };
         self.completed_runs.push(RecordedRun {
-            ordinal: u32::try_from(self.completed_runs.len() + 1)
-                .expect("batch run bound fits u32"),
-            kind,
+            ordinal: self.next_report_ordinal(),
+            kind: self.report_kind(kind),
+            generation,
             record: completion.report.clone(),
+            capture: completion.capture.clone(),
         });
         self.recorded_bytes = charged;
     }
@@ -621,20 +638,17 @@ impl<C> Batch<C> {
     }
 
     /// Accept the matching generation’s terminal observation.
-    pub fn settle(
-        &mut self,
-        kind: Kind,
-        generation: u64,
-        completion: Completion<C>,
-        stopped: bool,
-    ) {
+    pub fn settle(&mut self, kind: Kind, generation: u64, completion: Completion<C>, stopped: bool)
+    where
+        C: Clone,
+    {
         if self.active != Some((kind, generation)) {
             return;
         }
         self.touch();
         self.active = None;
         self.control = None;
-        self.retain_run(kind, &completion);
+        self.retain_run(kind, generation, &completion);
         let before_inventory = completion
             .report
             .with_report(|report| report.start().is_none());

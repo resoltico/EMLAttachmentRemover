@@ -697,7 +697,7 @@ impl crate::DesktopController {
             .map(|pending| {
                 wording::report_decision(
                     pending.generation,
-                    report.as_ref().map(|report| report.generation),
+                    crate::report_export::exportable_generation(&r.batch),
                 )
             })
             .unwrap_or_default();
@@ -742,7 +742,9 @@ impl crate::DesktopController {
                 .filter(|(_, at)| now_ms().saturating_sub(*at) < 6000)
                 .map_or_else(
                     || {
-                        if state != State::Empty
+                        if crate::report_export::capture_failed(&r.batch) {
+                            eml_core::catalog::REPORT_CAPTURE_FAILED.to_owned()
+                        } else if state != State::Empty
                             && r.preferences.status() == SettingsStatus::Unsaved
                         {
                             wording::SETTINGS_UNSAVED.to_owned()

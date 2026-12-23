@@ -1,6 +1,6 @@
 //! Exported wire bytes are checked at the wire boundary, never used to build rows.
 use super::*;
-use eml_protocol::records::{self, EventRecord, ItemStatus};
+use eml_protocol::records::{self, EventRecord, ItemOutcomeRecord};
 use slint::Model;
 fn exported(c: &DesktopController, root: &Path, name: &str) -> Vec<u8> {
     let path = root.join(name);
@@ -48,143 +48,123 @@ fn report_uses_current_protocol_from_real_core() {
                 "created.jsonl"
             },
         );
-        assert_eq!(bytes.last(), Some(&b'\n'));
-        let records: Vec<_> = bytes
+        records::validate_batch(&bytes).unwrap();
+        let events: Vec<_> = bytes
             .split(|b| *b == b'\n')
-            .filter(|l| !l.is_empty())
-            .map(|l| records::decode_record(l).expect("protocol-4 record"))
+            .filter(|line| !line.is_empty())
+            .map(|line| records::decode_record(line).unwrap())
             .collect();
-        assert_eq!(records.len(), 5);
-        let EventRecord::Start(start) = &records[0] else {
-            panic!("start record must be first")
+        let EventRecord::Batch(batch) = &events[0] else {
+            panic!("batch header required")
         };
-        assert_eq!(start.protocol, 4);
-        assert_eq!(start.program, "emlattachmentremover");
-        assert_eq!(start.version, eml_core::product::VERSION);
+        assert_eq!(batch.protocol, 3);
+        assert_eq!(batch.program, "emlattachmentremover");
+        assert_eq!(batch.version, eml_core::product::VERSION);
+        assert_eq!(batch.runs, 2);
+        let EventRecord::Start(check) = &events[1] else {
+            panic!("Check start required")
+        };
+        assert!(check.check);
+        assert_eq!(check.run.kind, records::RunKind::Check);
+        let EventRecord::Start(start) = &events[6] else {
+            panic!("Create start required")
+        };
         assert_eq!(start.total, 3);
         assert!(!start.check);
-        for record in &records[1..4] {
-            let EventRecord::Item(item) = record else {
+        assert_eq!(start.run.kind, records::RunKind::Create);
+        assert_eq!(start.run.ordinal, 2);
+        for event in &events[7..10] {
+            let EventRecord::Item(item) = event else {
                 panic!("terminal item required")
             };
             let source = item.source.native_absolute_path().unwrap();
             let name = source.file_name().unwrap();
-            if name == "plain.eml" {
-                assert_eq!(item.status, ItemStatus::NoChange);
-                assert_eq!(item.source_bytes.value(), Some(&(PLAIN.len() as u64)));
-                assert!(item.destination.value().is_none());
-                assert!(item.copy_bytes.value().is_none());
-                assert!(item.net_reduction_bytes.value().is_none());
-                assert!(!item.retention.value().unwrap().opaque_root);
-                assert!(item.existing_observation.value().is_none());
-                assert!(item.removed.is_empty());
-                assert_eq!(item.publication.state, records::Publication::NotPublished);
-                assert_eq!(
-                    item.publication.file_sync.state,
-                    records::Synchronization::NotAttempted
-                );
-                continue;
-            }
-            let expected = contract_item(if name == "bad.eml" {
-                "prepublication-failure"
-            } else if existing {
-                "up-to-date-attachment"
-            } else {
-                "created-attachment"
-            });
-            assert_eq!(item.status, expected.status);
-            assert_eq!(item.source_bytes.value(), expected.source_bytes.value());
-            assert_eq!(item.copy_bytes.value(), expected.copy_bytes.value());
-            assert_eq!(item.removed.len(), expected.removed.len());
-            assert_eq!(item.stripped_fields, expected.stripped_fields);
-            for (actual, want) in item.removed.iter().zip(expected.removed) {
+            let expected = match name.to_str() {
+                Some("plain.eml") => {
+                    let ItemOutcomeRecord::NoChange(no_change) = &item.outcome else {
+                        panic!("plain message must need no change")
+                    };
+                    assert_eq!(no_change.source_bytes, PLAIN.len() as u64);
+                    continue;
+                }
+                Some("bad.eml") => {
+                    let ItemOutcomeRecord::Refused(failure) = &item.outcome else {
+                        panic!("non-email must be refused")
+                    };
+                    assert_eq!(failure.error.code, "MALFORMED");
+                    assert_eq!(failure.error.phase, eml_core::ErrorPhase::Prepare);
+                    continue;
+                }
+                _ if existing => contract_item("up-to-date-attachment"),
+                _ => contract_item("created-attachment"),
+            };
+            let copy = item.outcome.copy().unwrap();
+            let expected_copy = expected.outcome.copy().unwrap();
+            assert_eq!(copy.source_bytes, expected_copy.source_bytes);
+            assert_eq!(copy.copy_bytes, expected_copy.copy_bytes);
+            assert_eq!(copy.size_change_bytes, expected_copy.size_change_bytes);
+            assert_eq!(copy.stripped_fields, expected_copy.stripped_fields);
+            assert_eq!(copy.removed.len(), expected_copy.removed.len());
+            for (actual, want) in copy.removed.iter().zip(&expected_copy.removed) {
                 assert_eq!(actual.section, want.section);
                 assert_eq!(actual.content_type, want.content_type);
                 assert_eq!(actual.filename.value(), want.filename.value());
                 assert_eq!(actual.reason, want.reason);
-                assert_eq!(actual.bytes, want.bytes);
+                assert_eq!(actual.encoded_bytes, want.encoded_bytes);
             }
-            if item.status == ItemStatus::Failed {
-                assert_eq!(item.error.value().unwrap().code, "MALFORMED");
+            if existing {
+                let ItemOutcomeRecord::Verified(verified) = &item.outcome else {
+                    panic!("existing copy must be verified")
+                };
+                let observed = &verified.existing_observation;
+                assert!(observed.identity.value().is_some());
+                assert_eq!(observed.bytes_equal.value(), Some(&true));
+                assert!(observed.stable);
+                assert_eq!(observed.address, records::Address::Verified);
                 assert_eq!(
-                    item.error.value().unwrap().phase,
-                    eml_core::ErrorPhase::Prepare
+                    observed.file_sync.state,
+                    records::Synchronization::NotAttempted
+                );
+                assert_eq!(observed.namespace_sync.required_edges, 0);
+                assert!(
+                    verified
+                        .destination
+                        .native_absolute_path()
+                        .unwrap()
+                        .is_file()
                 );
             } else {
-                let (address, file, namespace) = if existing {
-                    let observed = item.existing_observation.value().unwrap();
-                    assert!(observed.identity.value().is_some());
-                    assert_eq!(observed.bytes_equal.value(), Some(&true));
-                    assert!(observed.stable);
-                    (
-                        observed.address,
-                        &observed.file_sync,
-                        &observed.namespace_sync,
-                    )
-                } else {
-                    let published = &item.publication;
-                    assert_eq!(published.state, records::Publication::Published);
-                    assert!(published.candidate_identity.value().is_some());
-                    assert!(matches!(
-                        published.cleanup.state,
-                        records::Cleanup::Complete | records::Cleanup::NotNeeded
-                    ));
-                    assert!(published.cleanup.native_code.value().is_none());
-                    assert!(published.cleanup.residual_name.value().is_none());
-                    (
-                        published.address,
-                        &published.file_sync,
-                        &published.namespace_sync,
-                    )
+                let ItemOutcomeRecord::Created(created) = &item.outcome else {
+                    panic!("new copy must be created")
                 };
-                assert_eq!(address, records::Address::Verified);
-                for (method, state, code) in [
-                    (file.method, file.state, file.native_code.value()),
-                    (
-                        namespace.method,
-                        namespace.state,
-                        namespace.native_code.value(),
-                    ),
-                ] {
-                    if existing {
-                        assert_eq!(state, records::Synchronization::NotAttempted);
-                        assert_eq!(method, records::SynchronizationMethod::NotRequested);
-                        assert!(code.is_none());
-                        continue;
-                    }
-                    assert_eq!(state, records::Synchronization::Succeeded);
-                    match method {
-                        records::SynchronizationMethod::NotRequested => {
-                            panic!("synchronization was required")
-                        }
-                        records::SynchronizationMethod::FsyncFullfsyncUnsupported => {
-                            assert!(matches!(code, Some(22 | 45 | 102)))
-                        }
-                        _ => assert!(code.is_none()),
-                    }
-                }
-                if existing {
-                    assert_eq!(namespace.required_edges, 0);
-                } else {
-                    assert!(namespace.required_edges > 0 && namespace.required_edges <= 513);
-                }
-                assert_eq!(namespace.completed_edges, namespace.required_edges);
-                assert!(namespace.failed_edge_index.value().is_none());
+                let saved = &created.publication;
+                assert!(saved.candidate_identity.value().is_some());
+                assert_eq!(saved.address, records::Address::Verified);
+                assert_eq!(saved.file_sync.state, records::Synchronization::Succeeded);
+                assert_eq!(
+                    saved.namespace_sync.state,
+                    records::Synchronization::Succeeded
+                );
+                assert!(saved.namespace_sync.required_edges > 0);
+                assert_eq!(
+                    saved.namespace_sync.completed_edges,
+                    saved.namespace_sync.required_edges
+                );
+                assert!(saved.namespace_sync.failed_edge_index.value().is_none());
                 assert!(
-                    item.destination
-                        .value()
-                        .unwrap()
+                    created
+                        .destination
                         .native_absolute_path()
                         .unwrap()
                         .is_file()
                 );
             }
         }
-        let EventRecord::Summary(summary) = records.last().unwrap() else {
-            panic!("summary record required")
+        let EventRecord::Summary(summary) = events.last().unwrap() else {
+            panic!("summary required")
         };
-        assert_eq!(summary.counts.created, if existing { 0 } else { 1 });
-        assert_eq!(summary.counts.up_to_date, if existing { 1 } else { 0 });
+        assert_eq!(summary.counts.created, u32::from(!existing));
+        assert_eq!(summary.counts.verified, u32::from(existing));
         assert_eq!(summary.counts.no_change, 1);
         assert_eq!(summary.counts.failed, 1);
         assert_eq!(summary.counts.not_processed, 0);
@@ -312,7 +292,9 @@ fn all_no_change_preview_finishes_without_offering_create_and_can_save_report() 
         .filter(|line| !line.is_empty())
         .map(|line| records::decode_record(line).unwrap())
         .collect();
+    records::validate_batch(&bytes).unwrap();
     let [
+        EventRecord::Batch(batch),
         EventRecord::Start(start),
         EventRecord::Item(item),
         EventRecord::Summary(summary),
@@ -320,9 +302,10 @@ fn all_no_change_preview_finishes_without_offering_create_and_can_save_report() 
     else {
         panic!("expected settled preview")
     };
+    assert_eq!(batch.runs, 1);
     assert!(start.check);
-    assert_eq!(item.status, ItemStatus::NoChange);
-    assert!(item.destination.value().is_none());
+    assert_eq!(start.run.kind, records::RunKind::Check);
+    assert!(matches!(item.outcome, ItemOutcomeRecord::NoChange(_)));
     assert_eq!(summary.counts.no_change, 1);
     assert_eq!(summary.result, records::ResultValue::Success);
     assert!(!dir.path().join("clean.attachments-removed.eml").exists());

@@ -980,7 +980,10 @@ fn gui_protocol_imports_are_only_report_output() {
                 [
                     "eml_protocol::JsonSink",
                     "eml_protocol::BoundedEventBuffer",
-                    "eml_protocol::MAX_RUN_BYTES"
+                    "eml_protocol::MAX_RUN_BYTES",
+                    "eml_protocol::RunDescriptor",
+                    "eml_protocol::RunKind",
+                    "eml_protocol::write_batch_header"
                 ]
                 .contains(&name.as_str()),
                 "GUI imports non-output protocol item in {}: {name}",

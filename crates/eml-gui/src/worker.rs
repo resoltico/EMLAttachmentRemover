@@ -2,9 +2,9 @@
 use eml_core::{
     Event, EventSink, InvalidRequest, OperationFailure, RunControl, RunOutcome, RunRequest,
     SettledItem,
-    batch::{BatchEvent, RunTicket},
+    batch::{BatchEvent, BatchRunKind, RunTicket},
 };
-use eml_protocol::{BoundedEventBuffer, JsonSink};
+use eml_protocol::{BoundedEventBuffer, JsonSink, RunDescriptor, RunKind};
 use std::{
     io,
     sync::{Arc, mpsc},
@@ -79,9 +79,16 @@ pub(super) struct WorkerRun {
 impl WorkerRun {
     #[cfg(test)]
     pub(super) fn start(runner: Arc<Runner>, request: RunRequest) -> io::Result<Self> {
+        let kind = if request.mode == eml_core::RunMode::Check {
+            RunKind::Check
+        } else {
+            RunKind::Create
+        };
         Self::spawn(
             request,
             RunControl::default(),
+            RunDescriptor { kind, ordinal: 1 },
+            eml_protocol::MAX_RUN_BYTES,
             move |request, control, sink| {
                 runner(request, control, sink)
                     .map(|outcome| NativeResult::Ran(Box::new(outcome), None))
@@ -89,42 +96,78 @@ impl WorkerRun {
         )
     }
 
-    pub(super) fn from_ticket(ticket: RunTicket, runner: Option<Arc<Runner>>) -> io::Result<Self> {
+    pub(super) fn from_ticket(
+        ticket: RunTicket,
+        runner: Option<Arc<Runner>>,
+        capture_bytes: usize,
+    ) -> io::Result<Self> {
         let RunTicket {
             request,
             control,
             approval,
+            report_kind,
+            report_ordinal,
         } = ticket;
-        Self::spawn(request, control, move |request, control, sink| {
-            if let Some(runner) = runner {
-                return runner(request, control, sink)
-                    .map(|outcome| NativeResult::Ran(Box::new(outcome), None));
-            }
-            if request.mode == eml_core::RunMode::Check {
-                let (outcome, review) = eml_core::check_review(request, control, sink)?;
-                return Ok(NativeResult::Ran(Box::new(outcome), review.map(Arc::new)));
-            }
-            let Some(approval) = approval else {
-                return Ok(NativeResult::ReviewRequired(None));
-            };
-            Ok(
-                match eml_core::run_reviewed(request, &approval, control, sink)? {
-                    eml_core::GuardedRun::Executed(execution) => {
-                        let (outcome, approval) = *execution;
-                        NativeResult::Ran(Box::new(outcome), Some(Arc::new(approval)))
+        let descriptor = RunDescriptor {
+            kind: match report_kind {
+                BatchRunKind::Check => RunKind::Check,
+                BatchRunKind::Create => RunKind::Create,
+                BatchRunKind::Continue => RunKind::Continue,
+            },
+            ordinal: report_ordinal,
+        };
+        Self::spawn(
+            request,
+            control,
+            descriptor,
+            capture_bytes,
+            move |request, control, sink| {
+                if let Some(runner) = runner {
+                    return runner(request, control, sink)
+                        .map(|outcome| NativeResult::Ran(Box::new(outcome), None));
+                }
+                let operation = if request.mode == eml_core::RunMode::Check {
+                    eml_core::SessionRequest::Check(request)
+                } else {
+                    let Some(approval) = approval.as_ref() else {
+                        return Ok(NativeResult::ReviewRequired(None));
+                    };
+                    eml_core::SessionRequest::Reviewed {
+                        request,
+                        approved: approval,
                     }
-                    eml_core::GuardedRun::ReviewRequired(failure) => {
-                        NativeResult::ReviewRequired(failure)
-                    }
-                    eml_core::GuardedRun::Interrupted => NativeResult::ReviewInterrupted,
-                },
-            )
-        })
+                };
+                Ok(
+                    match eml_core::Session::execute(operation, control, sink)? {
+                        eml_core::SessionResult::Check { outcome, approval } => {
+                            NativeResult::Ran(Box::new(outcome), approval.map(Arc::new))
+                        }
+                        eml_core::SessionResult::Reviewed(eml_core::GuardedRun::Executed(
+                            execution,
+                        )) => {
+                            let (outcome, approval) = *execution;
+                            NativeResult::Ran(Box::new(outcome), Some(Arc::new(approval)))
+                        }
+                        eml_core::SessionResult::Reviewed(
+                            eml_core::GuardedRun::ReviewRequired(failure),
+                        ) => NativeResult::ReviewRequired(failure),
+                        eml_core::SessionResult::Reviewed(eml_core::GuardedRun::Interrupted) => {
+                            NativeResult::ReviewInterrupted
+                        }
+                        eml_core::SessionResult::Run(_) => {
+                            unreachable!("{}", crate::wording::SESSION_KIND_MISMATCH)
+                        }
+                    },
+                )
+            },
+        )
     }
 
     fn spawn(
         request: RunRequest,
         control: RunControl,
+        descriptor: RunDescriptor,
+        capture_bytes: usize,
         runner: impl FnOnce(
             &RunRequest,
             &RunControl,
@@ -143,7 +186,7 @@ impl WorkerRun {
         let task = thread::Builder::new().name(name.into()).spawn(move || {
             let mut sink = RunSink {
                 sender,
-                json: Ok(JsonSink::capture()),
+                json: Ok(JsonSink::new(BoundedEventBuffer::new(capture_bytes)).for_run(descriptor)),
                 start_delivered: false,
                 summary_delivered: false,
             };
