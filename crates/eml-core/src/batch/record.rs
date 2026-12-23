@@ -121,6 +121,17 @@ impl RunRecord {
                         })
                 })
                 .sum::<usize>();
+            let kept = item
+                .kept
+                .iter()
+                .map(|part| {
+                    part.section.capacity()
+                        + part.content_type.capacity()
+                        + part.filename.as_ref().map_or(0, |name| {
+                            name.as_bytes().len() + std::mem::size_of_val(name.malformed_ranges())
+                        })
+                })
+                .sum::<usize>();
             total
                 + size_of_val(item)
                 + item.source.capacity()
@@ -128,6 +139,8 @@ impl RunRecord {
                 + item.section.as_ref().map_or(0, String::capacity)
                 + item.removed.capacity() * size_of::<crate::RemovedPart>()
                 + removed
+                + item.kept.capacity() * size_of::<crate::KeptPart>()
+                + kept
         })
     }
 }

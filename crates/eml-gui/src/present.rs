@@ -30,32 +30,7 @@ pub(super) trait RowPresentation {
     fn spoken_status(&self) -> &'static str;
     fn problem(&self) -> bool;
     fn explanation(&self) -> String;
-    fn notice(&self) -> String {
-        use eml_core::catalog::{Locale, Message};
-        if self.status != RowStatus::Settled(self.item.outcome()) {
-            return String::new();
-        }
-        let mut lines = Vec::new();
-        if self.item.attachments_kept {
-            lines.push(Message::AttachmentsKept.render(Locale::English));
-        }
-        for part in self.item.kept.iter().take(64) {
-            let name = part
-                .filename
-                .as_ref()
-                .map(eml_core::Filename::to_string_lossy);
-            let name =
-                eml_core::display::DisplayText::new(name.as_deref().unwrap_or(&part.content_type));
-            lines.push(
-                Message::Kept {
-                    name,
-                    reason: part.reason,
-                }
-                .render(Locale::English),
-            );
-        }
-        lines.join("\n")
-    }
+    fn notice(&self) -> String;
     fn visible_copy_bytes(&self) -> Option<u64>;
     fn size_text(&self) -> String;
     fn details(&self) -> String;
@@ -109,14 +84,30 @@ impl RowPresentation for Row {
         lines.join("\n")
     }
     fn notice(&self) -> String {
-        if self.status == RowStatus::Settled(self.item.outcome())
-            && let Some(retention) = self.item.retention
-        {
-            return eml_core::catalog::retention_notices(retention)
-                .collect::<Vec<_>>()
-                .join("\n");
+        use eml_core::catalog::{Locale, Message};
+        if self.status != RowStatus::Settled(self.item.outcome()) {
+            return String::new();
         }
-        String::new()
+        let mut lines = Vec::new();
+        if self.item.attachments_kept {
+            lines.push(Message::AttachmentsKept.render(Locale::English));
+        }
+        for part in self.item.kept.iter().take(64) {
+            let name = part
+                .filename
+                .as_ref()
+                .map(eml_core::Filename::to_string_lossy);
+            let name =
+                eml_core::display::DisplayText::new(name.as_deref().unwrap_or(&part.content_type));
+            lines.push(
+                Message::Kept {
+                    name,
+                    reason: part.reason,
+                }
+                .render(Locale::English),
+            );
+        }
+        lines.join("\n")
     }
     fn visible_copy_bytes(&self) -> Option<u64> {
         if self.item.removal_count > 0

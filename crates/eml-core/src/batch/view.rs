@@ -319,7 +319,11 @@ fn banner<C>(batch: &Batch<C>) -> String {
         };
     }
     if let Some(error) = run_failure(batch) {
-        return error.explanation();
+        return if batch.create.is_none() {
+            error.check_explanation()
+        } else {
+            error.explanation()
+        };
     }
     if slot
         .completion
