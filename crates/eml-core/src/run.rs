@@ -943,11 +943,11 @@ fn run_collected(
     emit_summary(&mut outcome, control, sink);
     match review {
         Review::Check(cohort) => {
-            if complete_review(&plan, &outcome) {
-                if let Some(cohort_facts) = context.reviewed.take() {
-                    checked.cohort = cohort_facts;
-                    **cohort = Some(checked);
-                }
+            if complete_review(&plan, &outcome)
+                && let Some(cohort_facts) = context.reviewed.take()
+            {
+                checked.cohort = cohort_facts;
+                **cohort = Some(checked);
             }
         }
         Review::Guard { state, .. } => {

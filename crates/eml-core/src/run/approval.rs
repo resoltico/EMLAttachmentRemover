@@ -672,7 +672,7 @@ mod tests {
             (item.error().code(), item.error().phase()),
             (ErrorCode::AddressChanged, ErrorPhase::Address)
         );
-        assert!(!item_touched_destination(&item));
+        assert!(!item_touched_destination(item));
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
     }
 }
