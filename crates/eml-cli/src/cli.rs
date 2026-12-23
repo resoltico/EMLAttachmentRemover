@@ -44,7 +44,7 @@ struct Arguments {
     /// Choose readable results or JSON lines.
     #[arg(long, value_enum, default_value = "human")]
     format: Format,
-    /// Stream all removal details as separate JSON records.
+    /// Stream bounded removal and kept-attachment details as separate JSON records.
     #[arg(long, requires = "format")]
     full_detail: bool,
     /// Read a JSON request from FILE, or from stdin with '-'.
