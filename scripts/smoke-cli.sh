@@ -73,12 +73,12 @@ def expectations(contract):
 
 def version_matches(release, version, revision=None):
     commit_id = r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?"
-    match = re.fullmatch(rf"emlattachmentremover {re.escape(version)}(?: \(({commit_id})\))?", release)
+    match = re.fullmatch(rf"emlattachmentremover {re.escape(version)} \(({commit_id}|unknown revision)\)", release)
     require(match,
             f"unexpected version output for workspace {version}: {release!r}")
     if revision:
         require(re.fullmatch(commit_id, revision), "EML_SOURCE_REVISION must be a full hexadecimal commit ID")
-        require(match[1] and match[1].lower() == revision.lower(),
+        require(match[1].lower() == revision.lower(),
                 f"expected source revision {revision}, observed {match[1]}")
 
 
@@ -390,7 +390,10 @@ def self_test(repo):
         version_matches(f"emlattachmentremover {version} ({'0' * 40})", version, "")
         rejects(lambda: version_matches(f"emlattachmentremover {version} ({'0' * 40})", version, revision),
                 "expected source revision")
-        rejects(lambda: version_matches(f"emlattachmentremover {version}", version, revision),
+        version_matches(f"emlattachmentremover {version} (unknown revision)", version)
+        rejects(lambda: version_matches(f"emlattachmentremover {version}", version),
+                "unexpected version output")
+        rejects(lambda: version_matches(f"emlattachmentremover {version} (unknown revision)", version, revision),
                 "expected source revision")
 
         marker = contract / "started"

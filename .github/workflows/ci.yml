@@ -6,6 +6,7 @@ on:
     branches: [main]
   merge_group:
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 defaults:
@@ -18,6 +19,33 @@ env:
   CARGO_TERM_COLOR: never
   EML_SOURCE_REVISION: ${{ github.sha }}
 jobs:
+  tier:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      full: ${{ steps.select.outputs.full }}
+      test_runners: ${{ steps.select.outputs.test_runners }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: select
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          full=true
+          if [[ "$EVENT" == pull_request ]]; then
+            full=$(bash scripts/ci-scope.sh tier "$BASE" "$HEAD")
+          fi
+          runners='"macos-15-intel","ubuntu-26.04","windows-2022"'
+          if [[ "$full" == true ]]; then
+            runners+=',"ubuntu-26.04-arm","windows-11-arm"'
+          fi
+          printf 'full=%s\ntest_runners=[%s]\n' "$full" "$runners" >> "$GITHUB_OUTPUT"
   lint:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -67,16 +95,11 @@ jobs:
             target
           key: ${{ steps.cache.outputs.cache-primary-key }}
   test:
+    needs: tier
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { runner: macos-15-intel }
-          - { runner: ubuntu-26.04 }
-          - { runner: ubuntu-26.04-arm }
-          # The desktop crates are Unix-only until a Windows GUI is designed.
-          - { runner: windows-2022 }
-          - { runner: windows-11-arm }
+        runner: ${{ fromJSON(needs.tier.outputs.test_runners) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
@@ -127,12 +150,43 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ steps.cache.outputs.cache-primary-key }}
+  linux-smoke:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    env:
+      TARGET_TRIPLE: x86_64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-install-${{ env.TARGET_TRIPLE }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'xtask/tools.toml') }}
+          restore-keys: cargo-install-${{ env.TARGET_TRIPLE }}-
+      - id: tools
+        run: cargo xtask tool-versions >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-about@${{ steps.tools.outputs.cargo_about }}
+      - name: Smoke the exact Linux CLI archive
+        run: |
+          rustup target add "$TARGET_TRIPLE"
+          cargo xtask dist --cli --target "$TARGET_TRIPLE" --out "$RUNNER_TEMP/dist"
+          bash scripts/smoke-linux-release.sh "$RUNNER_TEMP/dist" "$TARGET_TRIPLE" "$GITHUB_SHA" --cli-only
   app:
+    needs: tier
+    if: needs.tier.outputs.full == 'true'
     strategy:
       fail-fast: false
       matrix:
         target: [aarch64-apple-darwin, x86_64-apple-darwin]
-    runs-on: macos-26
+    # The static app archive checks work on Intel for either target. Native
+    # Apple Silicon execution remains covered by the release floor smoke.
+    runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -153,9 +207,8 @@ jobs:
         id: tools
         shell: bash
         run: cargo xtask tool-versions >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
-        with:
-          tool: cargo-about@${{ steps.tools.outputs.cargo_about }}
+      - name: Install pinned notices generator with its CLI feature on Intel Mac
+        run: cargo install --locked --version '${{ steps.tools.outputs.cargo_about }}' --features cli cargo-about
       - run: rustup target add ${{ matrix.target }}
       - run: cargo xtask dist --app --target ${{ matrix.target }} --out "$RUNNER_TEMP/dist"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -163,6 +216,7 @@ jobs:
           name: app-${{ matrix.target }}-${{ github.sha }}
           path: ${{ runner.temp }}/dist/*
           if-no-files-found: error
+          retention-days: 7
       - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -172,6 +226,8 @@ jobs:
             target
           key: ${{ steps.cache.outputs.cache-primary-key }}
   install:
+    needs: tier
+    if: needs.tier.outputs.full == 'true'
     name: CLI install (${{ matrix.runner }})
     strategy:
       fail-fast: false
@@ -250,6 +306,8 @@ jobs:
             target
           key: ${{ steps.cache.outputs.cache-primary-key }}
   source:
+    needs: tier
+    if: needs.tier.outputs.full == 'true'
     name: Verify Corresponding Source archive
     runs-on: ubuntu-26.04
     timeout-minutes: 20
@@ -265,17 +323,24 @@ jobs:
           name: corresponding-source
           path: ${{ runner.temp }}/source-dist/emlattachmentremover-source-*.tar.gz
           if-no-files-found: error
+          retention-days: 7
   ci-ok:
     if: always()
-    needs: [lint, test, app, install, source]
+    needs: [tier, lint, test, linux-smoke, app, install, source]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
-      - name: Require every job to succeed
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require each selected job to succeed
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          [ -n "$RESULTS" ] || { echo "No required job results were supplied"; exit 1; }
-          for result in $RESULTS; do
-            [ "$result" = success ] || { echo "a required job ended with: $result"; exit 1; }
-          done
+          FULL: ${{ needs.tier.outputs.full }}
+          TIER: ${{ needs.tier.result }}
+          LINT: ${{ needs.lint.result }}
+          TEST: ${{ needs.test.result }}
+          SMOKE: ${{ needs.linux-smoke.result }}
+          APP: ${{ needs.app.result }}
+          INSTALL: ${{ needs.install.result }}
+          SOURCE: ${{ needs.source.result }}
+        run: bash scripts/ci-scope.sh require "$FULL" "$TIER" "$LINT" "$TEST" "$SMOKE" "$APP" "$INSTALL" "$SOURCE"

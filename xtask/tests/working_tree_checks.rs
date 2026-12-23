@@ -4,7 +4,7 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::Command,
 };
 fn script(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -37,46 +37,75 @@ fn put(root: &Path, name: &str, text: &str) {
     fs::create_dir_all(p.parent().unwrap()).unwrap();
     fs::write(p, text).unwrap();
 }
-fn budget(root: &Path, reference: Option<&str>) -> Output {
-    let mut cmd = Command::new("bash");
-    cmd.arg(script("check-budget.sh")).current_dir(root);
-    if let Some(r) = reference {
-        cmd.arg(r);
-    }
-    cmd.output().unwrap()
-}
 #[test]
-fn budget_uses_dirty_untracked_and_deleted_inputs_but_can_measure_a_revision() {
+fn full_ci_uses_the_pr_merge_base_and_counts_removed_qualification_inputs() {
     let root = repository();
     let root = root.path();
-    put(root, "crates/product/src/lib.rs", &"product\n".repeat(20));
-    put(root, "tests/check.rs", "test\n");
+    put(root, "docs/guide.md", "Baseline docs.\n");
+    put(root, "xtask/tools.toml", "Baseline tools.\n");
     git(root, &["add", "."]);
     git(root, &["commit", "-qm", "baseline"]);
-    assert!(budget(root, None).status.success());
-    put(root, "tests/check.rs", &"test\n".repeat(21));
-    assert!(!budget(root, None).status.success());
-    assert!(budget(root, Some("HEAD")).status.success());
-    fs::remove_file(root.join("tests/check.rs")).unwrap();
-    assert!(budget(root, None).status.success());
-    put(root, "tests/untracked check.rs", &"test\n".repeat(20));
-    assert!(!budget(root, None).status.success());
-    fs::remove_file(root.join("tests/untracked check.rs")).unwrap();
-    put(root, "scripts/check.sh", &"shell\n".repeat(20));
-    assert!(!budget(root, None).status.success());
-    fs::remove_file(root.join("scripts/check.sh")).unwrap();
-    for path in [
-        "install/install.sh",
-        "install/install.ps1",
-        "install/check.py",
-        "install/analyzer.psd1",
-    ] {
-        put(root, path, &"installer\n".repeat(20));
-        assert!(!budget(root, None).status.success(), "{path}");
-        fs::remove_file(root.join(path)).unwrap();
-    }
-    assert!(!budget(root, Some("missing-ref")).status.success());
+    git(root, &["branch", "baseline"]);
+    git(root, &["switch", "-qc", "upstream"]);
+    put(root, "xtask/tools.toml", "Upstream tools.\n");
+    git(root, &["commit", "-qam", "upstream qualification change"]);
+    git(root, &["switch", "-qc", "topic", "baseline"]);
+    let tier = |base| {
+        Command::new("bash")
+            .arg(script("ci-scope.sh"))
+            .args(["tier", base, "HEAD"])
+            .current_dir(root)
+            .output()
+            .unwrap()
+    };
+    put(root, "docs/guide.md", "Revised docs.\n");
+    git(root, &["commit", "-qam", "docs change"]);
+    let docs = tier("upstream");
+    assert!(docs.status.success());
+    assert_eq!(docs.stdout, b"false\n");
+    git(root, &["mv", "xtask/tools.toml", "moved-tools.toml"]);
+    git(root, &["commit", "-qm", "move qualification input out"]);
+    let moved = tier("upstream");
+    assert!(moved.status.success());
+    assert_eq!(moved.stdout, b"true\n");
+    assert!(!tier("missing-revision").status.success());
 }
+
+#[test]
+fn ci_result_only_accepts_skipped_jobs_that_were_excluded_by_the_tier() {
+    let results = [
+        "success", "success", "success", "success", "success", "success", "success",
+    ];
+    let check = |full, jobs: &[&str]| {
+        Command::new("bash")
+            .arg(script("ci-scope.sh"))
+            .args(["require", full])
+            .args(jobs)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(check("true", &results));
+    assert!(!check("", &results));
+    assert!(!check("false", &results));
+    for (index, _) in results.iter().enumerate() {
+        let mut skipped = results;
+        skipped[index] = "skipped";
+        assert!(!check("true", &skipped));
+    }
+    let mut minimal = results;
+    minimal[4..].fill("skipped");
+    assert!(check("false", &minimal));
+    for (index, _) in minimal.iter().enumerate() {
+        let mut cancelled = minimal;
+        cancelled[index] = "cancelled";
+        assert!(!check("false", &cancelled));
+    }
+    minimal[0] = "failure";
+    assert!(!check("false", &minimal));
+}
+
 #[test]
 fn shell_lint_includes_new_files_and_fails_closed_on_listing_or_analyzer_failure() {
     let root = repository();
@@ -152,6 +181,135 @@ fn tool_pins_come_from_the_invoking_workspace_and_reject_multiline_values() {
         "[versions]\nactionlint=\"9.8.7\\nother=value\"\n",
     );
     assert!(!run().status.success());
+}
+
+#[test]
+fn plain_build_tracks_packed_worktree_revision_and_ignores_ancestor_git() {
+    let root = repository();
+    let root = root.path();
+    let package = "crates/revision-fixture";
+    put(
+        root,
+        "Cargo.toml",
+        "[workspace]\nmembers=[\"crates/revision-fixture\"]\nresolver=\"3\"\n",
+    );
+    put(
+        root,
+        &format!("{package}/Cargo.toml"),
+        "[package]\nname=\"revision-fixture\"\nversion=\"0.0.0\"\nedition=\"2024\"\n",
+    );
+    put(
+        root,
+        &format!("{package}/src/main.rs"),
+        "fn main() { print!(\"{}\", env!(\"EML_SOURCE_REVISION\")); }\n",
+    );
+    put(
+        root,
+        &format!("{package}/build.rs"),
+        include_str!("../../crates/eml-core/build.rs"),
+    );
+    put(
+        root,
+        &format!("{package}/build_input.rs"),
+        include_str!("../../crates/eml-core/build_input.rs"),
+    );
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "revision fixture"]);
+
+    let scratch = tempfile::tempdir().unwrap();
+    let linked = scratch.path().join("linked");
+    git(
+        root,
+        &[
+            "worktree",
+            "add",
+            "-qb",
+            "linked-test",
+            linked.to_str().unwrap(),
+        ],
+    );
+    git(root, &["pack-refs", "--all", "--prune"]);
+    assert!(!root.join(".git/refs/heads/linked-test").exists());
+
+    let commit = || {
+        let output = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&linked)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let reported = |directory: &Path, revision: Option<&str>| {
+        let mut cargo = Command::new("cargo");
+        cargo
+            .args(["run", "--quiet", "--offline"])
+            .current_dir(directory)
+            .env("CARGO_TARGET_DIR", scratch.path().join("artifacts"))
+            .env_remove("EML_SOURCE_REVISION");
+        if let Some(revision) = revision {
+            cargo.env("EML_SOURCE_REVISION", revision);
+        }
+        let output = cargo.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let first = commit();
+    assert_eq!(reported(&linked, None), first);
+    git(
+        &linked,
+        &["commit", "-qm", "advance linked ref", "--allow-empty"],
+    );
+    let second = commit();
+    assert_ne!(first, second);
+    assert_eq!(reported(&linked, None), second);
+    assert_eq!(reported(&linked, Some(&"a".repeat(40))), "a".repeat(40));
+
+    let extracted = root.join("extracted");
+    for path in [
+        "Cargo.toml",
+        &format!("{package}/Cargo.toml"),
+        &format!("{package}/src/main.rs"),
+        &format!("{package}/build.rs"),
+        &format!("{package}/build_input.rs"),
+    ] {
+        put(
+            &extracted,
+            path,
+            &fs::read_to_string(root.join(path)).unwrap(),
+        );
+    }
+    assert_eq!(reported(&extracted, None), "");
+}
+
+#[test]
+fn source_archive_lists_untracked_paths_on_separate_escaped_lines() {
+    let root = repository();
+    let root = root.path();
+    put(root, "Cargo.toml", "[workspace]\nresolver=\"3\"\n");
+    git(root, &["add", "Cargo.toml"]);
+    git(root, &["commit", "-qm", "source fixture"]);
+    put(root, "example-a", "");
+    put(root, "example-b\ncontinued", "");
+    let output = tempfile::tempdir().unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .args(["source", "--out"])
+        .arg(output.path())
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert_eq!(fs::read_dir(output.path()).unwrap().count(), 0);
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    assert!(!stderr.contains('\0'));
+    assert!(
+        stderr.ends_with("  \"example-a\"\n  \"example-b\\ncontinued\"\n"),
+        "{stderr}"
+    );
 }
 
 #[test]

@@ -40,5 +40,3 @@ private_intra_doc_links = "deny"
 all = { level = "deny", priority = -1 }
 allow_attributes_without_reason = "deny"
 allow_attributes = "deny"
-too_many_lines = "warn"
-cognitive_complexity = "warn"

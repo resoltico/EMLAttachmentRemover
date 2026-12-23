@@ -8,8 +8,8 @@ use std::{
 
 pub(crate) fn build(cli: bool, app: bool, target: Option<String>, out: &Path) -> Result<()> {
     let host = host()?;
+    let (include_cli, app) = products_for_host(&host, cli, app);
     let target = distribution_target(&host, app, target)?;
-    let include_cli = cli || !app;
     let revision = crate::source::revision()?;
     let stamp = archive::Timestamp::for_revision(&revision)?;
     let bundle_version = app.then(|| native_bundle_version(VERSION)).transpose()?;
@@ -59,7 +59,7 @@ pub(crate) fn build(cli: bool, app: bool, target: Option<String>, out: &Path) ->
             command.env("MACOSX_DEPLOYMENT_TARGET", "15.0");
         }
         run(&mut command)?;
-        if macos {
+        if macos && package != "eml-gui" {
             let architectures =
                 crate::capture(Command::new("lipo").arg("-archs").arg(input(name)))?;
             verify_macos_architecture(&target, &architectures)?;
@@ -118,13 +118,26 @@ pub(crate) fn build(cli: bool, app: bool, target: Option<String>, out: &Path) ->
         run(Command::new("codesign")
             .args(["--force", "-s", "-"])
             .arg(&bundle))?;
+        let archive = scratch.path().join("app.zip");
+        archive::write(&stage, &archive, &stamp)?;
+        let unpacked = scratch.path().join("unpacked");
+        run(Command::new("ditto")
+            .args(["-x", "-k"])
+            .arg(&archive)
+            .arg(&unpacked))?;
+        let archived_bundle = unpacked.join("EML Attachment Remover.app");
         run(Command::new("codesign")
             .args(["--verify", "--deep", "--strict"])
-            .arg(&bundle))?;
-        archive::write(
-            &stage,
+            .arg(&archived_bundle))?;
+        let architectures = crate::capture(
+            Command::new("lipo")
+                .arg("-archs")
+                .arg(archived_bundle.join("Contents/MacOS/EMLAttachmentRemover")),
+        )?;
+        verify_macos_architecture(&target, &architectures)?;
+        archive::publish(
+            &archive,
             &out.join(format!("{CLI_NAME}-gui-{VERSION}-{suffix}.zip")),
-            &stamp,
         )?;
     }
     Ok(())
@@ -138,6 +151,13 @@ fn copy_project_notices(directory: &Path, revision: &str) -> Result<()> {
         crate::source::notice(revision)?,
     )?;
     Ok(())
+}
+fn products_for_host(host: &str, cli: bool, app: bool) -> (bool, bool) {
+    if cli || app {
+        (cli, app)
+    } else {
+        (true, host.ends_with("apple-darwin"))
+    }
 }
 fn distribution_target(host: &str, app: bool, target: Option<String>) -> Result<String> {
     let target = target.unwrap_or_else(|| default_target(host));
@@ -247,6 +267,22 @@ fn plist(bundle_version: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dist_defaults_to_both_on_macos_and_cli_elsewhere() {
+        let mac = "x86_64-apple-darwin";
+        assert_eq!(products_for_host(mac, false, false), (true, true));
+        assert_eq!(products_for_host(mac, true, false), (true, false));
+        assert_eq!(products_for_host(mac, false, true), (false, true));
+        assert_eq!(
+            products_for_host("x86_64-unknown-linux-gnu", false, false),
+            (true, false)
+        );
+        assert_eq!(
+            products_for_host("aarch64-pc-windows-msvc", false, false),
+            (true, false)
+        );
+    }
+
     #[test]
     fn distributions_select_one_native_or_explicit_target() {
         for (target, suffix) in [

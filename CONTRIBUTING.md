@@ -15,9 +15,10 @@ must agree. Keep product code separate from transport and platform presentation.
 Install Rust with rustup and a native C/C++ linker. The compiler and components
 come from [rust-toolchain.toml](rust-toolchain.toml); rustup selects them when Cargo
 runs here. `EML_SOURCE_REVISION` optionally supplies a full 40/64-character commit
-ID; CI sets it from its checked-out revision. Without it, ordinary builds display
-only the workspace version. Distribution resolves and supplies HEAD for both
-frontends, using the optimized `dist` profile (see [release identity](docs/release.md)).
+ID. A plain build in a workspace checkout reports that checkout's commit. A
+build from source without Git reports `unknown revision` when no revision was
+supplied. Distribution resolves and supplies the source identity to both
+frontends, using the optimized `dist` profile. See [distribution and release](docs/release.md).
 On macOS, install Command Line Tools (`xcode-select --install`); full
 Xcode is unnecessary for builds. Linux development uses Ubuntu 26.04.
 Headless GUI development needs `pkg-config`, `libfontconfig1-dev` and
@@ -115,16 +116,19 @@ cargo xtask ci
 ```
 
 `cargo xtask ci` checks tool versions, formatting,
-dependency policy for the headless graph, macOS native renderers alone/together, the separate fuzz lockfile, workflows, shell scripts and the
-working-tree verification budget, installer body parity and installer source regressions;
-then runs Clippy and tests. On macOS it also builds separate signed Apple Silicon
-and Intel apps in a fresh temporary directory. On Linux it qualifies the musl
-CLI distribution. Structural complexity thresholds
-warn; other Clippy findings fail. Inline exceptions use `#[expect(..., reason = "...")]`.
+dependency policy for the headless graph, macOS native renderers, the separate
+fuzz lockfile, workflows, shell scripts, installer body parity and installer
+source regressions. It also runs Clippy with warnings denied and the workspace
+tests. On macOS it builds separate ad hoc signed Apple Silicon and Intel apps in
+a fresh temporary directory. On Linux it qualifies the musl CLI distribution. Inline exceptions use `#[expect(..., reason = "...")]`.
 
 `cargo xtask ci --rust-only` runs the native Clippy/test portion used by matrix
 jobs. On Windows CI it runs through an explicitly targeted MSVC xtask executable.
-Windows checks run on both native CPU architectures. GUI tests use Slint's testing
+Pull requests run the native tests on Intel macOS, Ubuntu x86-64 and Windows x64,
+plus an exact Linux musl CLI archive smoke. The full tier adds ARM Linux and
+Windows tests, both Mac app archives, six installer checks and the source archive
+check. It runs on main, on PR changes to workflow, installer, xtask, GUI or
+lockfile inputs, and before release archive qualification. GUI tests use Slint's testing
 backend, with no OS UI automation. CLI tests cross the real subprocess boundary. GUI tests use real core and held typed-event callbacks through one runner seam;
 receipt projection units retain exhaustive wording/capability coverage. The native
 document probe uses a separate test binary that is never packaged or released.
@@ -151,11 +155,8 @@ Clippy selects `desktop` on macOS and headless elsewhere.
 macOS defaults to `renderer-software`; `renderer-skia` is optional. The full
 `cargo xtask ci` composes them and checks macOS archives separately.
 
-The budget reads tracked and non-ignored untracked working files, including
-verification scripts; deleted files are omitted. To compare a committed state,
-run `scripts/check-budget.sh <git-ref>`. Both modes reject an empty product set.
-Shell lint uses the same working-file selection and fails if listing fails or
-no shell files are found. `cargo xtask tool-versions` prints pins from the invoking
+Shell lint checks tracked and non-ignored untracked shell files. It fails if
+listing fails or no shell files are found. `cargo xtask tool-versions` prints pins from the invoking
 workspace, and does not rely on an executable's compiled-in configuration.
 
 ## Distribution and notices
@@ -165,7 +166,7 @@ On macOS, build separate archives for both CPUs:
 ```sh
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 for mac_arch in aarch64 x86_64; do
-  cargo xtask dist --cli --app --target "$mac_arch-apple-darwin" --out target/dist
+  cargo xtask dist --target "$mac_arch-apple-darwin" --out target/dist
 done
 ```
 

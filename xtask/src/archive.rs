@@ -85,6 +85,18 @@ pub(crate) fn write(stage: &Path, out: &Path, stamp: &Timestamp) -> Result<()> {
     }
     Ok(())
 }
+pub(crate) fn publish(staged: &Path, destination: &Path) -> Result<()> {
+    let directory = destination
+        .parent()
+        .ok_or("Archive publication needs a directory")?;
+    let mut publication = tempfile::NamedTempFile::new_in(directory)?;
+    std::io::copy(&mut fs::File::open(staged)?, publication.as_file_mut())?;
+    publication.as_file().sync_all()?;
+    publication
+        .persist_noclobber(destination)
+        .map_err(|error| error.error)?;
+    Ok(())
+}
 fn mode(path: &Path) -> Result<u32> {
     #[cfg(unix)]
     {

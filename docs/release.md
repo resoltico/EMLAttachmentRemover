@@ -3,8 +3,9 @@
 The workspace manifest owns the only maintained release version;
 `eml_core::product` owns names and shared source-identity formatting.
 The CLI and GUI accept `--help` for usage and `--version` for version information.
-Their version output retains a supplied full source revision. About uses its first
-12 characters. There is no separate manually maintained build counter.
+Version output shows the full source revision from the workspace checkout or
+`EML_SOURCE_REVISION`. About uses the first 12 characters. Builds from source
+without either source identity show `unknown revision`.
 Distribution requires native platform linkers. On macOS, install Command Line
 Tools. The repository pins the [Rust toolchain](../rust-toolchain.toml) and the
 [developer tools](../xtask/tools.toml).
@@ -36,10 +37,13 @@ set -eu
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 dist=$(mktemp -d)
 for mac_arch in aarch64 x86_64; do
-  cargo xtask dist --cli --app --target "$mac_arch-apple-darwin" --out "$dist"
+  cargo xtask dist --target "$mac_arch-apple-darwin" --out "$dist"
 done
 printf 'Archives: %s\n' "$dist"
 ```
+
+On macOS, `cargo xtask dist` defaults to both CLI and app. On other platforms it
+builds the CLI. Select just one archive kind explicitly with `--cli` or `--app`.
 
 The exact CLI archive smoke requires Python 3.11 or later and the MIME corpus.
 Run the exact-archive checks on the matching Mac. Set `dist` to the archive
