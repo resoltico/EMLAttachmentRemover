@@ -504,7 +504,7 @@ fn current_existing_identity_is_checked_again_after_planning() {
     root.close().unwrap();
 }
 #[test]
-fn prepared_edits_in_a_static_name_collision_do_not_write() {
+fn check_previews_exact_copy_names_without_choosing_a_publication_winner() {
     let root = root();
     fs::create_dir(root.path().join("out")).unwrap();
     fs::create_dir(root.path().join("left")).unwrap();
@@ -519,12 +519,14 @@ fn prepared_edits_in_a_static_name_collision_do_not_write() {
         &mut sink,
     )
     .unwrap();
-    assert_eq!(outcome.counts().failed(), 2);
+    assert_eq!(outcome.counts().planned(), 2);
+    assert_eq!(outcome.counts().failed(), 0);
     assert_eq!(sink.items.len(), 2);
     for item in sink.items {
+        assert_eq!(item.action, Some(PlanAction::Create));
         assert_eq!(
-            item.error,
-            Some((ErrorCode::DestinationCollision, ErrorPhase::Admission))
+            item.destination.as_deref(),
+            Some(Path::new("out/a.attachments-removed.eml"))
         );
         assert_eq!(item.removals, Some(1));
     }
@@ -927,15 +929,23 @@ fn check_admits_unavailable_folder_but_create_stays_prestream() {
     conflicting.paths.push(peer);
     let mut checked_conflicts = Sink::default();
     let result = eml_core::preview(&conflicting, &control, &mut checked_conflicts).unwrap();
-    assert_eq!(result.counts().planned(), 1);
-    assert_eq!(result.counts().failed(), 2);
-    assert_eq!(
-        checked_conflicts.items[0].action,
-        Some(PlanAction::DeferredDestination)
+    assert_eq!(result.counts().planned(), 3);
+    assert_eq!(result.counts().failed(), 0);
+    assert!(
+        checked_conflicts
+            .items
+            .iter()
+            .all(|item| item.action == Some(PlanAction::DeferredDestination))
     );
-    assert!(checked_conflicts.items[1..].iter().all(|item| {
-        item.error == Some((ErrorCode::DestinationCollision, ErrorPhase::Admission))
-    }));
+    let duplicate = missing.join("notes.attachments-removed.eml");
+    assert_eq!(
+        checked_conflicts
+            .items
+            .iter()
+            .filter(|item| item.destination.as_deref() == Some(&duplicate))
+            .count(),
+        2
+    );
 
     request.mode = RunMode::Create;
     let mut create = Sink::default();
