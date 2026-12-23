@@ -87,7 +87,7 @@ pub mod product;
 /// Pure domain qualification shared by execution and report consumers.
 pub mod qualification;
 pub use eml_message::{
-    Filename, KeepReason, KeptPart, MAX_MESSAGE_BYTES, MAX_MESSAGE_PARTS, NoteFacts, Preparation,
+    AdmissionLimit, Filename, KeepReason, KeptPart, MimeBound, NoteFacts, Preparation,
     PreparationError, PreparedMessage, Refusal, RemovalReason, RemovedPart, Retention, RunControl,
     prepare_message,
 };

@@ -9,7 +9,7 @@ content_type = "application/pdf"
 filename = "Invoice-77.pdf"
 encoded_bytes = 577
 decoded_bytes = 256
-reason = "attachment"
+reason = "referenced_not_shown"
 
 [warning]
 attachments_kept = false

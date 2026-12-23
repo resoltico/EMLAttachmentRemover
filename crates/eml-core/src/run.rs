@@ -487,7 +487,8 @@ fn emit_item(
             outcome.interrupted = true;
         }
         ItemOutcome::Uncertain(_) => outcome.counts.uncertain += 1,
-        ItemOutcome::Refused(_) | ItemOutcome::Failed(_) => outcome.counts.failed += 1,
+        ItemOutcome::Refused(_) => outcome.counts.refused += 1,
+        ItemOutcome::Failed(_) => outcome.counts.failed += 1,
     }
     outcome.presentation.observe(
         Some(crate::catalog::Outcome::from(&result)),
@@ -660,11 +661,7 @@ fn run_collected(
         && sources.state() == CollectionState::Collected
         && !control.is_stopped()
     {
-        outcome.run_error = Some(OperationFailure::new(
-            ErrorCode::NoInputs,
-            ErrorPhase::Collection,
-            "Discovery found no work items",
-        ));
+        outcome.run_error = Some(OperationFailure::no_inputs(sources.skipped().reserved_name));
     }
     if !matches!(review, Review::Guard { .. })
         && !emit_start(

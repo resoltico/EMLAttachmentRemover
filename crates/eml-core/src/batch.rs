@@ -142,6 +142,7 @@ pub struct Batch<C = ()> {
     pub pending: Option<Kind>,
     sequence: u64,
     control: Option<RunControl>,
+    rechecking_count: Option<usize>,
     saved_copies: std::collections::BTreeMap<PathBuf, crate::SettledItem>,
     revision: u64,
     working_directory: Option<PathBuf>,
@@ -179,6 +180,7 @@ impl<C> Batch<C> {
             pending: Some(Kind::Check),
             sequence: 0,
             control: None,
+            rechecking_count: None,
             saved_copies: std::collections::BTreeMap::new(),
             revision: 0,
             working_directory: Some(request.working_directory),
@@ -610,6 +612,11 @@ impl<C> Batch<C> {
             return None;
         }
         let kind = self.pending.take()?;
+        self.rechecking_count = if kind == Kind::Create && self.approval().is_some() {
+            self.with_copy_observations(|start, _| start.map(|start| start.email_count))
+        } else {
+            None
+        };
         self.touch();
         self.sequence = self
             .sequence
@@ -677,6 +684,7 @@ impl<C> Batch<C> {
         self.touch();
         self.active = None;
         self.control = None;
+        self.rechecking_count = None;
         self.retain_run(kind, generation, &completion);
         let before_inventory = completion
             .report

@@ -618,6 +618,7 @@ pub struct Counts {
     pub(super) created: usize,
     pub(super) up_to_date: usize,
     pub(super) planned: usize,
+    pub(super) refused: usize,
     pub(super) failed: usize,
     pub(super) canceled: usize,
     pub(super) uncertain: usize,
@@ -640,7 +641,11 @@ impl Counts {
     pub fn planned(&self) -> usize {
         self.planned
     }
-    /// Started terminal failures.
+    /// Items refused by an input or destination constraint.
+    pub fn refused(&self) -> usize {
+        self.refused
+    }
+    /// Items with a failed required operation.
     pub fn failed(&self) -> usize {
         self.failed
     }
@@ -856,6 +861,7 @@ impl RunOutcome {
         if self.interrupted {
             RunResult::Interrupted
         } else if self.total == 0
+            || self.counts.refused > 0
             || self.counts.failed > 0
             || self.counts.uncertain > 0
             || self.run_error.is_some()

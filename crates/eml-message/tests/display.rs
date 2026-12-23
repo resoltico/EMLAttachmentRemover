@@ -74,8 +74,6 @@ fn adjacent_encoded_words_suppress_only_interword_lws() {
 }
 #[test]
 fn invalid_encoded_word_syntax_remains_literal() {
-    let overlong = format!("=?UTF-8?Q?{}?=", "a".repeat(64));
-    assert!(overlong.len() > 75);
     for value in [
         "=?UTF-8?Q?this is text?=",
         "=?UTF-8?Q?a\tb?=",
@@ -83,13 +81,22 @@ fn invalid_encoded_word_syntax_remains_literal() {
         "=?UTF-8?Q?é?=",
         "=?UTF-8?Q??=",
         "=?UTF-8?Q?=XX?=",
-        &overlong,
     ] {
         assert_eq!(
             metadata(&format!("filename=\"{value}\"")).as_deref(),
             Some(value)
         );
     }
+}
+#[test]
+fn long_encoded_filename_words_preserve_decoded_bytes() {
+    let prefix = "a".repeat(64);
+    let value = format!("=?UTF-8?Q?{prefix}=0D=0Ab.pdf?=");
+    assert!(value.len() > 75);
+    assert_eq!(
+        metadata(&format!("filename=\"{value}\"")),
+        Some(format!("{prefix}\r\nb.pdf"))
+    );
 }
 #[test]
 fn encoded_word_exact_75_byte_boundary_and_empty_b_word() {

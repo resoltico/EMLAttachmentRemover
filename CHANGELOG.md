@@ -4,14 +4,15 @@
 
 ### Action required
 
-- Use `--check` in scripts that preview copies. Update JSON integrations to protocol 3 with the `check` request field and tagged outcomes. [Protocol](docs/protocol.md)
+- Use `--check` in scripts that preview copies. Update JSON integrations to protocol 3 with `check`, tagged outcomes, limit details and separate failed and refused counts. [Protocol](docs/protocol.md)
 - Update copy consumers to use `.attachments-removed.eml`. Regenerate copies from the original emails to apply the new removal policy.
 - Obtain fresh originals for Windows emails with download marks above 64 KiB before saving copies on volumes that preserve those marks. [Copy behavior](docs/copy-behavior.md)
 
 ### Changes
 
 - Copies include a removal note that names the removed attachments and records SHA-256 values when their contents can be decoded.
-- Check shows attachments and the expected copy size. Reports describe kept attachments, the copy's size change and any leftover temporary files.
+- Check shows attachments and the expected copy size. Reports explain kept attachments, referenced files that cannot be shown, copy size changes and leftover temporary files.
+- The app shows how many emails it is rechecking before it starts saving copies.
 - Use **Check Again** after restoring a missing save folder. The app keeps the attachment facts on screen while recovering the batch.
 - Save Report exports a complete desktop batch, including runs before Continue. Start Over prompts when a copy-making run has an unsaved report. [Protocol](docs/protocol.md)
 - Use `*` or `?` in the last part of a Windows command-line path to select matching emails.

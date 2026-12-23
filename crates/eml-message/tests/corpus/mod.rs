@@ -94,7 +94,7 @@ fn refusal_code(kind: Refusal) -> &'static str {
     match kind {
         Refusal::Malformed | Refusal::HeaderSyntax { .. } | Refusal::NotEmail => "MALFORMED",
         Refusal::MailboxFile => "MAILBOX_FILE",
-        Refusal::MessageTooLarge | Refusal::LimitExceeded => "LIMIT_EXCEEDED",
+        Refusal::LimitExceeded(_) => "LIMIT_EXCEEDED",
         Refusal::Internal => "INTERNAL",
     }
 }

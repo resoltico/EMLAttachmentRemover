@@ -82,7 +82,7 @@ impl RowPresentation for Row {
         lines.push(base);
         if matches!(
             self.status,
-            RowStatus::Settled(Outcome::CopySaved | Outcome::AlreadyExists)
+            RowStatus::Settled(Outcome::CopySaved | Outcome::Ready | Outcome::WillVerify)
         ) && let Some(bytes) = self.item.size_change_bytes()
         {
             use eml_core::catalog::{Locale, Message};
@@ -102,7 +102,15 @@ impl RowPresentation for Row {
         }
         let mut lines = Vec::new();
         if self.item.attachments_kept {
-            lines.push(Message::AttachmentsKept.render(Locale::English));
+            lines.push(
+                Message::AttachmentsKept {
+                    protected: self
+                        .item
+                        .retention
+                        .map_or(0, |facts| facts.protected_attachments),
+                }
+                .render(Locale::English),
+            );
         }
         for part in self.item.kept.iter().take(64) {
             let name = part
@@ -847,7 +855,11 @@ impl crate::DesktopController {
             },
             progress_text: total
                 .map_or_else(
-                    || wording::STARTING.into(),
+                    || {
+                        r.batch
+                            .rechecking_before_save()
+                            .unwrap_or_else(|| wording::STARTING.into())
+                    },
                     |n| wording::progress(done, n, estimate),
                 )
                 .into(),

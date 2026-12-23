@@ -1,6 +1,6 @@
 //! Resource boundaries independent of the production parser's counting helpers.
 use eml_message::{
-    MAX_MESSAGE_BYTES, Preparation, PreparationError, Refusal, RunControl, prepare_message,
+    AdmissionLimit, MimeBound, Preparation, PreparationError, Refusal, RunControl, prepare_message,
 };
 fn accepted(bytes: &[u8]) {
     assert!(matches!(
@@ -8,14 +8,18 @@ fn accepted(bytes: &[u8]) {
         Ok(Preparation::NoChange(_))
     ));
 }
-fn limited(bytes: &[u8]) {
-    assert!(matches!(
-        prepare_message(bytes, &RunControl::default()),
-        Err(PreparationError::Refused {
-            kind: Refusal::LimitExceeded,
-            ..
-        })
-    ));
+fn limited(bytes: &[u8], expected: MimeBound) {
+    let result = prepare_message(bytes, &RunControl::default());
+    assert!(
+        matches!(
+            result,
+            Err(PreparationError::Refused {
+                kind: Refusal::LimitExceeded(AdmissionLimit::Source(observed)),
+                ..
+            }) if observed == expected
+        ),
+        "{result:?}"
+    );
 }
 fn multipart(parts: &[Vec<u8>]) -> Vec<u8> {
     let mut wire = b"Content-Type: multipart/mixed; boundary=B\r\n\r\n".to_vec();
@@ -29,18 +33,13 @@ fn multipart(parts: &[Vec<u8>]) -> Vec<u8> {
 }
 #[test]
 fn raw_message_at_and_above_limit() {
-    assert_eq!(MAX_MESSAGE_BYTES, 256 * 1024 * 1024);
+    let max = 256 * 1024 * 1024;
+    assert_eq!(MimeBound::MessageBytes.max(), max);
     let mut wire = b"Subject: size boundary\r\n\r\n".to_vec();
-    wire.resize(MAX_MESSAGE_BYTES, b'x');
+    wire.resize(max, b'x');
     accepted(&wire);
     wire.push(b'x');
-    assert!(matches!(
-        prepare_message(&wire, &RunControl::default()),
-        Err(PreparationError::Refused {
-            kind: Refusal::MessageTooLarge,
-            ..
-        })
-    ));
+    limited(&wire, MimeBound::MessageBytes);
 }
 #[test]
 fn descended_entities_obey_depth_limit_and_opaque_interiors_do_not() {
@@ -57,7 +56,7 @@ fn descended_entities_obey_depth_limit_and_opaque_interiors_do_not() {
         child
     };
     accepted(&wrap(63));
-    limited(&wrap(64));
+    limited(&wrap(64), MimeBound::Nesting);
     let mut opaque = b"Content-Type: application/pkcs7-mime\r\n\r\n".to_vec();
     opaque.extend(wrap(200));
     accepted(&opaque);
@@ -67,14 +66,14 @@ fn entity_count_at_and_above_limit() {
     let mut parts = vec![b"\r\nx".to_vec(); 9999];
     accepted(&multipart(&parts));
     parts.push(b"\r\nx".to_vec());
-    limited(&multipart(&parts));
+    limited(&multipart(&parts), MimeBound::Parts);
 }
 #[test]
 fn header_fields_per_entity_at_and_above_limit() {
     let mut wire = b"X: y\r\n".repeat(4096);
     accepted(&wire);
     wire.extend_from_slice(b"X: y\r\n");
-    limited(&wire);
+    limited(&wire, MimeBound::HeaderFields);
 }
 #[test]
 fn header_fields_total_at_and_above_limit() {
@@ -85,7 +84,7 @@ fn header_fields_total_at_and_above_limit() {
     }
     accepted(&multipart(&parts));
     parts[15].splice(0..0, b"X: y\r\n".iter().copied());
-    limited(&multipart(&parts));
+    limited(&multipart(&parts), MimeBound::TotalHeaderFields);
 }
 #[test]
 fn header_block_byte_limit_excludes_separator() {
@@ -94,7 +93,7 @@ fn header_block_byte_limit_excludes_separator() {
     wire.extend_from_slice(b"\r\n\r\nbody");
     accepted(&wire);
     wire.insert(2, b'x');
-    limited(&wire);
+    limited(&wire, MimeBound::HeaderBytes);
 }
 #[test]
 fn aggregate_header_bytes_at_and_above_limit() {
@@ -109,19 +108,19 @@ fn aggregate_header_bytes_at_and_above_limit() {
     }
     accepted(&multipart(&parts));
     parts[7].insert(2, b'x');
-    limited(&multipart(&parts));
+    limited(&multipart(&parts), MimeBound::TotalHeaderBytes);
 }
 #[test]
 fn parameter_piece_limits_include_empty_pieces() {
     let field =
         |count| format!("Content-Type: text/plain{}\r\n\r\nbody", ";".repeat(count)).into_bytes();
     accepted(&field(256));
-    limited(&field(257));
+    limited(&field(257), MimeBound::Parameters);
     let mut parts = vec![field(256); 127];
     parts.push(field(255));
     accepted(&multipart(&parts));
     parts[127] = field(256);
-    limited(&multipart(&parts));
+    limited(&multipart(&parts), MimeBound::TotalParameters);
 }
 #[test]
 fn comment_nesting_at_and_above_limit() {
@@ -133,7 +132,7 @@ fn comment_nesting_at_and_above_limit() {
         )
     };
     accepted(field(32).as_bytes());
-    limited(field(33).as_bytes());
+    limited(field(33).as_bytes(), MimeBound::CommentNesting);
 }
 #[test]
 fn continuation_segments_are_bounded_without_large_index_allocation() {
@@ -145,8 +144,14 @@ fn continuation_segments_are_bounded_without_large_index_allocation() {
         format!("{media}{last}\r\n\r\n--B\r\n\r\nbody\r\n--B--\r\n")
     };
     accepted(boundary("").as_bytes());
-    limited(boundary("; boundary*128=x").as_bytes());
-    limited(boundary("; boundary*999999999999999999999999=x").as_bytes());
+    limited(
+        boundary("; boundary*128=x").as_bytes(),
+        MimeBound::ContinuationIndex,
+    );
+    limited(
+        boundary("; boundary*999999999999999999999999=x").as_bytes(),
+        MimeBound::ContinuationIndex,
+    );
 }
 
 #[test]
@@ -187,7 +192,7 @@ fn media_type_tokens_are_bounded_before_metadata() {
         panic!("expected edit")
     };
     assert_eq!(good.removed()[0].content_type.len(), 255);
-    limited(&wire(128));
+    limited(&wire(128), MimeBound::MediaTokenBytes);
 }
 #[test]
 fn multipart_boundary_length_is_nonempty_and_at_most_70_bytes() {

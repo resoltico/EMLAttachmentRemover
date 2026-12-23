@@ -9,7 +9,7 @@ content_type = "application/pdf"
 filename = "Contract-signed.pdf"
 encoded_bytes = 583
 decoded_bytes = 256
-reason = "unreferenced_file"
+reason = "referenced_not_shown"
 
 [[kept]]
 section = "2.2"

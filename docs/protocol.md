@@ -53,7 +53,9 @@ order. The `batch.runs` count equals the number of complete streams. Every
 Candidate facts include `source_bytes`, `copy_bytes`, signed `size_change_bytes`
 (copy minus source), `removal_count`, `removed_bytes`, `omitted_removals`,
 `removed`, `stripped_fields`, `note` and kept facts. The note reports `entries`
-and `bytes`. Kept facts are `kept_count`, `omitted_kept`, `kept` and
+and `bytes`. Removal reasons are `attachment`, `unreferenced_file` and
+`referenced_not_shown`. The last reason identifies a removed part whose
+reference remains because a mail client can't show the part there. Kept facts are `kept_count`, `omitted_kept`, `kept` and
 `attachments_kept`. `removed_bytes` measures entity spans independently of the
 copy size change. A copy can grow because of its removal note. Parts carry a
 source section path, content type, filename, encoded length and reason. Removed
@@ -71,8 +73,10 @@ byte lengths. Residue is reported without deleting it.
 
 `skipped` contains `hidden`, `link`, `reserved_name` and `other_extension` from
 walked directories. `counts` includes `created`, `verified`, `planned`,
-`no_change`, `failed`, `stopped`, `uncertain` and `not_processed`. Refusals count
-toward `failed`. An item index identifies a discovered source and can have gaps.
+`no_change`, `refused`, `failed`, `stopped`, `uncertain` and `not_processed`.
+Each count matches the corresponding item outcome. `not_processed` also counts
+discovered positions without an item record. An item index identifies a
+discovered source and can have gaps.
 `no_change` is successful and has no destination or publication fields.
 
 Publication and existing-copy receipts retain independent identity, address,
@@ -108,6 +112,17 @@ diagnostic. The table below defines the allowed pairs. The owned record
 decoder checks record structure and preserves the code string. Applications
 validating diagnostic pairs can use the core code and phase declarations.
 
+Every error object has a `limit` field. It is null for errors other than
+`LIMIT_EXCEEDED`. For that code it contains `{kind, max}` with the inclusive
+maximum. Source limit kinds are `message_bytes`, `parts`, `nesting`,
+`header_bytes`, `total_header_bytes`, `header_fields`, `total_header_fields`,
+`comment_nesting`, `media_token_bytes`, `parameters`, `total_parameters`
+and `continuation_index`. The `total_` limits count across the message.
+For `copy_growth`, the source fit but the copy would
+exceed an inspection limit, and `max` is the maximum of the bound the copy hit.
+The [MIME preparation bounds](../crates/eml-message/src/admission.rs) define
+their units and values.
+
 <!-- error-vocabulary:start -->
 | Code | Allowed phases |
 |---|---|
@@ -141,8 +156,7 @@ validating diagnostic pairs can use the core code and phase declarations.
 <!-- error-vocabulary:end -->
 
 `MAILBOX_FILE` refuses an mbox envelope containing several messages before writing.
-A single message with a From envelope remains supported. Removal reasons are
-`attachment` and `unreferenced_file`. See the [MIME policy](mime.md).
+A single message with a From envelope remains supported. See the [MIME policy](mime.md).
 
 On Unix, `SIGINT`, `SIGTERM` and `SIGHUP` request a stop. A second delivered
 termination request exits immediately with status 130.

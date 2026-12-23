@@ -144,8 +144,7 @@ impl ErrorCode {
                     Self::Malformed
                 }
                 Refusal::MailboxFile => Self::MailboxFile,
-                Refusal::MessageTooLarge => Self::LimitExceeded,
-                Refusal::LimitExceeded => Self::LimitExceeded,
+                Refusal::LimitExceeded(_) => Self::LimitExceeded,
                 Refusal::Internal => Self::Internal,
             },
         }

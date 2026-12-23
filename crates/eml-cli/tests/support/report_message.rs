@@ -16,7 +16,7 @@ pub(crate) fn large_report_message() -> (Vec<u8>, Vec<u8>) {
     for _ in 0..1000 {
         golden.extend_from_slice(entry.as_bytes());
     }
-    golden.extend_from_slice("- … and 4000 more removed parts\r\n".as_bytes());
+    golden.extend_from_slice("- … and 4000 more not listed\r\n".as_bytes());
     golden.extend_from_slice(closing);
     (input, golden)
 }

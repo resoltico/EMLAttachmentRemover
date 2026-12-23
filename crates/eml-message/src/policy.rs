@@ -16,7 +16,7 @@ pub(crate) struct Policy {
     pub(crate) deleted: Vec<usize>,
     pub(crate) kept: Vec<KeptPart>,
     pub(crate) attachments_kept: bool,
-    pub(crate) referenced: Vec<bool>,
+    pub(crate) referenced: Vec<references::Reference>,
 }
 
 #[derive(Clone, Copy)]
@@ -46,6 +46,8 @@ pub(crate) fn mixed(media: &str) -> bool {
                 | "multipart/encrypted"
         )
 }
+
+const CONVENTIONAL_PREAMBLE: &[u8] = b"This is a multi-part message in MIME format.";
 
 struct Position {
     body: bool,
@@ -163,12 +165,42 @@ fn classify_entity(
     }
 }
 
+fn removal_reason(
+    entity: &Entity,
+    reference: references::Reference,
+    reason: RemovalReason,
+) -> RemovalReason {
+    if reference == references::Reference::Confirmed && !renderable(&entity.media) {
+        RemovalReason::ReferencedNotShown
+    } else {
+        reason
+    }
+}
+
 fn nonblank(input: &[u8], span: &Span, control: &RunControl) -> Result<bool, PreparationError> {
     for chunk in input[span.clone()].chunks(crate::PREPARATION_CHUNK_BYTES) {
         control.checkpoint()?;
         if chunk.iter().any(|byte| !byte.is_ascii_whitespace()) {
             return Ok(true);
         }
+    }
+    Ok(false)
+}
+
+fn notable_framing(mut bytes: &[u8], control: &RunControl) -> Result<bool, PreparationError> {
+    while !bytes.is_empty() {
+        control.checkpoint()?;
+        let chunk = &bytes[..bytes.len().min(crate::PREPARATION_CHUNK_BYTES)];
+        if let Some(start) = chunk.iter().position(|byte| !byte.is_ascii_whitespace()) {
+            let text = &bytes[start..];
+            return match text.split_at_checked(CONVENTIONAL_PREAMBLE.len()) {
+                Some((prefix, suffix)) if prefix.eq_ignore_ascii_case(CONVENTIONAL_PREAMBLE) => {
+                    nonblank(suffix, &(0..suffix.len()), control)
+                }
+                _ => Ok(true),
+            };
+        }
+        bytes = &bytes[chunk.len()..];
     }
     Ok(false)
 }
@@ -255,7 +287,7 @@ pub(crate) fn classify(
                 id,
                 positions[id].body,
                 calendar_alternatives[entity.scope],
-                referenced[id],
+                referenced[id].may_be_used(),
             )
         })
         .collect();
@@ -292,14 +324,19 @@ pub(crate) fn classify(
         }
         if let Decision::Remove(reason) = decisions[id] {
             drop_subtree[id] = true;
-            removals[id] = Some((id, reason));
+            removals[id] = Some((id, removal_reason(entity, policy.referenced[id], reason)));
             continue;
         }
         match &entity.body {
             Body::Message { inner } if drop_subtree[*inner] => {
-                if let Some((payload, _)) = removals[*inner].take() {
+                if let Some((payload, reason)) = removals[*inner].take() {
                     drop_subtree[id] = true;
-                    removals[id] = Some((payload, RemovalReason::Attachment));
+                    let reason = if reason == RemovalReason::ReferencedNotShown {
+                        reason
+                    } else {
+                        removal_reason(entity, policy.referenced[id], RemovalReason::Attachment)
+                    };
+                    removals[id] = Some((payload, reason));
                 }
             }
             Body::Multipart { children, .. }
@@ -339,11 +376,11 @@ pub(crate) fn classify(
             Decision::Remove(_) | Decision::Descend => None,
         };
         if let Some(reason) = kept {
-            // A signed root remains a reported opaque entity. Only a
-            // removal candidate found inside it merits a warning.
             policy.attachments_kept |= reason == KeepReason::EncodedForward
                 || reason == KeepReason::Protected && matches!(decisions[id], Decision::Remove(_));
-            policy.kept.push(kept_part(entity, reason, &entity.span));
+            if matches!(entity.body, Body::Leaf | Body::Opaque) {
+                policy.kept.push(kept_part(entity, reason, &entity.span));
+            }
         }
         if let Some((preamble, epilogue)) = entity.framing() {
             let (has_preamble, has_epilogue) = framing[id];
@@ -351,7 +388,7 @@ pub(crate) fn classify(
                 (has_preamble, preamble, KeepReason::Preamble),
                 (has_epilogue, epilogue, KeepReason::Epilogue),
             ] {
-                if exists {
+                if exists && notable_framing(&input[span.clone()], control)? {
                     policy.attachments_kept |=
                         framing_has_mime_headers(&input[span.clone()], control)?;
                     policy.kept.push(kept_part(entity, reason, span));
@@ -365,6 +402,24 @@ pub(crate) fn classify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undecodable_html_does_not_confirm_a_reference_to_a_removed_file() {
+        let input = concat!(
+            "Content-Type: multipart/related; boundary=X\r\n\r\n",
+            "--X\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: base64\r\n\r\n!\r\n",
+            "--X\r\nContent-Type: application/pdf; name=info.pdf\r\nContent-ID: <pdf@example.test>\r\n\r\nfile\r\n",
+            "--X\r\nContent-Type: image/png; name=logo.png\r\nContent-ID: <image@example.test>\r\n\r\nimage\r\n",
+            "--X--\r\n",
+        );
+        let control = RunControl::default();
+        let tree = tree::parse(input.as_bytes(), &control).unwrap();
+        let policy = classify(input.as_bytes(), &tree, &control).unwrap();
+        assert_eq!(policy.removed.len(), 1);
+        assert_eq!(policy.removed[0].reason, RemovalReason::UnreferencedFile);
+        assert_eq!(policy.kept.len(), 1);
+        assert_eq!(policy.kept[0].content_type, "image/png");
+    }
 
     #[test]
     fn a_nested_container_with_epilogue_cannot_collapse() {

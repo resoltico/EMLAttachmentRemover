@@ -2,4 +2,4 @@
 {"type":"item","index":0,"source":{"display":"a.eml","native":{"encoding":"unix-bytes","base64":"YS5lbWw="}},"outcome":"no_change","source_bytes":34,"kept_count":1,"omitted_kept":0,"kept":[],"attachments_kept":false}
 {"type":"kept_detail","index":0,"offset":0,"part":{"section":"1.2","content_type":"image/png","filename":"\u793e\u7ae0.png","encoded_bytes":35,"reason":"referenced"}}
 {"type":"residue","directory":{"display":"a.eml","native":{"encoding":"unix-bytes","base64":"YS5lbWw="}},"count":1,"paths":[{"path":{"display":"a.eml","native":{"encoding":"unix-bytes","base64":"YS5lbWw="}},"bytes":64}]}
-{"type":"summary","counts":{"no_change":1,"created":0,"verified":0,"planned":0,"failed":0,"stopped":0,"uncertain":0,"not_processed":0},"interrupted":false,"collection_complete":true,"run_error":null,"additional_folder_loss":null,"result":"success"}
+{"type":"summary","counts":{"no_change":1,"created":0,"verified":0,"planned":0,"refused":0,"failed":0,"stopped":0,"uncertain":0,"not_processed":0},"interrupted":false,"collection_complete":true,"run_error":null,"additional_folder_loss":null,"result":"success"}

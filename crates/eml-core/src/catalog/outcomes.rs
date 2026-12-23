@@ -470,7 +470,7 @@ mod tests {
     };
     #[test]
     fn failure_context_controls_labels_and_run_verdicts() {
-        use crate::{ErrorCode, ErrorPhase, OperationFailure, Refusal};
+        use crate::{AdmissionLimit, ErrorCode, ErrorPhase, MimeBound, OperationFailure, Refusal};
         use std::path::PathBuf;
 
         let failed = |code| OperationFailure::new(code, ErrorPhase::Read, "Synthetic read failure");
@@ -490,7 +490,9 @@ mod tests {
             ErrorPhase::Prepare,
             "Synthetic MIME refusal",
         )
-        .for_message(Refusal::LimitExceeded);
+        .for_message(Refusal::LimitExceeded(AdmissionLimit::Source(
+            MimeBound::Parts,
+        )));
         assert!(limit.explanation().contains("10,000 inspected parts"));
         assert!(
             limit
@@ -1093,6 +1095,10 @@ pub(crate) fn operation_explanation(
         ErrorCode, ErrorPhase, Refusal, display::DisplayPath, failure::FailureContext as Context,
     };
     match context {
+        Context::OnlyExistingCopies(count) => {
+            let count = format_count(*count);
+            format!("Only existing copies were found ({count}). Select the original emails.")
+        }
         Context::ReviewSource(path) => {
             let path = DisplayPath::new(path);
             format!("The Check result changed for {path}. No copies were made. Check the selection again.")
@@ -1165,9 +1171,10 @@ pub(crate) fn operation_explanation(
                 "Line {line} of the headers in MIME part {section} isn’t a valid header. No copy was made."
             )
         }
-        Context::Message(refusal, Some(section))
-            if !matches!(refusal, Refusal::MessageTooLarge | Refusal::LimitExceeded) =>
-        {
+        Context::Message(Refusal::LimitExceeded(limit), section) => {
+            mime_limit_explanation(*limit, section.as_deref())
+        }
+        Context::Message(_, Some(section)) => {
             let remedy = Outcome::Failed(failure.code()).explanation();
             format!("The refusal concerns MIME part {section}. {remedy}")
         }
@@ -1179,17 +1186,6 @@ pub(crate) fn operation_explanation(
         }
         Context::Message(Refusal::NotEmail, _) => {
             "This file isn’t an email. It may be empty or a different kind of file.".into()
-        }
-        Context::Message(Refusal::MessageTooLarge, _) => {
-            let limit = crate::MAX_MESSAGE_BYTES / (1024 * 1024);
-            format!("This email is larger than the {limit} MiB limit.")
-        }
-        Context::Message(Refusal::LimitExceeded, section) => {
-            let parts = format_count(crate::MAX_MESSAGE_PARTS);
-            match section {
-                Some(section) => format!("The refusal concerns MIME part {section}. A message can have up to {parts} inspected parts."),
-                None => format!("This email exceeds a MIME preparation limit. A message can have up to {parts} inspected parts."),
-            }
         }
         Context::DepthLimit => {
             let limit = format_count(crate::MAX_WALK_DEPTH);
@@ -1234,6 +1230,52 @@ pub(crate) fn operation_explanation(
             }
             RunFailure(failure.code()).explanation().into()
         }
+    }
+}
+
+fn mime_limit_explanation(limit: crate::AdmissionLimit, section: Option<&str>) -> String {
+    use crate::{AdmissionLimit, MimeBound};
+    let bound = match limit {
+        AdmissionLimit::Source(bound) | AdmissionLimit::CopyGrowth(bound) => bound,
+    };
+    let max = format_count(bound.max());
+    let explanation = match bound {
+        MimeBound::MessageBytes => {
+            let mib = bound.max() / (1024 * 1024);
+            format!("The message size limit is {mib} MiB.")
+        }
+        MimeBound::Parts => format!("A message can have up to {max} inspected parts."),
+        MimeBound::Nesting => format!("MIME parts can be nested up to {max} levels deep."),
+        MimeBound::HeaderBytes => format!("A MIME part can have up to {max} bytes of headers."),
+        MimeBound::TotalHeaderBytes => {
+            format!("A message can have up to {max} bytes of headers across its MIME parts.")
+        }
+        MimeBound::HeaderFields => format!("A MIME part can have up to {max} header fields."),
+        MimeBound::TotalHeaderFields => {
+            format!("A message can have up to {max} header fields across its MIME parts.")
+        }
+        MimeBound::CommentNesting => {
+            format!("A MIME header comment can be nested up to {max} levels deep.")
+        }
+        MimeBound::MediaTokenBytes => {
+            format!("Each token of the MIME media type can be up to {max} bytes long.")
+        }
+        MimeBound::Parameters => format!("A MIME header field can have up to {max} parameters."),
+        MimeBound::TotalParameters => {
+            format!("A message can have up to {max} parameters across its MIME header fields.")
+        }
+        MimeBound::ContinuationIndex => {
+            format!("The highest index for a MIME parameter continuation is {max}.")
+        }
+    };
+    match (limit, section) {
+        (AdmissionLimit::CopyGrowth(_), _) => {
+            format!("The removal copy would exceed a MIME preparation limit. {explanation}")
+        }
+        (AdmissionLimit::Source(_), Some(section)) => {
+            format!("The refusal concerns MIME part {section}. {explanation}")
+        }
+        (AdmissionLimit::Source(_), None) => explanation,
     }
 }
 

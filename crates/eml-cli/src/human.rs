@@ -2,8 +2,7 @@
 use eml_core::{
     Event, EventSink,
     catalog::{
-        HeadlineMode, Outcome, OutcomeFacts, RemovalMode, Removals, Severity, classify, fields,
-        format_bytes,
+        HeadlineMode, Outcome, OutcomeFacts, Removals, Severity, classify, fields, format_bytes,
     },
 };
 use eml_protocol::{BoundedEventBuffer, MAX_LINE_BYTES};
@@ -253,6 +252,9 @@ fn write_item(
         for part in data.removed.iter().take(HUMAN_PART_LIMIT) {
             let name = eml_core::catalog::part_name(part);
             write!(writer, "{:PATH_COLUMN$}{name}", "")?;
+            if let Some(reason) = eml_core::catalog::removed_reason(part.reason) {
+                write!(writer, " ({reason})")?;
+            }
             writeln!(writer, " · {}", format_bytes(part.bytes))?;
         }
     }
@@ -270,7 +272,10 @@ fn write_item(
     }
     let meaning = classify(&facts);
     if let Some(data) = data {
-        if meaning.removal_mode != RemovalMode::Selected {
+        if matches!(
+            value.result,
+            eml_core::ItemOutcome::Created(..) | eml_core::ItemOutcome::Planned(_)
+        ) {
             let message = Message::SizeChange {
                 bytes: data.size_change_bytes(),
             };
@@ -328,7 +333,13 @@ fn write_item(
             writer,
             "{:PATH_COLUMN$}{}",
             "",
-            Message::AttachmentsKept.render(Locale::English)
+            Message::AttachmentsKept {
+                protected: value
+                    .result
+                    .retention()
+                    .map_or(0, |facts| facts.protected_attachments),
+            }
+            .render(Locale::English)
         )?;
     }
     for part in value.result.kept().iter().take(HUMAN_PART_LIMIT) {
@@ -438,7 +449,7 @@ mod tests {
         }
     }
     #[test]
-    fn genuine_failure_events_do_not_adjust_human_or_json_counts() {
+    fn a_refusal_is_counted_in_the_headline_and_its_own_json_field() {
         let root = root();
         fs::write(
             root.path().join("a.eml"),
@@ -448,7 +459,7 @@ mod tests {
         let req = request(root.path(), RunMode::Check);
         let mut human = HumanSink::new(Vec::new());
         let outcome = run(&req, &RunControl::default(), &mut human).unwrap();
-        assert_eq!(outcome.counts().failed(), 1);
+        assert_eq!(outcome.counts().refused(), 1);
         assert!(
             String::from_utf8(human.into_inner())
                 .unwrap()
@@ -463,7 +474,8 @@ mod tests {
             .collect();
         assert_eq!(records[1]["outcome"], "refused");
         assert_eq!(records[1]["error"]["code"], "MALFORMED");
-        assert_eq!(records[2]["counts"]["failed"], 1);
+        assert_eq!(records[2]["counts"]["refused"], 1);
+        assert_eq!(records[2]["counts"]["failed"], 0);
         assert_eq!(records[2]["counts"]["not_processed"], 0);
         root.close().unwrap();
     }

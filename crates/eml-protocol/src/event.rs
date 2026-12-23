@@ -2,10 +2,10 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 use crate::records::*;
 use eml_core::{
-    AddressState, CleanupReceipt, CleanupState, Counts, Event, ExistingObservation, FailureEffect,
-    Identity, ItemEvent, ItemOutcome, KeptPart, MessageMetadata, NamespaceObservation,
-    OperationFailure, PlanAction, PublishedCopy, RemovedPart, RunOutcome, RunStart, SyncMethod,
-    SyncReceipt, SyncState,
+    AddressState, AdmissionLimit, CleanupReceipt, CleanupState, Counts, Event, ExistingObservation,
+    FailureEffect, Identity, ItemEvent, ItemOutcome, KeptPart, MessageMetadata, MimeBound,
+    NamespaceObservation, OperationFailure, PlanAction, PublishedCopy, RemovedPart, RunOutcome,
+    RunStart, SyncMethod, SyncReceipt, SyncState,
 };
 use std::fmt::Write as _;
 use std::io;
@@ -30,6 +30,34 @@ fn error(value: &OperationFailure, section: Option<&str>) -> ErrorRecord {
         phase: value.phase(),
         detail: format!("{prefix}{suffix}"),
         section: section.map(str::to_owned).into(),
+        limit: value.mime_limit().map(limit_record).into(),
+    }
+}
+
+fn limit_record(value: AdmissionLimit) -> LimitRecord {
+    let (kind, bound) = match value {
+        AdmissionLimit::Source(bound) => {
+            let kind = match bound {
+                MimeBound::MessageBytes => LimitKind::MessageBytes,
+                MimeBound::Parts => LimitKind::Parts,
+                MimeBound::Nesting => LimitKind::Nesting,
+                MimeBound::HeaderBytes => LimitKind::HeaderBytes,
+                MimeBound::TotalHeaderBytes => LimitKind::TotalHeaderBytes,
+                MimeBound::HeaderFields => LimitKind::HeaderFields,
+                MimeBound::TotalHeaderFields => LimitKind::TotalHeaderFields,
+                MimeBound::CommentNesting => LimitKind::CommentNesting,
+                MimeBound::MediaTokenBytes => LimitKind::MediaTokenBytes,
+                MimeBound::Parameters => LimitKind::Parameters,
+                MimeBound::TotalParameters => LimitKind::TotalParameters,
+                MimeBound::ContinuationIndex => LimitKind::ContinuationIndex,
+            };
+            (kind, bound)
+        }
+        AdmissionLimit::CopyGrowth(bound) => (LimitKind::CopyGrowth, bound),
+    };
+    LimitRecord {
+        kind,
+        max: bound.max() as u64,
     }
 }
 
@@ -366,6 +394,7 @@ fn counts(value: Counts) -> CountRecord {
         created: count(value.created()),
         verified: count(value.up_to_date()),
         planned: count(value.planned()),
+        refused: count(value.refused()),
         failed: count(value.failed()),
         stopped: count(value.canceled()),
         uncertain: count(value.uncertain()),
@@ -385,6 +414,7 @@ fn run_error(value: &OperationFailure) -> RunErrorRecord {
         phase: fields.phase,
         detail: fields.detail,
         section: fields.section,
+        limit: fields.limit,
         cleanup: value.cleanup().map(cleanup).into(),
     }
 }

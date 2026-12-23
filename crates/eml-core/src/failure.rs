@@ -1,5 +1,5 @@
 //! Authored workflow diagnostics retaining the exact native/validation cause.
-use crate::{ErrorCode, ErrorPhase, Refusal};
+use crate::{AdmissionLimit, ErrorCode, ErrorPhase, Refusal};
 use std::path::PathBuf;
 use std::{io, sync::Arc};
 
@@ -32,6 +32,7 @@ impl std::fmt::Display for NativeDiagnostic {
 #[derive(Clone, Debug)]
 pub(super) enum FailureContext {
     Operation,
+    OnlyExistingCopies(usize),
     SelectionLimit,
     DepthLimit,
     Message(Refusal, Option<String>),
@@ -64,6 +65,17 @@ pub struct OperationFailure {
     cleanup: Option<Arc<crate::CleanupReceipt>>,
 }
 impl OperationFailure {
+    pub(super) fn no_inputs(existing_copies: usize) -> Self {
+        let mut failure = Self::new(
+            ErrorCode::NoInputs,
+            ErrorPhase::Collection,
+            "Discovery found no work items",
+        );
+        if existing_copies > 0 {
+            failure.context = FailureContext::OnlyExistingCopies(existing_copies);
+        }
+        failure
+    }
     pub(super) fn for_occupied_copy(mut self, path: PathBuf) -> Self {
         self.context = FailureContext::OccupiedCopy(path);
         self
@@ -180,6 +192,13 @@ impl OperationFailure {
     /// Whether an explicit work-item count (rather than a path/depth bound) was exceeded.
     pub fn is_selection_limit(&self) -> bool {
         matches!(self.context, FailureContext::SelectionLimit)
+    }
+    /// MIME preparation bound that prevented a copy, if any.
+    pub fn mime_limit(&self) -> Option<AdmissionLimit> {
+        match self.context {
+            FailureContext::Message(Refusal::LimitExceeded(limit), _) => Some(limit),
+            _ => None,
+        }
     }
     /// Refusal for discovery of another item beyond the collection cap.
     pub fn item_limit() -> Self {
@@ -478,16 +497,18 @@ mod tests {
 
     #[test]
     fn raw_message_size_and_mime_complexity_have_distinct_guidance() {
-        for (refusal, guidance) in [
-            (Refusal::MessageTooLarge, "256 MiB"),
-            (Refusal::LimitExceeded, "10,000 inspected parts"),
+        use crate::MimeBound;
+        for (bound, guidance) in [
+            (MimeBound::MessageBytes, "256 MiB"),
+            (MimeBound::Parts, "10,000 inspected parts"),
+            (MimeBound::Nesting, "64 levels"),
         ] {
             let failure = OperationFailure::new(
                 ErrorCode::LimitExceeded,
                 ErrorPhase::Prepare,
                 "Message exceeds a resource limit",
             )
-            .for_message(refusal);
+            .for_message(Refusal::LimitExceeded(AdmissionLimit::Source(bound)));
             assert!(failure.explanation().contains(guidance));
         }
     }

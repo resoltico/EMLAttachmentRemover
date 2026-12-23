@@ -1621,6 +1621,18 @@ fn damaged_mail_has_different_guidance_from_non_mail() {
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("10,000 inspected parts"), "{text}");
     assert!(!text.contains("256 MiB"), "{text}");
+    let output = invoke(
+        root.path(),
+        &["--check", "--format", "json", "--", "large.eml"],
+        None,
+    );
+    let item: serde_json::Value =
+        serde_json::from_slice(output.stdout.split(|byte| *byte == b'\n').nth(1).unwrap()).unwrap();
+    assert_eq!(item["error"]["code"], "LIMIT_EXCEEDED");
+    assert_eq!(
+        item["error"]["limit"],
+        serde_json::json!({"kind": "parts", "max": 10_000})
+    );
 }
 
 #[test]
@@ -1730,7 +1742,7 @@ fn mixed_protocol_results_keep_successful_copies_and_failure_status() {
         records[3],
         serde_json::json!({
             "type": "summary",
-            "counts": {"no_change": 0, "created": 1, "verified": 0, "planned": 0, "failed": 1, "stopped": 0, "uncertain": 0, "not_processed": 0},
+            "counts": {"no_change": 0, "created": 1, "verified": 0, "planned": 0, "refused": 1, "failed": 0, "stopped": 0, "uncertain": 0, "not_processed": 0},
             "interrupted": false,
             "collection_complete": true,
             "run_error": null,

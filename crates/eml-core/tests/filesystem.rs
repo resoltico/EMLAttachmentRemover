@@ -45,7 +45,7 @@ fn originals_keep_their_bytes_and_mtime_after_create_refuse_and_stop() {
         match action {
             "create" => assert_eq!(result.counts().created(), 1),
             "refuse" => {
-                assert_eq!(result.counts().failed(), 1);
+                assert_eq!(result.counts().refused(), 1);
                 assert_eq!(
                     fs::read(root.path().join("source.attachments-removed.eml")).unwrap(),
                     b"winner"

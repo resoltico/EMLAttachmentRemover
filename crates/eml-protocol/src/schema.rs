@@ -128,8 +128,28 @@ record! { /// Core's publication evidence, not a frontend success Boolean.
 record! { /// Qualification of a previously existing copy.
     ExistingRecord {identity:Nullable<IdentityRecord>,bytes_equal:Nullable<bool>,stable:bool,address:Address,file_sync:SyncRecord,namespace_sync:NamespaceRecord}
 }
+vocabulary! { /// Resource that prevented preparation of a message or its copy.
+    LimitKind {
+        MessageBytes=>"message_bytes",
+        Parts=>"parts",
+        Nesting=>"nesting",
+        HeaderBytes=>"header_bytes",
+        TotalHeaderBytes=>"total_header_bytes",
+        HeaderFields=>"header_fields",
+        TotalHeaderFields=>"total_header_fields",
+        CommentNesting=>"comment_nesting",
+        MediaTokenBytes=>"media_token_bytes",
+        Parameters=>"parameters",
+        TotalParameters=>"total_parameters",
+        ContinuationIndex=>"continuation_index",
+        CopyGrowth=>"copy_growth",
+    }
+}
+record! { /// MIME preparation limit and its inclusive upper bound.
+    LimitRecord {kind:LimitKind,max:u64}
+}
 record! { /// Bounded diagnostic facts without message payloads.
-    ErrorRecord {code:String,#[serde(with="phase")] phase:eml_core::ErrorPhase,detail:String,section:Nullable<String>}
+    ErrorRecord {code:String,#[serde(with="phase")] phase:eml_core::ErrorPhase,detail:String,section:Nullable<String>,limit:Nullable<LimitRecord>}
 }
 record! { /// Run-level diagnostic with a private publication probe receipt when applicable.
     RunErrorRecord {
@@ -138,6 +158,7 @@ record! { /// Run-level diagnostic with a private publication probe receipt when
         #[serde(with="phase")] phase:eml_core::ErrorPhase,
         detail:String,
         section:Nullable<String>,
+        limit:Nullable<LimitRecord>,
         cleanup:Nullable<CleanupRecord>
     }
 }
@@ -228,7 +249,8 @@ record! { /// Start facts emitted after core collection/admission.
     StartRecord {#[serde(deserialize_with = "protocol_version")] protocol:u32,program:String,version:String,run:RunDescriptor,check:bool,full_detail:bool,total:u32,collection_complete:bool,skipped:SkippedRecord}
 }
 record! { /// Summary counts checked against accepted item observations.
-    CountRecord {no_change:u32,created:u32,verified:u32,planned:u32,failed:u32,stopped:u32,uncertain:u32,not_processed:u32}
+    #[derive(Default, PartialEq, Eq)]
+    CountRecord {no_change:u32,created:u32,verified:u32,planned:u32,refused:u32,failed:u32,stopped:u32,uncertain:u32,not_processed:u32}
 }
 vocabulary! { /// Semantic run result at the time of summary emission.
     ResultValue {Success=>"success",Failure=>"failure",Interrupted=>"interrupted"}
@@ -331,10 +353,24 @@ pub fn decode_record(bytes: &[u8]) -> Result<EventRecord, serde_json::Error> {
             | ItemOutcomeRecord::Failed(failure)
             | ItemOutcomeRecord::Uncertain(failure)
             | ItemOutcomeRecord::Stopped(failure) = outcome
-                && (matches!(outcome, ItemOutcomeRecord::Stopped(_))
-                    != (failure.error.code == eml_core::ErrorCode::Interrupted.as_str()))
             {
-                return Err(wire_error("Inconsistent item stop"));
+                if matches!(outcome, ItemOutcomeRecord::Stopped(_))
+                    != (failure.error.code == eml_core::ErrorCode::Interrupted.as_str())
+                {
+                    return Err(wire_error("Inconsistent item stop"));
+                }
+                validate_mime_limit(&failure.error.code, &failure.error.limit)?;
+            }
+        }
+        EventRecord::Summary(summary) => {
+            for error in [
+                summary.run_error.value(),
+                summary.additional_folder_loss.value(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                validate_mime_limit(&error.code, &error.limit)?;
             }
         }
         EventRecord::Residue(residue)
@@ -350,6 +386,17 @@ pub fn decode_record(bytes: &[u8]) -> Result<EventRecord, serde_json::Error> {
         _ => {}
     }
     Ok(record)
+}
+
+#[cfg(any(test, feature = "decode"))]
+fn validate_mime_limit(code: &str, limit: &Nullable<LimitRecord>) -> Result<(), serde_json::Error> {
+    let limit = limit.value();
+    if limit.is_some() != (code == eml_core::ErrorCode::LimitExceeded.as_str())
+        || limit.is_some_and(|limit| limit.max == 0)
+    {
+        return Err(wire_error("Inconsistent MIME preparation limit"));
+    }
+    Ok(())
 }
 
 #[cfg(any(test, feature = "decode"))]
@@ -426,7 +473,7 @@ struct RunValidation {
     current: Option<StartRecord>,
     details: Option<PendingDetails>,
     last_index: Option<u32>,
-    counts: [u32; 7],
+    counts: CountRecord,
     runs: u32,
 }
 
@@ -453,9 +500,12 @@ impl RunValidation {
             EventRecord::Start(start)
                 if self.current.is_none() && start.run.ordinal == self.runs + 1 =>
             {
+                self.counts = CountRecord {
+                    not_processed: start.total,
+                    ..CountRecord::default()
+                };
                 self.current = Some(start);
                 self.last_index = None;
-                self.counts = [0; 7];
             }
             EventRecord::Item(item) if self.complete_details() => {
                 let start = self
@@ -468,18 +518,20 @@ impl RunValidation {
                     return Err(wire_error("Item outside the discovered inventory order"));
                 }
                 self.last_index = Some(item.index);
-                let category = match item.outcome {
-                    ItemOutcomeRecord::NoChange(_) => Some(0),
-                    ItemOutcomeRecord::Created(_) => Some(1),
-                    ItemOutcomeRecord::Verified(_) => Some(2),
-                    ItemOutcomeRecord::Planned(_) => Some(3),
-                    ItemOutcomeRecord::Refused(_) | ItemOutcomeRecord::Failed(_) => Some(4),
-                    ItemOutcomeRecord::Stopped(_) => Some(5),
-                    ItemOutcomeRecord::Uncertain(_) => Some(6),
+                let count = match item.outcome {
+                    ItemOutcomeRecord::NoChange(_) => Some(&mut self.counts.no_change),
+                    ItemOutcomeRecord::Created(_) => Some(&mut self.counts.created),
+                    ItemOutcomeRecord::Verified(_) => Some(&mut self.counts.verified),
+                    ItemOutcomeRecord::Planned(_) => Some(&mut self.counts.planned),
+                    ItemOutcomeRecord::Refused(_) => Some(&mut self.counts.refused),
+                    ItemOutcomeRecord::Failed(_) => Some(&mut self.counts.failed),
+                    ItemOutcomeRecord::Stopped(_) => Some(&mut self.counts.stopped),
+                    ItemOutcomeRecord::Uncertain(_) => Some(&mut self.counts.uncertain),
                     ItemOutcomeRecord::NotProcessed => None,
                 };
-                if let Some(position) = category {
-                    self.counts[position] += 1;
+                if let Some(count) = count {
+                    *count += 1;
+                    self.counts.not_processed -= 1;
                 }
                 let removed = item.outcome.copy().map_or(Ok(0..0), |copy| {
                     detail_range(
@@ -540,19 +592,7 @@ impl RunValidation {
             }
             EventRecord::Summary(summary) if self.current.is_some() && self.complete_details() => {
                 let start = self.current.take().expect("start checked above");
-                let counts = &summary.counts;
-                if self.counts
-                    != [
-                        counts.no_change,
-                        counts.created,
-                        counts.verified,
-                        counts.planned,
-                        counts.failed,
-                        counts.stopped,
-                        counts.uncertain,
-                    ]
-                    || start.total.checked_sub(self.counts.iter().sum())
-                        != Some(counts.not_processed)
+                if self.counts != summary.counts
                     || start.collection_complete != summary.collection_complete
                 {
                     return Err(wire_error(

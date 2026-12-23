@@ -245,8 +245,8 @@ def verify_result(result, contract, version, name, status, facts, details, work,
     expected = {"edited": "created", "refused": "refused", "no_change": "no_change"}[status]
     fields(item, type="item", index=0, outcome=expected)
     check_path(item["source"], source)
-    counts = dict.fromkeys(("created", "planned", "verified", "no_change", "failed", "stopped", "uncertain", "not_processed"), 0)
-    counts["failed" if expected == "refused" else expected] = 1
+    counts = dict.fromkeys(("created", "planned", "verified", "no_change", "refused", "failed", "stopped", "uncertain", "not_processed"), 0)
+    counts[expected] = 1
     fields(summary, type="summary", interrupted=False, collection_complete=True, run_error=None,
            result="failure" if status == "refused" else "success")
     fields(summary["counts"], **counts)

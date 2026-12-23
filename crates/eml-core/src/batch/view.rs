@@ -385,6 +385,30 @@ pub struct BatchView {
 }
 
 impl<C> Batch<C> {
+    /// Progress while a guarded Create rechecks its approved inventory before saving.
+    pub fn rechecking_before_save(&self) -> Option<String> {
+        if self.state() != State::Removing {
+            return None;
+        }
+        let count = self.rechecking_count?;
+        if self
+            .create
+            .as_ref()?
+            .report
+            .as_ref()
+            .is_some_and(|handle| handle.with_report(|report| report.start().is_some()))
+        {
+            return None;
+        }
+        use crate::catalog::{Locale, Plural, format_count};
+        let plural = Plural::of(Locale::English, count);
+        let count = format_count(count);
+        Some(match plural {
+            Plural::One => format!("Rechecking {count} email before saving…"),
+            _ => format!("Rechecking {count} emails before saving…"),
+        })
+    }
+
     /// Compute the full view without waiting on filesystem or worker actions.
     pub fn view(&self) -> BatchView {
         let rows = self.rows();

@@ -1,6 +1,6 @@
 //! Iterative MIME framing. Each span indexes immutable source bytes.
 use crate::{
-    Filename, MAX_MESSAGE_PARTS, PreparationError, Refusal, RunControl, error, grammar,
+    Filename, MimeBound, PreparationError, Refusal, RunControl, error, grammar,
     message::scan::{PhysicalCursor, PhysicalLine, field_colon, match_boundary},
 };
 use std::{collections::BTreeMap, ops::Range};
@@ -148,13 +148,6 @@ fn located(mut failure: PreparationError, section: &str) -> PreparationError {
 
 fn malformed(detail: &'static str) -> PreparationError {
     error(Refusal::Malformed, detail)
-}
-
-fn limit() -> PreparationError {
-    error(
-        Refusal::LimitExceeded,
-        "Inspected MIME part, nesting, or header admission limit exceeded",
-    )
 }
 
 fn previous_terminator(input: &[u8], end: usize, minimum: usize) -> usize {
@@ -310,8 +303,11 @@ impl Parser<'_, '_> {
             let charge = current.end - current.content.start;
             bytes_used += charge;
             self.header_bytes += charge;
-            if bytes_used > 1024 * 1024 || self.header_bytes > 8 * 1024 * 1024 {
-                return Err(limit());
+            if bytes_used > MimeBound::HeaderBytes.max() {
+                return Err(MimeBound::HeaderBytes.refused());
+            }
+            if self.header_bytes > MimeBound::TotalHeaderBytes.max() {
+                return Err(MimeBound::TotalHeaderBytes.refused());
             }
             if continuation {
                 let previous = fields.last_mut().ok_or_else(|| {
@@ -330,8 +326,11 @@ impl Parser<'_, '_> {
                         "Invalid line after MIME headers began",
                     )
                 })?;
-                if fields.len() >= 4096 || self.field_count >= 65_536 {
-                    return Err(limit());
+                if fields.len() >= MimeBound::HeaderFields.max() {
+                    return Err(MimeBound::HeaderFields.refused());
+                }
+                if self.field_count >= MimeBound::TotalHeaderFields.max() {
+                    return Err(MimeBound::TotalHeaderFields.refused());
                 }
                 self.field_count += 1;
                 fields.push(Field {
@@ -353,8 +352,11 @@ impl Parser<'_, '_> {
         opening: Option<Span>,
     ) -> Result<Entity, PreparationError> {
         self.control.checkpoint()?;
-        if self.tree.nodes.len() >= MAX_MESSAGE_PARTS || self.stack.len() >= 64 {
-            return Err(limit());
+        if self.tree.nodes.len() >= MimeBound::Parts.max() {
+            return Err(MimeBound::Parts.refused());
+        }
+        if self.stack.len() >= MimeBound::Nesting.max() {
+            return Err(MimeBound::Nesting.refused());
         }
         #[cfg(test)]
         crate::work_bounds::record(crate::work_bounds::Work::Node, 1, self.control)?;

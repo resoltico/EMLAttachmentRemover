@@ -80,6 +80,7 @@ impl EventSink for Sink {
                         + counts.created()
                         + counts.up_to_date()
                         + counts.planned()
+                        + counts.refused()
                         + counts.failed()
                         + counts.canceled()
                         + counts.uncertain()
@@ -240,7 +241,7 @@ fn differing_existing_bytes_keep_the_comparison_and_fail_without_overwrite() {
     )
     .unwrap();
     assert_eq!(outcome.result(), RunResult::Failure);
-    assert_eq!(outcome.counts().failed(), 1);
+    assert_eq!(outcome.counts().refused(), 1);
     assert_eq!(
         sink.items[0].error,
         Some((ErrorCode::DestinationExists, ErrorPhase::Existing))
@@ -566,7 +567,7 @@ fn exact_run_detail_budget_includes_reported_failures_and_omits_the_next_entry()
     )
     .unwrap();
     assert_eq!(outcome.counts().planned(), 4);
-    assert_eq!(outcome.counts().failed(), 1);
+    assert_eq!(outcome.counts().refused(), 1);
     assert_eq!(outcome.counts().not_processed(), 0);
     assert_eq!(sink.items.len(), 5);
     assert_eq!(
@@ -699,7 +700,7 @@ fn changed_owned_output_root_after_start_preserves_the_frozen_binding() {
     root.close().unwrap();
 }
 #[test]
-fn actual_mime_refusals_are_started_failures_and_do_not_hide_later_plans() {
+fn mime_refusals_keep_their_own_count_and_do_not_hide_later_plans() {
     let root = root();
     let malformed =
         include_bytes!("../../../tests/contract/mime/inputs/18-incomplete-multipart.eml");
@@ -721,7 +722,8 @@ fn actual_mime_refusals_are_started_failures_and_do_not_hide_later_plans() {
         &mut sink,
     )
     .unwrap();
-    assert_eq!(outcome.counts().failed(), 2);
+    assert_eq!(outcome.counts().refused(), 2);
+    assert_eq!(outcome.counts().failed(), 0);
     assert_eq!(outcome.counts().planned(), 1);
     assert_eq!(outcome.counts().not_processed(), 0);
     assert!(

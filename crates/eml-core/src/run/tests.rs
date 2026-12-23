@@ -502,7 +502,7 @@ fn mirrored_destinations_probe_once_per_filesystem_for_eligible_edits() {
     .unwrap();
     assert_eq!(sink.rejected, 2);
     assert_eq!(result.counts().created(), 3);
-    assert_eq!(result.counts().failed(), 2);
+    assert_eq!(result.counts().refused(), 2);
     PROBED.with_borrow(|observed| assert_eq!(observed.as_slice(), [0, 1]));
     assert_eq!(
         std::fs::read_dir(root.join(Path::new("out/inbox/refusing")))
@@ -763,7 +763,9 @@ fn check_admission_predicts_each_publication_capability() {
                 assert_eq!((error.code(), error.phase()), (code, ErrorPhase::Admission));
                 assert!(error.explanation().contains(wording));
                 assert_eq!(result.totals().plans, crate::catalog::PlanCounts::default());
-                assert_eq!(result.counts().failed(), 1);
+                let refused = usize::from(code == ErrorCode::DestinationUnsupported);
+                assert_eq!(result.counts().refused(), refused);
+                assert_eq!(result.counts().failed(), 1 - refused);
             }
             None => assert_eq!(result.counts().planned(), 1),
         }

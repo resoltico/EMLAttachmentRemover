@@ -234,7 +234,11 @@ pub(super) fn request_error(error: &eml_core::RequestPathError) -> String {
 pub(super) const OPENING: &str = "Opening…";
 
 pub(super) fn attachment_name(part: &eml_core::RemovedPart) -> String {
-    eml_core::catalog::part_name(part).to_string()
+    let name = eml_core::catalog::part_name(part);
+    match eml_core::catalog::removed_reason(part.reason) {
+        Some(reason) => format!("{name} ({reason})"),
+        None => name.to_string(),
+    }
 }
 pub(super) const STARTING: &str = "Starting…";
 pub(super) const CHECK_METADATA: &str = "Metadata from: read-only check\n";

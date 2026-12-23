@@ -1,7 +1,7 @@
 //! Bounded native reading and the one pure MIME preparation capability.
 use crate::fs::{BoundFile, BoundFileError, FileSignature};
 use crate::{
-    ErrorCode, ErrorPhase, MAX_MESSAGE_BYTES, PreparationError, PreparedMessage, Refusal,
+    AdmissionLimit, ErrorCode, ErrorPhase, MimeBound, PreparationError, PreparedMessage, Refusal,
     RunControl,
 };
 use sha2::{Digest, Sha256};
@@ -98,7 +98,7 @@ impl SourceContentId {
             |buffer, offset| file.read_at(buffer, offset),
             initial.size,
             control,
-            MAX_MESSAGE_BYTES,
+            MimeBound::MessageBytes.max(),
             |chunk| digest.update(chunk),
         )?;
         validate_binding(|| file.check_binding(), control)?;
@@ -177,7 +177,7 @@ enum ObtainedBytes {
 }
 
 // The private limit parameter permits small independent boundary/cancellation
-// tests. Production always supplies the one MAX_MESSAGE_BYTES policy authority.
+// tests. Production always supplies the MIME preparation bound.
 fn obtain_bytes(
     read: impl FnMut(&mut [u8], u64) -> io::Result<usize>,
     initial_size: u64,
@@ -237,7 +237,7 @@ fn read_chunks(
 
 fn oversize() -> SourcePreparationError {
     crate::error(
-        Refusal::MessageTooLarge,
+        Refusal::LimitExceeded(AdmissionLimit::Source(MimeBound::MessageBytes)),
         "Raw source exceeds the admitted byte limit",
     )
     .into()
@@ -254,7 +254,7 @@ fn check_source(
         return Err(BoundFileError::Changed.into());
     }
     validate_binding(|| file.check_binding(), control)?;
-    if initial.size > MAX_MESSAGE_BYTES as u64 {
+    if initial.size > MimeBound::MessageBytes.max() as u64 {
         return Err(oversize());
     }
     Ok(initial)
@@ -317,7 +317,7 @@ pub(super) fn prepare_source_observed(
         },
         initial.size,
         control,
-        MAX_MESSAGE_BYTES,
+        MimeBound::MessageBytes.max(),
     )?;
     // A capped prefix is not a stable oversize refusal until these checks pass.
     validate_binding(|| source.check_binding(), control)?;

@@ -1071,7 +1071,11 @@ fn attachment_warning_alone_keeps_the_problems_filter_visible() {
     assert_eq!(row.status, "Nothing to remove");
     assert_eq!(row.tone, eml_gui::Tone::Warn);
     select_first(&c);
-    assert!(ui.get_detail().notice.contains("Attachments kept"));
+    assert!(
+        ui.get_detail()
+            .notice
+            .contains("1 attachment was kept so the signature stays valid.")
+    );
     ui.invoke_toggle_problems();
     assert_eq!(ui.get_rows().row_count(), 2);
 }
@@ -1089,10 +1093,10 @@ fn completed_copy_describes_growth_from_the_note() {
     pump(&c, || !c.is_busy());
     select_first(&c);
     assert!(
-        !c.window()
+        c.window()
             .get_detail()
             .sentence
-            .contains("larger (removal note)")
+            .contains("246 B larger (removal note).")
     );
     c.start_selection();
     pump(&c, || !c.is_busy());
@@ -1101,7 +1105,7 @@ fn completed_copy_describes_growth_from_the_note() {
         c.window()
             .get_detail()
             .sentence
-            .contains("Copy is 246 B larger (removal note).")
+            .contains("246 B larger (removal note).")
     );
 }
 
@@ -2654,6 +2658,10 @@ fn desktop_rechecks_late_input_without_copying_until_second_activation() {
     let b = write(root, "02.eml", ATTACHMENT);
 
     ui.invoke_start_selection();
+    assert_eq!(
+        ui.get_view().progress_text,
+        "Rechecking 2 emails before saving…"
+    );
     pump(&c, || !c.is_busy());
     assert!(!copy_a.exists() && !copy_b.exists());
     assert_eq!(fs::read(&a).unwrap(), ATTACHMENT);
