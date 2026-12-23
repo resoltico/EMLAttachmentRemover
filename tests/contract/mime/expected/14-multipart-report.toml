@@ -1,2 +1,12 @@
-protects = "Preserves the baseline no change outcome for multipart report."
+protects = "Preserve and report the delivery-status part."
+changed_from_v13 = "Records why attachment-like content stays."
 outcome = "no_change"
+
+[[kept]]
+section = "2"
+content_type = "message/delivery-status"
+encoded_bytes = 154
+reason = "report"
+
+[warning]
+attachments_kept = false

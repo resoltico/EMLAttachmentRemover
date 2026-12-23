@@ -1,0 +1,14 @@
+From: scanner@office.example
+To: janis@example.net
+Subject: Scanned from MFP-4F
+Date: Mon, 21 Dec 2026 10:14:22 +0200
+Message-ID: <e3a9963a7d2b590a0e8c821e@office.example>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:f3c09a159c33008050549228444aa32a9ce80732eac174a563c8a3b43b0203e5  256  application/pdf  SCAN_20261221_101422.pdf

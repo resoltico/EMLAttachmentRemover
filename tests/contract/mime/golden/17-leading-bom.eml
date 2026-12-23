@@ -11,4 +11,13 @@ Content-Transfer-Encoding: 7bit
 
 Hello body
 
+--===============8566371770703467586==
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:932d2676c1e461ba50d559bba416fbc6af8da1f74309ae81370c615223d0e349  13  application/pdf  report.pdf
 --===============8566371770703467586==--

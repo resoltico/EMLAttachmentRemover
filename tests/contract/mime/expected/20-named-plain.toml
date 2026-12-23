@@ -1,2 +1,15 @@
-protects = "Preserves the baseline no change outcome for named plain."
-outcome = "no_change"
+protects = "Remove a later named plain text file."
+changed_from_v13 = "Outcome changes from no change to edited. Recursive policy changes the removed sections. Adds the deterministic removal note."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "text/plain"
+filename = "sample.bin"
+encoded_bytes = 86
+decoded_bytes = 3
+reason = "attachment"
+
+[warning]
+attachments_kept = false

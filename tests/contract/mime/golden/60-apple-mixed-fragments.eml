@@ -1,0 +1,62 @@
+From: Anna Berzina <anna.berzina@example.com>
+Subject: Q4 report
+Date: Mon, 21 Dec 2026 10:14:22 +0200
+Message-Id: <ebcaecd2aa30eb24fb11c037@example.com>
+To: Janis Ozols <janis@example.net>
+X-Mailer: Apple Mail (2.3826.300.87.4.3)
+Mime-Version: 1.0 (Mac OS X Mail 16.0 \(3826.300.87.4.3\))
+Content-Type: multipart/mixed; boundary="eml-ar-c3981f8b5843b070ec2d25fd2f24b238"
+
+--eml-ar-c3981f8b5843b070ec2d25fd2f24b238
+Content-Type: multipart/alternative;
+	boundary="Apple-Mail=_625D1ED9-2217-E60A-F369-2C6B28573559"
+
+--Apple-Mail=_625D1ED9-2217-E60A-F369-2C6B28573559
+Content-Transfer-Encoding: 7bit
+Content-Type: text/plain;
+	charset=us-ascii
+
+Hello,
+
+Attached the report:
+
+and the raw data:
+
+Regards,
+Anna
+--Apple-Mail=_625D1ED9-2217-E60A-F369-2C6B28573559
+Content-Type: multipart/mixed;
+	boundary="Apple-Mail=_BE0A4F06-3F9C-8B45-C1EC-13A0A11B569F"
+
+--Apple-Mail=_BE0A4F06-3F9C-8B45-C1EC-13A0A11B569F
+Content-Transfer-Encoding: 7bit
+Content-Type: text/html;
+	charset=us-ascii
+
+<html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8"></head><body><div>Hello,</div><div><br></div><div>Attached the report:</div><div></div></body></html>
+--Apple-Mail=_BE0A4F06-3F9C-8B45-C1EC-13A0A11B569F
+Content-Transfer-Encoding: 7bit
+Content-Type: text/html;
+	charset=us-ascii
+
+<html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8"></head><body><div></div><div>and the raw data:</div><div></div></body></html>
+--Apple-Mail=_BE0A4F06-3F9C-8B45-C1EC-13A0A11B569F
+Content-Transfer-Encoding: 7bit
+Content-Type: text/html;
+	charset=us-ascii
+
+<html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8"></head><body><div></div><div><br></div><div>Regards,<br>Anna</div></body></html>
+--Apple-Mail=_BE0A4F06-3F9C-8B45-C1EC-13A0A11B569F--
+--Apple-Mail=_625D1ED9-2217-E60A-F369-2C6B28573559--
+
+--eml-ar-c3981f8b5843b070ec2d25fd2f24b238
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:3bbd0967db89d47c60a80653b7b9d03abcef00ffb0a25accb427e94a17171226  256  application/pdf  Q4-report.pdf
+- sha256:18f7b0376f9fcc5d9bec559c0c6dfbae62686384e000c49c27a1ec6f979fed21  256  application/zip  raw-data.zip
+--eml-ar-c3981f8b5843b070ec2d25fd2f24b238--

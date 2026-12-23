@@ -1,10 +1,23 @@
-protects = "Preserves the baseline edited outcome for later log and pdf."
+protects = "Remove both a later named log and a PDF."
+changed_from_v13 = "Recursive policy changes the removed sections. Adds the deterministic removal note."
 outcome = "edited"
 anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "text/plain"
+filename = "log.txt"
+encoded_bytes = 55
+decoded_bytes = 11
+reason = "attachment"
 
 [[removed]]
 section = "3"
 content_type = "application/pdf"
 filename = "r.pdf"
-reason = "attachment"
 encoded_bytes = 93
+decoded_bytes = 9
+reason = "attachment"
+
+[warning]
+attachments_kept = false

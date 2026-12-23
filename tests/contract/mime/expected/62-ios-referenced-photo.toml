@@ -1,11 +1,12 @@
 protects = "A referenced iOS photo stays without an attachments-kept warning."
-pending = "WP1"
+changed_from_v13 = "Records why attachment-like content stays."
 outcome = "no_change"
 
 [[kept]]
 section = "2.2"
 content_type = "image/jpeg"
 filename = "IMG_0012.jpeg"
+encoded_bytes = 566
 reason = "referenced"
 
 [warning]

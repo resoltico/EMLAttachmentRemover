@@ -1,0 +1,15 @@
+Content-Type: multipart/mixed; boundary=B
+
+--B
+
+body
+--B
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:c25aef813e18babd422d80f357b3e6b06672595e2452c62fef8d56afe1ea2dfd  14  text/html  invoice.html
+--B--

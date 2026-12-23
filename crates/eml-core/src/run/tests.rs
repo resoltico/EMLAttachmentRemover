@@ -110,13 +110,13 @@ fn preparation_failure_keeps_the_native_mime_section() {
     for section in [None, Some("2.1")] {
         let item = preparation_failure(SourcePreparationError::Preparation(
             PreparationError::Refused {
-                kind: crate::Refusal::NoSafeCopy,
+                kind: crate::Refusal::Malformed,
                 section: section.map(str::to_owned),
                 detail: "Protected test entity",
             },
         ));
         assert_eq!(item.section(), section);
-        assert_eq!(item.error().code(), ErrorCode::NoSafeCopy);
+        assert_eq!(item.error().code(), ErrorCode::Malformed);
     }
 }
 

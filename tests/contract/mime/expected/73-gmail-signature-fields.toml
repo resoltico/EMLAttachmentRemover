@@ -1,5 +1,5 @@
 protects = "Deleting a Gmail attachment strips the stale DKIM and ARC fields."
-pending = "WP1"
+changed_from_v13 = "Outcome changes from no change to edited. Recursive policy changes the removed sections. Adds the deterministic removal note."
 outcome = "edited"
 anchor = "append"
 stripped_fields = ["arc-authentication-results", "arc-message-signature", "arc-seal", "dkim-signature"]
@@ -8,6 +8,8 @@ stripped_fields = ["arc-authentication-results", "arc-message-signature", "arc-s
 section = "2"
 content_type = "application/pdf"
 filename = "signoff.pdf"
+encoded_bytes = 556
+decoded_bytes = 256
 reason = "attachment"
 
 [warning]

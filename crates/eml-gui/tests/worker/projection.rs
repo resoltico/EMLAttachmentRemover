@@ -83,6 +83,8 @@ fn observation(outcome: Outcome, root: &std::path::Path, name: &str) -> SettledI
         content_type: "application/pdf".into(),
         filename: Some("report.pdf".into()),
         bytes: 500,
+        decoded_bytes: None,
+        sha256_decoded: None,
         reason: eml_core::RemovalReason::Attachment,
     }];
     match outcome {

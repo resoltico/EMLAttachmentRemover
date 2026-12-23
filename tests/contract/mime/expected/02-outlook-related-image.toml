@@ -1,2 +1,13 @@
 protects = "Preserves the baseline no change outcome for outlook related image."
+changed_from_v13 = "Records why attachment-like content stays."
 outcome = "no_change"
+
+[[kept]]
+section = "2"
+content_type = "image/png"
+filename = "image001.png"
+encoded_bytes = 351
+reason = "referenced"
+
+[warning]
+attachments_kept = false

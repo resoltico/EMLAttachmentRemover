@@ -1,0 +1,34 @@
+MIME-Version: 1.0
+From: Liga Kalnina <liga.kalnina@gmail.com>
+Date: Mon, 21 Dec 2026 11:20:05 +0200
+Message-ID: <CAJ91d5f909a6e49e1197fcb548981074@mail.gmail.com>
+Subject: Files
+To: Janis Ozols <janis@example.net>
+Content-Type: multipart/mixed; boundary="000000000000b9ac77e3ade63155"
+
+--000000000000b9ac77e3ade63155
+Content-Type: multipart/alternative; boundary="0000000000005d9639ceee2fe6c8"
+
+--0000000000005d9639ceee2fe6c8
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Files attached =F0=9F=8E=89
+--0000000000005d9639ceee2fe6c8
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<div dir=3D"ltr">Files attached =F0=9F=8E=89</div>
+--0000000000005d9639ceee2fe6c8--
+--000000000000b9ac77e3ade63155
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:f78d7f9ae0292399749beada88679211889ebdd4fa535e9f2c27b6db62fb1985  256  application/pdf  🎉 Party plan 🥳.pdf
+- sha256:7cfa5506ff7e10cb6448ee1147006cd9e147839ec0f4c7b850d32bf3bad6a0ea  256  application/pdf  חשבונית מס 2026.pdf
+- sha256:25675fa97a15cb08ba0a79d6c0cbab5331ec808ca585aa81b464ef3a9ae71aef  256  application/pdf  Pārskats_Ģirts_Ļoti_Ņiprs.pdf
+--000000000000b9ac77e3ade63155--

@@ -1,0 +1,67 @@
+From: Anna Berzina <anna.berzina@example.com>
+Subject: Site photo and contract
+Date: Mon, 21 Dec 2026 10:14:22 +0200
+Message-Id: <d4b0a3876875402b809d812e@example.com>
+To: Janis Ozols <janis@example.net>
+X-Mailer: Apple Mail (2.3826.300.87.4.3)
+Mime-Version: 1.0 (Mac OS X Mail 16.0 \(3826.300.87.4.3\))
+Content-Type: multipart/mixed; boundary="eml-ar-818e3fce744c97584ea90ca0122c4f7d"
+
+--eml-ar-818e3fce744c97584ea90ca0122c4f7d
+Content-Type: multipart/alternative;
+	boundary="Apple-Mail=_09E3C307-025F-F700-785C-B19E6E04D3C0"
+
+--Apple-Mail=_09E3C307-025F-F700-785C-B19E6E04D3C0
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Hi Janis,
+
+Here is the site photo:
+
+
+and the signed contract (inline):
+
+
+Best,
+Anna
+--Apple-Mail=_09E3C307-025F-F700-785C-B19E6E04D3C0
+Content-Type: multipart/related;
+	type="text/html";
+	boundary="Apple-Mail=_D20C7825-3B7F-4E66-38C5-C38A351B3268"
+
+--Apple-Mail=_D20C7825-3B7F-4E66-38C5-C38A351B3268
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Hi Janis,Photo:<img apple-inline=3D"yes" src=3D"ci=
+d:6A1F0C2E-3B4D-4E5F-8A9B=
+-0C1D2E3F4A5B">Contract:<img apple-inline=3D"yes" src=3D"cid:9C8B7A6D-5E4F-=
+4321-8765-0FEDCBA98765">Best,Anna
+--Apple-Mail=_D20C7825-3B7F-4E66-38C5-C38A351B3268
+Content-Disposition: inline;
+	filename=IMG_4471.jpeg
+Content-Type: image/jpeg;
+	x-unix-mode=0644;
+	name="IMG_4471.jpeg"
+Content-Transfer-Encoding: base64
+Content-Id: <6A1F0C2E-3B4D-4E5F-8A9B-0C1D2E3F4A5B>
+
+/9j/4AAQSkZJRgC7M9021s0nFZbvJ3iwc3n8Y4BgN6B+xoBzOYtFQzyC8U1B4S/v0WUPNmGow8Ol
+APqIOQj2XBglm+FLT1fn74jI0oiKgynXN4Hs6vTfDY3IndT8HTtcfTWs+FvuCG0CsBsEI8mZXcQu
+FpW6uwh2DTvZBWYUjqCEpv/g5tfVhs0QNDrW9hi4R8zrMBBvFVzTMXzOIyJpCDxqUmeZBmC8GVNa
+o1quV/yfE7g8AfyTiXIvBYeMYXR2eHdjnVZ81ppdZOoFVfrv2sCovlwgYWAzSlElf9DqA4yESdmL
+UVYZybFIYrT72jwvJqsJsDCzcLWzoLIlBldCHg==
+--Apple-Mail=_D20C7825-3B7F-4E66-38C5-C38A351B3268--
+--Apple-Mail=_09E3C307-025F-F700-785C-B19E6E04D3C0--
+
+--eml-ar-818e3fce744c97584ea90ca0122c4f7d
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:1dc13c915e552a5e63c89fbb8d0bbe6c037d9f094dcd1f871eb60d59ee4f2beb  256  application/pdf  Contract-signed.pdf
+--eml-ar-818e3fce744c97584ea90ca0122c4f7d--

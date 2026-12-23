@@ -703,11 +703,12 @@ fn changed_owned_output_root_after_start_preserves_the_frozen_binding() {
 #[test]
 fn actual_mime_refusals_are_started_failures_and_do_not_hide_later_plans() {
     let root = root();
-    let trailing = include_bytes!("../../../tests/contract/mime/inputs/16-content-after-end.eml");
-    fs::write(root.path().join("trailing.eml"), trailing).unwrap();
+    let malformed =
+        include_bytes!("../../../tests/contract/mime/inputs/18-incomplete-multipart.eml");
+    fs::write(root.path().join("malformed.eml"), malformed).unwrap();
     fs::write(
-        root.path().join("no-body.eml"),
-        include_bytes!("../../../tests/contract/mime/inputs/09-attachment-only.eml"),
+        root.path().join("mailbox.eml"),
+        include_bytes!("../../../tests/contract/mime/inputs/15-mailbox-export.eml"),
     )
     .unwrap();
     fs::write(root.path().join("valid.eml"), INPUT).unwrap();
@@ -715,7 +716,7 @@ fn actual_mime_refusals_are_started_failures_and_do_not_hide_later_plans() {
     let outcome = dry_run(
         &request(
             root.path(),
-            &["trailing.eml", "no-body.eml", "valid.eml"],
+            &["malformed.eml", "mailbox.eml", "valid.eml"],
             None,
         ),
         &RunControl::default(),
@@ -725,13 +726,15 @@ fn actual_mime_refusals_are_started_failures_and_do_not_hide_later_plans() {
     assert_eq!(outcome.counts().failed(), 2);
     assert_eq!(outcome.counts().planned(), 1);
     assert_eq!(outcome.counts().not_processed(), 0);
-    assert_eq!(
-        sink.items[1].error,
-        Some((ErrorCode::TrailingContent, ErrorPhase::Prepare))
+    assert!(
+        sink.items
+            .iter()
+            .any(|item| item.error == Some((ErrorCode::Malformed, ErrorPhase::Prepare)))
     );
-    assert_eq!(
-        sink.items[0].error,
-        Some((ErrorCode::NoSafeCopy, ErrorPhase::Prepare))
+    assert!(
+        sink.items
+            .iter()
+            .any(|item| item.error == Some((ErrorCode::MailboxFile, ErrorPhase::Prepare)))
     );
     assert_eq!(sink.items[2].action, Some(PlanAction::Create));
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3);

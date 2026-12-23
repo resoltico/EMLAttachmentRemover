@@ -31,4 +31,13 @@ METHOD:REQUEST
 END:VCALENDAR
 --a1--
 
+--m1
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:215efae54e34ac5657da47b49c8d1bd8ea12649ee1efa838c9a47d7233f18afb  32  application/ics  invite.ics
 --m1--

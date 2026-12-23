@@ -1,3 +1,21 @@
-protects = "Preserves the baseline refused outcome for unexpected outer tail."
-outcome = "refused"
-refusal = "TRAILING_CONTENT"
+protects = "Preserve a nonblank tail while removing the attachment."
+changed_from_v13 = "Outcome changes from refused to edited. Recursive policy changes the removed sections. Adds the deterministic removal note. Records why attachment-like content stays."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "text/plain"
+filename = "notes.txt"
+encoded_bytes = 126
+decoded_bytes = 25
+reason = "attachment"
+
+[[kept]]
+section = ""
+content_type = "multipart/mixed"
+encoded_bytes = 22
+reason = "epilogue"
+
+[warning]
+attachments_kept = false

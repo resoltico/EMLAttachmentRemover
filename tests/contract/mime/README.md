@@ -15,16 +15,16 @@ in `protects` and record changed outcomes or facts in `changed_from_v13`.
 - `[[kept]]` records attachment-like parts that stay. `[warning]` records
   whether the case has the attachments-kept warning.
 
-Cases marked `pending = "WP1"` specify recursive policy outcomes and are listed
-separately by both runners. Their byte counts and goldens are added when the
-recursive policy produces copies. The baseline `retention` assertions apply
-until the protocol represents individual kept parts.
+Every edited golden owns the exact removal note bytes. Section indices refer to
+source order, including for embedded messages. A root kept record uses an empty
+section. If a case changes from the baseline expected result, its expectation
+states why.
 
 Run the pure preparation suite and qualify the executable with Python 3.11 or
 later available to the smoke script:
 
 ```sh
-cargo test -p eml-message --test preparation --test equivalence -- --nocapture
+cargo test -p eml-message --test preparation -- --nocapture
 bash scripts/smoke-cli.sh /absolute/path/to/emlattachmentremover tests/contract/mime
 bash scripts/smoke-cli.sh --self-test
 ```

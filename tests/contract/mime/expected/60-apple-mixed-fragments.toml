@@ -1,5 +1,5 @@
 protects = "Apple Mail HTML fragments survive while two named files are removed from a nested mixed part."
-pending = "WP1"
+changed_from_v13 = "Outcome changes from no change to edited. Recursive policy changes the removed sections. Adds the deterministic removal note."
 outcome = "edited"
 anchor = "wrap"
 
@@ -7,12 +7,16 @@ anchor = "wrap"
 section = "2.2"
 content_type = "application/pdf"
 filename = "Q4-report.pdf"
+encoded_bytes = 519
+decoded_bytes = 256
 reason = "unreferenced_file"
 
 [[removed]]
 section = "2.4"
 content_type = "application/zip"
 filename = "raw-data.zip"
+encoded_bytes = 521
+decoded_bytes = 256
 reason = "attachment"
 
 [warning]

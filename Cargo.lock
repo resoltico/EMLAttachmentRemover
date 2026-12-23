@@ -1266,13 +1266,16 @@ dependencies = [
 name = "eml-message"
 version = "13.0.0"
 dependencies = [
+ "aho-corasick",
  "base64",
  "encoding_rs",
  "mail-parser",
  "memchr",
  "proptest",
  "serde",
+ "sha2",
  "toml",
+ "unicode-segmentation",
 ]
 
 [[package]]

@@ -1,5 +1,5 @@
 protects = "A file with an unreferenced Content-Location is removed."
-pending = "WP1"
+changed_from_v13 = "Outcome changes from no change to edited. Recursive policy changes the removed sections. Adds the deterministic removal note."
 outcome = "edited"
 anchor = "append"
 
@@ -7,6 +7,8 @@ anchor = "append"
 section = "2"
 content_type = "application/pdf"
 filename = "Report.pdf"
+encoded_bytes = 525
+decoded_bytes = 256
 reason = "attachment"
 
 [warning]

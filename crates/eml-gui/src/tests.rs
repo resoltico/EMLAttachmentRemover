@@ -503,6 +503,8 @@ fn an_unnamed_attachment_keeps_its_media_hint() {
         content_type: "image/png".into(),
         filename: None,
         bytes: 100,
+        decoded_bytes: None,
+        sha256_decoded: None,
         reason: eml_core::RemovalReason::Attachment,
     };
     let view = wording::attachment(&part);

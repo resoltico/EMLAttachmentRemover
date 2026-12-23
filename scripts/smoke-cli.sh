@@ -248,7 +248,7 @@ def verify_result(result, contract, version, name, status, facts, details, work,
         require(copy.read_bytes() == golden, "copy differs from golden")
         check_publication(item["publication"], candidate)
         fields(item, source_bytes=len(original), copy_bytes=len(golden),
-               net_reduction_bytes=len(original) - len(golden), error=None)
+               net_reduction_bytes=(len(original) - len(golden) if len(golden) <= len(original) else None), error=None)
         check_path(item["destination"], copy)
         check_retention(item["retention"])
         fields(item["retention"], **details.get("retention", {}))
@@ -258,8 +258,6 @@ def verify_result(result, contract, version, name, status, facts, details, work,
                     and (part["filename"] is None or isinstance(part["filename"], str))
                     and type(part["bytes"]) is int and 0 < part["bytes"] <= len(original),
                     f"invalid removed entity: {part}")
-        require(sum(part["bytes"] for part in item["removed"]) <= len(original) - len(golden),
-                "removed entity bytes exceed net reduction")
         fields(item, removed_bytes=sum(part["bytes"] for part in item["removed"]))
         for part, expected_part in zip(item["removed"], details["removed"], strict=True):
             fields(part, **expected_part)
@@ -276,7 +274,7 @@ def verify_result(result, contract, version, name, status, facts, details, work,
         fields(error, code=facts[0], phase="prepare")
         require(error.get("path") is None and error.get("cleanup") is None
                 and isinstance(error["detail"], str) and error["detail"]
-                and (error["section"] is None or re.fullmatch(r"[1-9][0-9]{0,3}", error["section"])),
+                and (error["section"] is None or re.fullmatch(r"[1-9][0-9]{0,3}(?:\.[1-9][0-9]{0,3}){0,63}", error["section"])),
                 f"invalid preparation error: {error}")
     require({path.name for path in work.iterdir()} == entries, "unexpected scratch-directory entries")
 
@@ -444,7 +442,7 @@ def self_test(repo):
             if golden is not None:
                 (contract / "golden" / "a.eml").write_bytes(golden)
                 output.write_bytes(golden)
-                item.update(source_bytes=len(source), copy_bytes=len(golden), net_reduction_bytes=len(source)-len(golden))
+                item.update(source_bytes=len(source), copy_bytes=len(golden), net_reduction_bytes=(len(source)-len(golden) if len(golden) <= len(source) else None))
                 if removed is not None:
                     item.update(removed=removed, removal_count=len(removed),
                                 removed_bytes=sum(part["bytes"] for part in removed))
@@ -480,8 +478,8 @@ def self_test(repo):
         rejects(change(1, ["publication", "cleanup", "state"], "complete"), "not_needed")
         rejects(change(1, ["source", "native"], native_model(work / "missing" / "a.eml")), "incorrect native path")
         rejects(change(1, ["source", "native"], native_model(work / "a.eml", not WINDOWS)), "expected native encoding")
-        rejects(change(1, ["retention", "possible_resources"], 9999), "opaque root has inspected children")
-        rejects(change(1, ["retention", "opaque_compounds"], 9999), "opaque root has inspected children")
+        rejects(change(1, ["retention", "possible_resources"], 10000), "invalid retention")
+        rejects(change(1, ["retention", "opaque_compounds"], -1), "invalid retention")
         rejects(change(2, ["run_error"], {}), "run_error")
         residue = work / ".staging"
         residue.touch()
@@ -501,14 +499,14 @@ def self_test(repo):
                                  "edited", ["2"], (sample / "golden" / name).read_bytes(),
                                  dict(removed=[dict(section="2", reason="attachment", content_type="application/pdf",
                                                     filename="report.pdf", bytes=507)],
-                                      retention=dict(possible_resources=0, opaque_compounds=1, opaque_root=False)))
+                                      retention=dict(possible_resources=0, opaque_compounds=0, opaque_root=False)))
         rejects(change(1, ["stripped_fields"], ["x-made-up"]), "stripped_fields")
         for field, value in [("content_type", "image/jpeg"), ("filename", "different.jpg"), ("bytes", 1),
                              ("reason", "unreferenced_file"), ("section", "3")]:
             rejects(change(1, ["removed", 0, field], value), field)
-        rejects(change(1, ["retention", "opaque_compounds"], 0), "opaque_compounds")
+        rejects(change(1, ["retention", "opaque_compounds"], 1), "opaque_compounds")
         rejects(change(1, ["retention", "possible_resources"], 2), "possible_resources")
-        rejects(change(1, ["retention", "opaque_root"], True), "opaque root has inspected children")
+        rejects(change(1, ["retention", "opaque_root"], True), "opaque_root")
         rejects(change(1, ["publication", "file_sync", "method"], "fsync" if WINDOWS else "flush_file_buffers"),
                 "method")
         rejects(change(1, ["publication", "namespace_sync", "method"], "fsync_fullfsync"), "method")
@@ -592,12 +590,11 @@ def self_test(repo):
         name = "48-multiple-attachments.eml"
         source = (sample / "inputs" / name).read_bytes()
         golden = (sample / "golden" / name).read_bytes()
-        reduction = len(source) - len(golden)
         removed = [dict(section=section, content_type="text/plain", filename=None, bytes=1, reason="attachment")
                    for section in ("2", "4")]
         _, change = scenario("created-attachment.jsonl", source, "edited", ["2", "4"], golden,
                              details=dict(removed=removed), removed=removed)
-        rejects(change(1, ["removed", 0, "bytes"], reduction), "removed entity bytes exceed net reduction")
+        rejects(change(1, ["removed_bytes"], 10), "removed_bytes")
     print("CLI smoke negative controls passed")
 
 

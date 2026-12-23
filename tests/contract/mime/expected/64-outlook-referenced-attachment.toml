@@ -1,18 +1,22 @@
 protects = "A referenced Outlook logo stays even with attachment disposition."
-pending = "WP1"
+changed_from_v13 = "Adds the deterministic removal note. Records why attachment-like content stays."
 outcome = "edited"
 anchor = "append"
+stripped_fields = ["x-ms-has-attach"]
 
 [[removed]]
 section = "3"
 content_type = "application/pdf"
 filename = "Report.pdf"
+encoded_bytes = 643
+decoded_bytes = 256
 reason = "attachment"
 
 [[kept]]
 section = "2"
 content_type = "image/jpeg"
 filename = "image001.jpg"
+encoded_bytes = 689
 reason = "referenced"
 
 [warning]

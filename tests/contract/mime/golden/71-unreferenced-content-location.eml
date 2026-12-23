@@ -1,0 +1,22 @@
+From: x <x@example.com>
+To: janis@example.net
+Subject: Report
+Date: Mon, 21 Dec 2026 10:14:22 +0200
+Message-ID: <744f6e10b4f082c60d7b1839@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="----=_Part_70817_2144248923.8993933514717"
+
+------=_Part_70817_2144248923.8993933514717
+Content-Type: text/plain; charset=us-ascii
+
+Report attached.
+------=_Part_70817_2144248923.8993933514717
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:d09dac8d67ca8ed5225b12a181d1272acc17cf164f687089c78ae5a6d4e8e2ee  256  application/pdf  Report.pdf
+------=_Part_70817_2144248923.8993933514717--

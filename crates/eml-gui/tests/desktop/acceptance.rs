@@ -482,7 +482,7 @@ fn status_header_aligns_with_text() {
     for (heading, text) in [
         ("Email", "one"),
         ("Removals", "report.pdf"),
-        ("Size", "1.0 kB → 513 B"),
+        ("Size", "1.0 kB → 834 B"),
         ("Status", "Copy saved"),
     ] {
         let header = label(&ui, heading);
@@ -1485,7 +1485,7 @@ fn chips_size_and_status_share_row_centre() {
     let ui = c.window();
     let row = label(&ui, "one.eml. Ready. 1 attachment.");
     let centre = row.absolute_position().y + row.size().height / 2.0;
-    for text in ["report.pdf", "1.0 kB → 513 B", "Ready"] {
+    for text in ["report.pdf", "1.0 kB → 834 B", "Ready"] {
         let e = label(&ui, text);
         assert!(
             (e.absolute_position().y + e.size().height / 2.0 - centre).abs() <= 1.0,
@@ -2770,11 +2770,12 @@ fn popup_path_rows_fit_and_dispatch_by_pointer_and_keyboard() {
 }
 
 #[test]
-fn attachment_only_check_explains_the_refusal_and_keeps_technical_detail() {
+fn malformed_check_explains_the_refusal_and_keeps_technical_detail() {
     init_no_event_loop();
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path();
-    let input = include_bytes!("../../../../tests/contract/mime/inputs/43-all-attachments.eml");
+    let input =
+        include_bytes!("../../../../tests/contract/mime/inputs/18-incomplete-multipart.eml");
     let source = write(root, "attachments.eml", input);
     let c = reviewed_controller(root);
     c.stage(vec![source.clone()]).unwrap();
@@ -2782,11 +2783,10 @@ fn attachment_only_check_explains_the_refusal_and_keeps_technical_detail() {
     select_first(&c);
     assert_eq!(
         c.window().get_detail().sentence,
-        "The message body could not be kept safely after removing the attachments. No copy was made."
+        "This email’s structure is damaged or incomplete. No copy was made."
     );
     let detailed = c.clipboard_text().unwrap();
-    assert!(detailed.contains("NO_SAFE_COPY"));
-    assert!(detailed.contains("No direct child with absent or inline disposition would survive"));
+    assert!(detailed.contains("MALFORMED"));
     assert!(!c.window().get_view().can_start);
     assert_eq!(fs::read(source).unwrap(), input);
     assert!(!root.join("attachments.attachments-removed.eml").exists());

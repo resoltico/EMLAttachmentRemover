@@ -1,19 +1,25 @@
 //! Public corpus expectations are authored independently from the preparer.
-use eml_message::{Preparation, PreparationError, Refusal, RunControl};
+use eml_message::{KeptPart, NoteAnchor, Preparation, PreparationError, Refusal, RunControl};
 use serde::Deserialize;
 use std::{collections::BTreeSet, fs, path::Path};
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Expected {
     protects: String,
     outcome: Outcome,
     refusal: Option<String>,
     anchor: Option<Anchor>,
-    pending: Option<String>,
+    #[serde(rename = "changed_from_v13")]
+    _changed_from_v13: Option<String>,
     #[serde(default)]
     stripped_fields: Vec<String>,
     #[serde(default)]
-    removed: Vec<Removal>,
+    removed: Vec<Part>,
+    #[serde(default)]
+    kept: Vec<Part>,
+    #[serde(default)]
+    warning: Warning,
 }
 
 #[derive(Deserialize, PartialEq, Debug)]
@@ -33,12 +39,36 @@ enum Anchor {
 }
 
 #[derive(Deserialize, PartialEq, Debug)]
-struct Removal {
+struct Part {
     section: String,
     content_type: String,
     filename: Option<String>,
     reason: String,
     encoded_bytes: Option<u64>,
+    decoded_bytes: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+struct Warning {
+    attachments_kept: bool,
+}
+
+fn assert_kept(expected: &[Part], actual: &[KeptPart], name: &str) {
+    let actual: Vec<_> = actual
+        .iter()
+        .map(|part| Part {
+            section: part.section.clone(),
+            content_type: part.content_type.clone(),
+            filename: part
+                .filename
+                .as_ref()
+                .map(|value| value.to_string_lossy().into_owned()),
+            reason: part.reason.as_str().into(),
+            encoded_bytes: Some(part.encoded_bytes),
+            decoded_bytes: None,
+        })
+        .collect();
+    assert_eq!(expected, actual, "{name}: kept parts");
 }
 
 fn case_names(directory: &Path, extension: &str) -> BTreeSet<String> {
@@ -65,8 +95,6 @@ fn refusal_code(kind: Refusal) -> &'static str {
         Refusal::Malformed | Refusal::HeaderSyntax { .. } | Refusal::NotEmail => "MALFORMED",
         Refusal::MailboxFile => "MAILBOX_FILE",
         Refusal::MessageTooLarge | Refusal::LimitExceeded => "LIMIT_EXCEEDED",
-        Refusal::NoSafeCopy => "NO_SAFE_COPY",
-        Refusal::TrailingContent => "TRAILING_CONTENT",
         Refusal::Internal => "INTERNAL",
     }
 }
@@ -82,7 +110,6 @@ pub(super) fn verify(
 
     let control = RunControl::default();
     let mut edited = BTreeSet::new();
-    let mut pending = 0;
     for name in expected {
         let manifest =
             fs::read_to_string(contract.join("expected").join(format!("{name}.toml"))).unwrap();
@@ -116,17 +143,15 @@ pub(super) fn verify(
             sections.is_sorted_by(|left, right| left < right),
             "{name}: sections must be unique and ordered"
         );
-        if let Some(package) = case.pending {
-            assert_eq!(package, "WP1", "{name}");
-            println!("pending WP1: {name}");
-            pending += 1;
-            continue;
-        }
-
         let input = fs::read(contract.join("inputs").join(format!("{name}.eml"))).unwrap();
         match (case.outcome, prepare(&input, &control)) {
             (Outcome::Edited, Ok(Preparation::Edited(edit))) => {
-                assert_eq!(case.anchor, Some(Anchor::Append), "{name}");
+                let anchor = match edit.anchor() {
+                    NoteAnchor::Append => Anchor::Append,
+                    NoteAnchor::Wrap => Anchor::Wrap,
+                    NoteAnchor::ReplaceRoot => Anchor::ReplaceRoot,
+                };
+                assert_eq!(case.anchor, Some(anchor), "{name}");
                 let golden = fs::read(contract.join("golden").join(format!("{name}.eml"))).unwrap();
                 assert!(
                     edit.as_bytes() == golden,
@@ -136,7 +161,7 @@ pub(super) fn verify(
                 let removals = edit
                     .removed()
                     .iter()
-                    .map(|part| Removal {
+                    .map(|part| Part {
                         section: part.section.clone(),
                         content_type: part.content_type.clone(),
                         filename: part
@@ -145,9 +170,16 @@ pub(super) fn verify(
                             .map(|value| value.to_string_lossy().into_owned()),
                         reason: part.reason.as_str().into(),
                         encoded_bytes: Some(part.bytes),
+                        decoded_bytes: part.decoded_bytes,
                     })
                     .collect::<Vec<_>>();
                 assert_eq!(removals, case.removed, "{name}");
+                assert_kept(&case.kept, edit.kept(), &name);
+                assert_eq!(
+                    case.warning.attachments_kept,
+                    edit.attachments_kept(),
+                    "{name}"
+                );
                 assert!(
                     matches!(
                         prepare(edit.as_bytes(), &control),
@@ -157,7 +189,13 @@ pub(super) fn verify(
                 );
                 edited.insert(name);
             }
-            (Outcome::NoChange, Ok(Preparation::NoChange(_))) => {}
+            (Outcome::NoChange, Ok(Preparation::NoChange(unchanged))) => {
+                assert_kept(&case.kept, &unchanged.kept, &name);
+                assert_eq!(
+                    case.warning.attachments_kept, unchanged.attachments_kept,
+                    "{name}"
+                );
+            }
             (Outcome::Refused, Err(PreparationError::Refused { kind, .. })) => {
                 assert_eq!(Some(refusal_code(kind)), case.refusal.as_deref(), "{name}");
             }
@@ -169,8 +207,5 @@ pub(super) fn verify(
         edited,
         "missing or orphan goldens"
     );
-    println!(
-        "MIME corpus: {} verified, {pending} pending",
-        inputs.len() - pending
-    );
+    println!("MIME corpus: {} verified", inputs.len());
 }

@@ -1,5 +1,5 @@
 protects = "Gmail related image references keep the image and unreferenced Content-ID does not protect the file."
-pending = "WP1"
+changed_from_v13 = "Outcome changes from no change to edited. Recursive policy changes the removed sections. Adds the deterministic removal note. Records why attachment-like content stays."
 outcome = "edited"
 anchor = "append"
 
@@ -7,12 +7,15 @@ anchor = "append"
 section = "2"
 content_type = "application/pdf"
 filename = "Full report.pdf"
+encoded_bytes = 564
+decoded_bytes = 256
 reason = "attachment"
 
 [[kept]]
 section = "1.2"
 content_type = "image/png"
 filename = "chart.png"
+encoded_bytes = 544
 reason = "referenced"
 
 [warning]

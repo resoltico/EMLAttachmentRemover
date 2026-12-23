@@ -1,2 +1,23 @@
-protects = "Preserves the baseline no change outcome for all attachment nested container."
-outcome = "no_change"
+protects = "Collapse a nested mixed part after listing both removed attachments."
+changed_from_v13 = "Outcome changes from no change to edited. Recursive policy changes the removed sections. Adds the deterministic removal note."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2.1"
+content_type = "application/pdf"
+filename = "report.pdf"
+encoded_bytes = 507
+decoded_bytes = 272
+reason = "attachment"
+
+[[removed]]
+section = "2.2"
+content_type = "image/png"
+filename = "a.png"
+encoded_bytes = 319
+decoded_bytes = 144
+reason = "attachment"
+
+[warning]
+attachments_kept = false

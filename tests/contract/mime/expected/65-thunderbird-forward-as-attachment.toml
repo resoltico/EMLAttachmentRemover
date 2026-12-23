@@ -1,5 +1,5 @@
 protects = "The attached Thunderbird forward remains readable after its inner files are removed."
-pending = "WP1"
+changed_from_v13 = "Recursive policy changes the removed sections. Adds the deterministic removal note. Records why attachment-like content stays."
 outcome = "edited"
 anchor = "append"
 
@@ -7,13 +7,23 @@ anchor = "append"
 section = "2.2"
 content_type = "application/pdf"
 filename = "inner-invoice.pdf"
+encoded_bytes = 568
+decoded_bytes = 256
 reason = "attachment"
 
 [[removed]]
 section = "2.3"
 content_type = "image/jpeg"
 filename = "inner-photo.jpg"
+encoded_bytes = 559
+decoded_bytes = 256
 reason = "attachment"
+
+[[kept]]
+section = ""
+content_type = "multipart/mixed"
+encoded_bytes = 46
+reason = "preamble"
 
 [warning]
 attachments_kept = false

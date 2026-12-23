@@ -1,5 +1,5 @@
 protects = "Unreferenced named files with inline disposition are removed."
-pending = "WP1"
+changed_from_v13 = "Outcome changes from no change to edited. Recursive policy changes the removed sections. Adds the deterministic removal note."
 outcome = "edited"
 anchor = "append"
 
@@ -7,12 +7,16 @@ anchor = "append"
 section = "2"
 content_type = "application/pdf"
 filename = "Scan-001.pdf"
+encoded_bytes = 517
+decoded_bytes = 256
 reason = "unreferenced_file"
 
 [[removed]]
 section = "3"
 content_type = "image/png"
 filename = "Scan-002.png"
+encoded_bytes = 511
+decoded_bytes = 256
 reason = "unreferenced_file"
 
 [warning]

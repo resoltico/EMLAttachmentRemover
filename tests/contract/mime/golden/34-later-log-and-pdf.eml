@@ -6,7 +6,13 @@ Content-Type: text/plain
 
 retained plain
 --M
-Content-Type: text/plain; name="log.txt"
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
 
-removed log
+Attachments removed by EML Attachment Remover:
+
+- sha256:39b5ae29474313c0fa8b7f51cc4288db67f6b1b452fc2de06c28ea4740d91101  11  text/plain  log.txt
+- sha256:d1cb546b102fab8362de413fdacc187b05be10df72b72db3b3e50b4953f6a555  9  application/pdf  r.pdf
 --M--

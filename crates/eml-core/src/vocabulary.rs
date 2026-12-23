@@ -923,14 +923,6 @@ fn failure(code: crate::ErrorCode) -> (&'static str, &'static str) {
             "Damaged email",
             "This email’s structure is damaged or incomplete. No copy was made.",
         ),
-        NoSafeCopy => (
-            "No safe copy",
-            "The message body could not be kept safely after removing the attachments. No copy was made.",
-        ),
-        TrailingContent => (
-            "Trailing content",
-            "This email contains data after the end of its MIME structure. No copy was made.",
-        ),
         LimitExceeded => (
             "Too large or complex",
             "An inspected MIME part or header limit was exceeded.",

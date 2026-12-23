@@ -1,11 +1,12 @@
 protects = "The sole calendar invitation stays despite attachment disposition."
-pending = "WP1"
+changed_from_v13 = "Outcome changes from edited to no change. Records why attachment-like content stays."
 outcome = "no_change"
 
 [[kept]]
 section = "2"
 content_type = "text/calendar"
 filename = "invite.ics"
+encoded_bytes = 218
 reason = "calendar"
 
 [warning]

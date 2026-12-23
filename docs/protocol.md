@@ -219,8 +219,6 @@ validating diagnostic pairs can use the core code and phase declarations.
 | MAILBOX_FILE | prepare |
 | MALFORMED | prepare |
 | LIMIT_EXCEEDED | prepare |
-| NO_SAFE_COPY | prepare |
-| TRAILING_CONTENT | prepare |
 | INTERNAL | prepare |
 | INPUT_ADMISSION_FAILED | admission/collection |
 | INPUT_LIMIT_EXCEEDED | admission/collection |
@@ -245,8 +243,5 @@ validating diagnostic pairs can use the core code and phase declarations.
 <!-- error-vocabulary:end -->
 
 `MAILBOX_FILE` refuses an mbox envelope containing several messages before writing.
-A single message with a From envelope remains supported. `NO_SAFE_COPY` refuses
-an edit with no direct absent- or inline-disposition survivor.
-`TRAILING_CONTENT` refuses an otherwise eligible edit when non-whitespace
-follows the outer closing MIME delimiter. The only removal reason is
-`attachment`. See the [MIME policy](mime.md).
+A single message with a From envelope remains supported. Removal reasons are
+`attachment` and `unreferenced_file`. See the [MIME policy](mime.md).

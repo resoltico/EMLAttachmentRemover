@@ -1,2 +1,12 @@
 protects = "Preserves the baseline no change outcome for mixed line ending epilogue."
+changed_from_v13 = "Records why attachment-like content stays."
 outcome = "no_change"
+
+[[kept]]
+section = "1"
+content_type = "multipart/alternative"
+encoded_bytes = 1
+reason = "epilogue"
+
+[warning]
+attachments_kept = false

@@ -25,11 +25,16 @@ Content-Type: multipart/mixed; boundary="FWD"
 Content-Type: text/plain; charset=utf-8
 
 The meeting is at noon.
---FWD
-Content-Type: text/plain; name="notes.txt"
-Content-Disposition: attachment; filename="notes.txt"
-
-SYNTHETIC DETACHABLE FILE
 --FWD--
 
+--TOP
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:76411215edebccab0fb8cfd491024f1fe7550cb0703e06cd27e20f540cf5da2c  25  text/plain  notes.txt
+- sha256:76411215edebccab0fb8cfd491024f1fe7550cb0703e06cd27e20f540cf5da2c  25  text/plain  notes.txt
 --TOP--

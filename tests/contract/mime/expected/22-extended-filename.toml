@@ -1,2 +1,15 @@
-protects = "Preserves the baseline no change outcome for extended filename."
-outcome = "no_change"
+protects = "Decode the display name for a named attachment with an extended parameter."
+changed_from_v13 = "Outcome changes from no change to edited. Recursive policy changes the removed sections. Adds the deterministic removal note."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "text/plain"
+filename = "café.txt"
+encoded_bytes = 94
+decoded_bytes = 5
+reason = "attachment"
+
+[warning]
+attachments_kept = false

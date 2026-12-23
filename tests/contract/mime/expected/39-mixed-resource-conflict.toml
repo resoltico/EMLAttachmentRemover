@@ -1,14 +1,29 @@
 protects = "Preserves the baseline edited outcome for mixed resource conflict."
+changed_from_v13 = "Adds the deterministic removal note. Records why attachment-like content stays."
 outcome = "edited"
 anchor = "append"
-
-[retention]
-possible_resources = 2
-opaque_root = false
 
 [[removed]]
 section = "4"
 content_type = "text/plain"
 filename = "notes.txt"
-reason = "attachment"
 encoded_bytes = 126
+decoded_bytes = 25
+reason = "attachment"
+
+[[kept]]
+section = "2"
+content_type = "image/png"
+filename = "conflict.png"
+encoded_bytes = 249
+reason = "referenced"
+
+[[kept]]
+section = "3"
+content_type = "image/png"
+filename = "resource.png"
+encoded_bytes = 248
+reason = "referenced"
+
+[warning]
+attachments_kept = false

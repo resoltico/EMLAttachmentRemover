@@ -4,10 +4,9 @@
 
 ### Action required
 
-- Regenerate copies from original EML files. v13 removes only identifiable outer attachments and preserves surviving MIME entities, including resources, byte for byte.
+- Regenerate copies from original EML files to remove attachments in nested and forwarded messages and add a removal note. [MIME policy](docs/mime.md)
 - Update copy consumers to look for `.attachments-removed.eml`. Earlier copies stay intact. Check and Create now succeed without a copy when no supported attachment can be removed.
 - Use protocol 4 for requests and reports. Handle no-change, canceled and uncertain items, independent effect receipts and explicit detail omissions. [Protocol](docs/protocol.md)
-- Separate unexpected outer trailing content from messages before editing. The tool refuses an eligible edit when the outer closing delimiter is followed by non-whitespace.
 - Repair outer parts missing the blank line between headers and body. These emails are refused as damaged.
 - Repair invalid outer MIME boundaries before editing. Editable mixed messages require a 1–70 character boundary that follows RFC 2046.
 - Use distinct copy and mirror names on case-insensitive APFS. Check and Create can group compatibility spellings, even where the names could coexist.
@@ -36,7 +35,7 @@
 - Desktop keeps the last complete Check or stopped report during save-folder recovery. If a newer report arrives during a save or discard decision, it gets its own confirmation.
 - Recent save folders and multiple output locations activate the selected path. Their popup rows fit at minimum width and keep the path suffix visible.
 - Desktop list selection and keyboard navigation update only the affected rows.
-- The no-safe-copy explanation says why the message body could not be kept and that no copy was made.
+- Attachment-only messages produce a readable removal note. Mail footers after a MIME delimiter stay in the copy.
 - Folder scans walk directories with reserved copy suffixes and accept explicitly selected ordinary suffixed files. Only automatic scans skip ordinary files with those names.
 - Windows explains a path whose last backslash swallowed the closing quote and accepts `/?`. The CLI shows usage when called without arguments.
 - JSON requests accept a UTF-8 byte order mark. Recognized UTF-16 and UTF-32 requests are refused with encoding guidance.

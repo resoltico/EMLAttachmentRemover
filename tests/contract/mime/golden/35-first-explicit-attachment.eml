@@ -5,4 +5,13 @@ Content-Type: multipart/mixed; boundary=M
 Content-Type: text/html
 
 <p>retained HTML</p>
+--M
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:81248938b8f94dac2349482a45c7b507fb5a47e2172e81ee4fb64f6cc2172a87  12  text/plain  a.txt
 --M--

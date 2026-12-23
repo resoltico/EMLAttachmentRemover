@@ -1,5 +1,5 @@
 protects = "A scanner PDF at the root becomes the removal note."
-pending = "WP1"
+changed_from_v13 = "Outcome changes from no change to edited. Recursive policy changes the removed sections. Adds the deterministic removal note."
 outcome = "edited"
 anchor = "replace_root"
 
@@ -7,6 +7,8 @@ anchor = "replace_root"
 section = "1"
 content_type = "application/pdf"
 filename = "SCAN_20261221_101422.pdf"
+encoded_bytes = 721
+decoded_bytes = 256
 reason = "attachment"
 
 [warning]

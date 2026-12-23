@@ -54,11 +54,9 @@ fn threaded_core_retains_native_facts_and_independent_receipt_navigation() {
     let root = tempfile::tempdir().unwrap();
     // Core reports extended native paths on Windows; use the OS-native fixture root.
     let folder = fs::canonicalize(root.path()).unwrap();
-    fs::write(
-        folder.join("one.eml"),
-        include_bytes!("../../../tests/contract/mime/inputs/01-gmail-attachment.eml"),
-    )
-    .unwrap();
+    let input = include_bytes!("../../../tests/contract/mime/inputs/01-gmail-attachment.eml");
+    let golden = include_bytes!("../../../tests/contract/mime/golden/01-gmail-attachment.eml");
+    fs::write(folder.join("one.eml"), input).unwrap();
     fs::write(folder.join("plain.eml"), b"Subject: Plain\r\n\r\nBody\r\n").unwrap();
     fs::write(folder.join("bad.eml"), b"").unwrap();
     let paths = ["one.eml", "plain.eml", "bad.eml"].map(|n| folder.join(n));
@@ -82,7 +80,10 @@ fn threaded_core_retains_native_facts_and_independent_receipt_navigation() {
                 .map(|name| name.as_bytes()),
             Some(b"report.pdf".as_slice())
         );
-        assert_eq!(source.copy_size_reduction(), Some(515));
+        assert_eq!(
+            source.copy_size_reduction(),
+            Some((input.len() - golden.len()) as u64)
+        );
         assert!(source.copy_size_reduction().unwrap() > 0);
         let plain = capture.items.iter().find(|i| i.source == paths[1]).unwrap();
         assert_eq!(plain.outcome(), eml_core::vocabulary::Outcome::NoChange);

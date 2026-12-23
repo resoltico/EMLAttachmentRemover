@@ -347,10 +347,16 @@ fn over_default_detail_budget_still_creates_and_full_detail_streams_the_omitted_
     assert_eq!(records[1]["omitted_removals"], 2);
     assert_eq!(records[1]["removed"].as_array().unwrap().len(), 58);
     assert_eq!(fs::read_to_string(source).unwrap(), input);
-    let golden = b"Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\n\r\nbody\r\n--B--\r\n";
+    let candidate = fs::read(temp.path().join("a.attachments-removed.eml")).unwrap();
+    let prefix = b"Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\n\r\nbody\r\n--B\r\n";
+    assert!(candidate.starts_with(prefix));
+    assert!(candidate.ends_with(b"--B--\r\n"));
     assert_eq!(
-        fs::read(temp.path().join("a.attachments-removed.eml")).unwrap(),
-        golden
+        candidate
+            .split(|&byte| byte == b'\n')
+            .filter(|line| line.starts_with(b"- sha256:"))
+            .count(),
+        60
     );
     let full = invoke(
         temp.path(),
@@ -1430,7 +1436,7 @@ fn help_and_usage_are_exact_prose() {
     assert_eq!(usage.stderr, include_bytes!("support/field-usage.txt"));
 }
 #[test]
-fn mailbox_and_outer_trailing_content_are_refused_without_a_copy() {
+fn mailbox_and_incomplete_multipart_are_refused_without_a_copy() {
     let root = root();
     for (name, wire, code) in [
         (
@@ -1439,9 +1445,9 @@ fn mailbox_and_outer_trailing_content_are_refused_without_a_copy() {
             "MAILBOX_FILE",
         ),
         (
-            "epilogue",
-            include_bytes!("../../../tests/contract/mime/inputs/16-content-after-end.eml"),
-            "TRAILING_CONTENT",
+            "malformed",
+            include_bytes!("../../../tests/contract/mime/inputs/18-incomplete-multipart.eml"),
+            "MALFORMED",
         ),
     ] {
         let source = format!("{name}.eml");
@@ -1719,19 +1725,17 @@ fn declared_filename_errors_are_distinct_from_literal_replacement_text() {
 }
 
 #[test]
-fn direct_header_refusals_report_the_failing_section_and_forwarded_payload_is_opaque() {
+fn malformed_headers_report_the_failing_direct_or_forwarded_section() {
     let dir = root();
     let outer = "Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\n\r\nbody\r\n--B\r\n";
-    for (name, child, status) in [
+    for (name, child) in [
         (
             "direct.eml",
             "Content-Type: text/plain\r\ninvalid header\r\n\r\nbody",
-            "failed",
         ),
         (
             "forward.eml",
             "Content-Type: message/rfc822\r\n\r\nSubject: inner\r\ninvalid header",
-            "no_change",
         ),
     ] {
         let wire = format!("{outer}{child}\r\n--B--\r\n");
@@ -1739,16 +1743,10 @@ fn direct_header_refusals_report_the_failing_section_and_forwarded_payload_is_op
         let result = invoke(dir.path(), &["--format", "json", "--", name], None);
         let wire_events = events(&result.stdout);
         let item = &wire_events[1];
-        assert_eq!(item["status"], status);
-        if status == "failed" {
-            assert_eq!(result.status.code(), Some(1));
-            assert_eq!(item["error"]["code"], "MALFORMED");
-            assert_eq!(item["error"]["section"], "2");
-        } else {
-            assert_eq!(result.status.code(), Some(0));
-            assert_eq!(item["retention"]["opaque_compounds"], 1);
-            assert!(item["destination"].is_null());
-        }
+        assert_eq!(item["status"], "failed");
+        assert_eq!(result.status.code(), Some(1));
+        assert_eq!(item["error"]["code"], "MALFORMED");
+        assert_eq!(item["error"]["section"], "2");
         assert_eq!(fs::read(dir.path().join(name)).unwrap(), wire.as_bytes());
     }
 }

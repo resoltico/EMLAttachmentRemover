@@ -75,7 +75,7 @@ fn report_uses_current_protocol_from_real_core() {
                 assert!(item.destination.value().is_none());
                 assert!(item.copy_bytes.value().is_none());
                 assert!(item.net_reduction_bytes.value().is_none());
-                assert!(item.retention.value().unwrap().opaque_root);
+                assert!(!item.retention.value().unwrap().opaque_root);
                 assert!(item.existing_observation.value().is_none());
                 assert!(item.removed.is_empty());
                 assert_eq!(item.publication.state, records::Publication::NotPublished);

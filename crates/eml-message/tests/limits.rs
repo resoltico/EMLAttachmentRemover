@@ -43,7 +43,7 @@ fn raw_message_at_and_above_limit() {
     ));
 }
 #[test]
-fn opaque_descendants_do_not_consume_inspected_entity_budget() {
+fn descended_entities_obey_depth_limit_and_opaque_interiors_do_not() {
     let wrap = |count| {
         let mut child = b"Content-Type: text/plain\r\n\r\nbody".to_vec();
         for n in 0..count {
@@ -57,7 +57,10 @@ fn opaque_descendants_do_not_consume_inspected_entity_budget() {
         child
     };
     accepted(&wrap(63));
-    accepted(&wrap(200));
+    limited(&wrap(64));
+    let mut opaque = b"Content-Type: application/pkcs7-mime\r\n\r\n".to_vec();
+    opaque.extend(wrap(200));
+    accepted(&opaque);
 }
 #[test]
 fn entity_count_at_and_above_limit() {
@@ -160,7 +163,11 @@ fn filename_continuations_beyond_the_display_limit_do_not_block_removal() {
     let Preparation::Edited(edit) = prepare_message(&input, &RunControl::default()).unwrap() else {
         panic!("expected edit");
     };
-    assert_eq!(edit.as_bytes(), multipart(&[body]));
+    assert!(
+        edit.as_bytes()
+            .starts_with(b"Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\n\r\nbody\r\n")
+    );
+    assert!(edit.as_bytes().ends_with(b"--B--\r\n"));
 }
 #[test]
 fn media_type_tokens_are_bounded_before_metadata() {

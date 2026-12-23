@@ -1,4 +1,5 @@
 protects = "Preserves the baseline edited outcome for gmail attachment."
+changed_from_v13 = "Adds the deterministic removal note."
 outcome = "edited"
 anchor = "append"
 
@@ -6,5 +7,9 @@ anchor = "append"
 section = "2"
 content_type = "application/pdf"
 filename = "report.pdf"
-reason = "attachment"
 encoded_bytes = 507
+decoded_bytes = 272
+reason = "attachment"
+
+[warning]
+attachments_kept = false

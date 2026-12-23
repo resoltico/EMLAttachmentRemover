@@ -1,3 +1,6 @@
 protects = "Preserves the baseline refused outcome for boundary invalid."
 outcome = "refused"
 refusal = "MALFORMED"
+
+[warning]
+attachments_kept = false

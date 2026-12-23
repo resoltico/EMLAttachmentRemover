@@ -104,8 +104,6 @@ error_codes! {
     MailboxFile => "MAILBOX_FILE", [Prepare], "The input contains several mailbox messages.";
     Malformed => "MALFORMED", [Prepare], "MIME syntax or structure is ambiguous or damaged.";
     LimitExceeded => "LIMIT_EXCEEDED", [Prepare], "Message or retained metadata exceeds a preparation bound.";
-    NoSafeCopy => "NO_SAFE_COPY", [Prepare], "No direct child with absent or inline disposition would survive.";
-    TrailingContent => "TRAILING_CONTENT", [Prepare], "Non-whitespace content follows the outer closing delimiter.";
     Internal => "INTERNAL", [Prepare], "Independent preparation verification detected a defect.";
     InputAdmissionFailed => "INPUT_ADMISSION_FAILED", [Admission, Collection], "At least one explicit source root could not bind.";
     InputLimitExceeded => "INPUT_LIMIT_EXCEEDED", [Admission, Collection], "Whole-run collection exceeded a resource bound.";
@@ -147,8 +145,6 @@ impl ErrorCode {
                 Refusal::MailboxFile => Self::MailboxFile,
                 Refusal::MessageTooLarge => Self::LimitExceeded,
                 Refusal::LimitExceeded => Self::LimitExceeded,
-                Refusal::NoSafeCopy => Self::NoSafeCopy,
-                Refusal::TrailingContent => Self::TrailingContent,
                 Refusal::Internal => Self::Internal,
             },
         }

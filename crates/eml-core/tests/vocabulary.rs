@@ -38,6 +38,8 @@ fn display_name(filename: Option<&str>, reason: eml_core::RemovalReason, media: 
         content_type: media.into(),
         filename: filename.map(Into::into),
         bytes: 0,
+        decoded_bytes: None,
+        sha256_decoded: None,
         reason,
     })
     .to_string()
@@ -616,12 +618,6 @@ fn failure_wording_preserves_the_specific_cause() {
     use eml_core::ErrorCode::*;
     for (code, label, guidance) in [
         (MailboxFile, "Several emails in a file", "mailbox export"),
-        (NoSafeCopy, "No safe copy", "No copy was made"),
-        (
-            TrailingContent,
-            "Trailing content",
-            "after the end of its MIME structure. No copy was made",
-        ),
         (
             LimitExceeded,
             "Too large or complex",
@@ -814,9 +810,9 @@ fn operation_detail_sources_use_unpunctuated_fragments() {
         include_str!("../src/run/existing.rs"),
         include_str!("../src/run/publication.rs"),
         include_str!("../src/source.rs"),
-        include_str!("../../eml-message/src/message/parse.rs"),
-        include_str!("../../eml-message/src/plan.rs"),
-        include_str!("../../eml-message/src/verify.rs"),
+        include_str!("../../eml-message/src/tree.rs"),
+        include_str!("../../eml-message/src/policy.rs"),
+        include_str!("../../eml-message/src/edit.rs"),
     ] {
         let production = source.split("#[cfg(test)]").next().unwrap();
         assert!(!contains_sentence_literal(production));

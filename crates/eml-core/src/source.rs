@@ -284,9 +284,9 @@ pub(super) fn prepare_source_observed(
     }
     validate_binding(|| source.check_binding(), control)?;
     Ok(match message? {
-        crate::Preparation::NoChange(retention) => SourcePreparation::NoChange(crate::NoChange {
+        crate::Preparation::NoChange(facts) => SourcePreparation::NoChange(crate::NoChange {
             source_bytes: initial.size,
-            retention,
+            retention: facts.retention,
         }),
         crate::Preparation::Edited(message) => {
             SourcePreparation::Edited(Box::new(PreparedSource {

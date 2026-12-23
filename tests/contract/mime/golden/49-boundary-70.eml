@@ -5,4 +5,13 @@ Content-Type: multipart/mixed; boundary="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 Content-Type: text/plain
 
 Keep this.
+--AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA '()+_,-./:=?Z
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:1efcb459118bfe5786b95de7b7ad3851aff08c10a9af7ef4c1f49d3cdc94c2d7  12  application/octet-stream  
 --AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA '()+_,-./:=?Z--

@@ -10,17 +10,13 @@ fuzz_target!(|input: &[u8]| {
     match prepare_message(input, &RunControl::default()) {
         Ok(Preparation::NoChange(_)) => (),
         Ok(Preparation::Edited(prepared)) => {
-            assert!(prepared.as_bytes().len() <= input.len());
-            let mut source = input.iter();
-            for byte in prepared.as_bytes() {
-                assert!(
-                    source.any(|original| original == byte),
-                    "Output is not a source subsequence"
-                );
-            }
+            assert!(prepared.note().entries > 0);
+            assert!(prepared.note().entries <= 1000);
+            assert!(prepared.note().bytes <= prepared.as_bytes().len());
             assert!(prepared.removed().len() <= 10_000);
             for removal in prepared.removed() {
-                assert!(removal.section.len() <= 4);
+                assert!(removal.section.split('.').count() <= 64);
+                assert_eq!(removal.decoded_bytes.is_some(), removal.sha256_decoded.is_some());
                 assert!(removal.content_type.len() <= 255 && removal.content_type.is_ascii());
                 assert!(removal.bytes <= input.len() as u64);
                 if let Some(name) = &removal.filename {

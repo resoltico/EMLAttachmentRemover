@@ -1,3 +1,15 @@
-protects = "Preserves the baseline refused outcome for attachment only."
-outcome = "refused"
-refusal = "NO_SAFE_COPY"
+protects = "Make a removal-note copy of an attachment-only multipart."
+changed_from_v13 = "Outcome changes from refused to edited. Recursive policy changes the removed sections. Adds the deterministic removal note."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "1"
+content_type = "application/pdf"
+filename = "report.pdf"
+encoded_bytes = 507
+decoded_bytes = 272
+reason = "attachment"
+
+[warning]
+attachments_kept = false

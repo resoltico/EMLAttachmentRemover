@@ -1,3 +1,21 @@
-protects = "Preserves the baseline refused outcome for content after end."
-outcome = "refused"
-refusal = "TRAILING_CONTENT"
+protects = "Preserve and report MIME-looking tail content when removing an attachment."
+changed_from_v13 = "Outcome changes from refused to edited. Recursive policy changes the removed sections. Adds the deterministic removal note. Records why attachment-like content stays. Reports an attachments-kept warning."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "application/pdf"
+filename = "report.pdf"
+encoded_bytes = 159
+decoded_bytes = 13
+reason = "attachment"
+
+[[kept]]
+section = ""
+content_type = "multipart/mixed"
+encoded_bytes = 4602
+reason = "epilogue"
+
+[warning]
+attachments_kept = true

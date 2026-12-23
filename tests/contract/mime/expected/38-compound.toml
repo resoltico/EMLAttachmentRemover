@@ -1,15 +1,35 @@
-protects = "Preserves the baseline edited outcome for compound."
+protects = "Preserve referenced images and remove the unrelated named text file."
+changed_from_v13 = "Adds the deterministic removal note. Records why attachment-like content stays."
 outcome = "edited"
 anchor = "append"
 stripped_fields = ["x-ms-has-attach"]
-
-[retention]
-opaque_compounds = 1
-opaque_root = false
 
 [[removed]]
 section = "2"
 content_type = "text/plain"
 filename = "notes.txt"
-reason = "attachment"
 encoded_bytes = 126
+decoded_bytes = 25
+reason = "attachment"
+
+[[kept]]
+section = "1.2.1"
+content_type = "image/png"
+filename = "resource.png"
+encoded_bytes = 248
+reason = "referenced"
+
+[[kept]]
+section = "1.2.3"
+content_type = "image/png"
+encoded_bytes = 217
+reason = "referenced"
+
+[[kept]]
+section = "1.3"
+content_type = "text/calendar"
+encoded_bytes = 391
+reason = "calendar"
+
+[warning]
+attachments_kept = false

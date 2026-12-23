@@ -1,5 +1,5 @@
 protects = "A referenced PDF with attachment disposition goes and the Apple Mail HTML reference stays unchanged."
-pending = "WP1"
+changed_from_v13 = "Outcome changes from no change to edited. Recursive policy changes the removed sections. Adds the deterministic removal note."
 outcome = "edited"
 anchor = "wrap"
 
@@ -7,6 +7,8 @@ anchor = "wrap"
 section = "2.2"
 content_type = "application/pdf"
 filename = "Invoice-77.pdf"
+encoded_bytes = 577
+decoded_bytes = 256
 reason = "attachment"
 
 [warning]
