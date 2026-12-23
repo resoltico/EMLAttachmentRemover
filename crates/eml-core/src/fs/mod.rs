@@ -498,6 +498,12 @@ impl BoundDirectory {
             let result = file.sync_all();
             sync = Some(sync_receipt(&result, false));
             result?;
+            #[cfg(target_os = "macos")]
+            {
+                let (receipt, result) = backend::strong_file_sync(&file);
+                sync = Some(receipt);
+                result?;
+            }
             Ok(())
         })();
         if let Err(error) = result {

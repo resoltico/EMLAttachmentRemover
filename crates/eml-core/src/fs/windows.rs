@@ -688,7 +688,7 @@ fn rename_held(file: &File, to: &[u16]) -> io::Result<()> {
 
 #[test]
 fn volume_guid_requires_a_local_guid_prefix_and_ignores_path_units() {
-    let parse = |text: &str| volume_guid(&text.encode_utf16().collect::<Vec<_>>());
+    let parse = |text: &str| path::volume_guid(&text.encode_utf16().collect::<Vec<_>>());
     assert_eq!(
         parse(r"\\?\Volume{04e07369-0000-0000-0000-010000000000}\file"),
         Some((0x04e07369_0000_0000_0000_010000000000, false)),

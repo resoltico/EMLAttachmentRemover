@@ -396,6 +396,42 @@ fn entry_creation_requires_both_write_and_search_permissions() {
     }
 }
 
+/// Request the stronger Darwin flush after portable fsync has succeeded.
+#[cfg(target_os = "macos")]
+pub(super) fn strong_file_sync(file: &File) -> (SyncReceipt, io::Result<()>) {
+    use super::{SyncMethod, SyncState};
+    use rustix::io::Errno;
+
+    let (method, state, native_code, result) = match fs::fcntl_fullfsync(file) {
+        Ok(()) => (
+            SyncMethod::FsyncFullfsync,
+            SyncState::Succeeded,
+            None,
+            Ok(()),
+        ),
+        Err(error) if matches!(error, Errno::INVAL | Errno::NOTSUP | Errno::OPNOTSUPP) => (
+            SyncMethod::FsyncFullfsyncUnsupported,
+            SyncState::Succeeded,
+            Some(i64::from(error.raw_os_error())),
+            Ok(()),
+        ),
+        Err(error) => (
+            SyncMethod::FsyncFullfsync,
+            SyncState::Failed,
+            Some(i64::from(error.raw_os_error())),
+            Err(error.into()),
+        ),
+    };
+    (
+        SyncReceipt {
+            method,
+            state,
+            native_code,
+        },
+        result,
+    )
+}
+
 pub(super) fn sync_directory(directory: &Directory) -> SyncReceipt {
     sync_receipt(&fs::fsync(&directory.0).map_err(io::Error::from), true)
 }
@@ -556,6 +592,22 @@ fn publish_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn file_receipt_distinguishes_darwin_flush_from_namespace_fsync() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = super::super::BoundDirectory::open(root.path()).unwrap();
+        let staged = dir.stage_bytes(b"complete candidate", || Ok(())).unwrap();
+        assert!(staged.file_sync().succeeded());
+        assert!(matches!(
+            staged.file_sync().method,
+            super::super::SyncMethod::FsyncFullfsync
+                | super::super::SyncMethod::FsyncFullfsyncUnsupported
+        ));
+        assert_eq!(dir.sync_namespace().method, super::super::SyncMethod::Fsync);
+        assert!(staged.cleanup().succeeded());
+    }
 
     #[test]
     fn name_limit_preserves_positive_values_and_defaults_when_absent() {
