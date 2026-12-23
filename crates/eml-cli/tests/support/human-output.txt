@@ -31,7 +31,7 @@ Not an email             notes.txt
                          [Code: MALFORMED · Phase: prepare · Detail: Message root has no valid header fields]
 3 emails · 3 can’t be copied. Exit 1
 $ -- missing.eml
-emlattachmentremover @VERSION@ — 1 email
+emlattachmentremover @VERSION@ — 1 path selected · 0 emails
 Can’t be read            missing.eml
                          The file or folder could not be found.
                          [Code: READ_FAILED · Phase: admission · Detail: Selected path could not be inspected or opened (OS error 2)]

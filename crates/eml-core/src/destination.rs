@@ -256,13 +256,13 @@ fn notice_key(name: &OsStr) -> OsString {
     )
 }
 struct PlanningFailure {
-    error: OperationFailure,
+    error: Box<OperationFailure>,
     blocker: Option<Identity>,
 }
 impl From<OperationFailure> for PlanningFailure {
     fn from(error: OperationFailure) -> Self {
         Self {
-            error,
+            error: Box::new(error),
             blocker: None,
         }
     }
@@ -372,7 +372,7 @@ pub(super) fn plan_edits<'a>(
                 if let Some(identity) = error.blocker {
                     blocked.entry(identity).or_default().push(index);
                 }
-                result.records[index] = DestinationRecord(Row::Failed(error.error));
+                result.records[index] = DestinationRecord(Row::Failed(*error.error));
             }
         }
     }
@@ -1080,14 +1080,16 @@ fn inspect_mirrored_route(
             Ok(Some(observed)) => {
                 return Err(PlanningFailure {
                     blocker: Some(observed.identity),
-                    error: OperationFailure::new(
-                        ErrorCode::DestinationExists,
-                        ErrorPhase::Admission,
-                        "Mirrored parent is not an ordinary directory",
-                    )
-                    .for_blocked_mirror(
-                        directory.requested_path().join(name),
-                        matches!(observed.kind, EntryKind::Symlink | EntryKind::Reparse),
+                    error: Box::new(
+                        OperationFailure::new(
+                            ErrorCode::DestinationExists,
+                            ErrorPhase::Admission,
+                            "Mirrored parent is not an ordinary directory",
+                        )
+                        .for_blocked_mirror(
+                            directory.requested_path().join(name),
+                            matches!(observed.kind, EntryKind::Symlink | EntryKind::Reparse),
+                        ),
                     ),
                 });
             }

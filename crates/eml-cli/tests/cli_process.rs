@@ -1619,7 +1619,7 @@ fn damaged_mail_has_different_guidance_from_non_mail() {
     fs::write(root.path().join("large.eml"), over_limit).unwrap();
     let output = invoke(root.path(), &["--", "large.eml"], None);
     let text = String::from_utf8(output.stdout).unwrap();
-    assert!(text.contains("inspected MIME part or header"), "{text}");
+    assert!(text.contains("10,000 inspected parts"), "{text}");
     assert!(!text.contains("256 MiB"), "{text}");
 }
 
