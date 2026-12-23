@@ -1008,7 +1008,7 @@ fn failure(code: crate::ErrorCode) -> (&'static str, &'static str) {
             "The run could not confirm that the save folder is outside the selected source trees.",
         ),
         SourceDestinationAlias => (
-            "Would overwrite original",
+            "Name matches original",
             "The requested copy name refers to an original. Choose a separate save folder.",
         ),
         DestinationUnsupported => (

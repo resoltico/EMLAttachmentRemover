@@ -641,8 +641,8 @@ fn failure_wording_preserves_the_specific_cause() {
         ),
         (
             SourceDestinationAlias,
-            "Would overwrite original",
-            "replace an original",
+            "Name matches original",
+            "name refers to an original",
         ),
         (
             DestinationUnsupported,
