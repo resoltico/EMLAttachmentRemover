@@ -106,7 +106,7 @@ fn write_human(writer: &mut impl Write, event: &Event<'_>, checking: bool) -> io
             let inventory = if inventory_refusal(value.run_error.as_ref()) {
                 String::new()
             } else {
-                format!(" — {}", eml_core::catalog::email_count(value.total))
+                format!(" — {}", value.inventory_label())
             };
             writeln!(
                 writer,
