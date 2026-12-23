@@ -439,10 +439,14 @@ fn unobserved_replacement_does_not_reuse_the_preview_notice() {
     i_slint_backend_testing::init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let mut item = observation(Outcome::Ready, root.path(), "mail.eml");
-    item.retention = Some(eml_core::Retention {
-        possible_resources: 1,
-        ..Default::default()
+    item.kept.push(eml_core::KeptPart {
+        section: "2".into(),
+        content_type: "image/png".into(),
+        filename: Some("logo.png".into()),
+        encoded_bytes: 64,
+        reason: eml_core::KeepReason::Referenced,
     });
+    item.kept_count = 1;
     let mut row = Row {
         key: item.source.clone(),
         item,
@@ -453,12 +457,12 @@ fn unobserved_replacement_does_not_reuse_the_preview_notice() {
     };
     assert!(
         row.details()
-            .contains("Possible embedded resources were kept")
+            .contains("Kept: logo.png (shown in the message)")
     );
     row.status = RowStatus::Settled(Outcome::Unknown);
     let text = row.details();
     assert!(text.contains(Outcome::Unknown.explanation()));
-    assert!(!text.contains("Possible embedded resources were kept"));
+    assert!(!text.contains("Kept: logo.png (shown in the message)"));
 }
 #[test]
 fn row_size_and_missing_wording_stay_independent_of_protocol() {

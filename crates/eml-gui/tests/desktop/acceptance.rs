@@ -1412,13 +1412,13 @@ fn resource_conflict_notice_survives_check_create_and_existing_verification() {
         assert!(
             detail
                 .notice
-                .contains("Possible embedded resources were kept")
+                .contains("Kept: conflict.png (shown in the message)")
         );
         assert_eq!(detail.parts.row_count(), 1);
         assert!(
             c.clipboard_text()
                 .unwrap()
-                .contains("Possible embedded resources were kept")
+                .contains("Kept: conflict.png (shown in the message)")
         );
     }
 }
@@ -2782,7 +2782,7 @@ fn malformed_check_explains_the_refusal_and_keeps_technical_detail() {
     select_first(&c);
     assert_eq!(
         c.window().get_detail().sentence,
-        "This email’s structure is damaged or incomplete. No copy was made."
+        "This email’s structure is damaged or incomplete. No copy will be made."
     );
     let detailed = c.clipboard_text().unwrap();
     assert!(detailed.contains("MALFORMED"));

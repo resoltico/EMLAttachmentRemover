@@ -9,6 +9,7 @@ use eml_core::{
 use eml_protocol::{BoundedEventBuffer, MAX_LINE_BYTES};
 use std::io::{self, Write};
 const LABEL_WIDTH: usize = 24;
+const HUMAN_PART_LIMIT: usize = 32;
 const PATH_COLUMN: usize = LABEL_WIDTH + 1;
 pub(crate) struct HumanSink<W> {
     writer: W,
@@ -236,20 +237,22 @@ fn write_item(
     }
     writeln!(writer)?;
     if let Some(data) = data {
-        for part in data.removed {
+        for part in data.removed.iter().take(HUMAN_PART_LIMIT) {
             let name = eml_core::catalog::part_name(part);
             write!(writer, "{:PATH_COLUMN$}{name}", "")?;
             writeln!(writer, " · {}", format_bytes(part.bytes))?;
         }
     }
     if let Some(data) = data
-        && data.omitted_removal_count() > 0
+        && data.removal_count() > data.removed.len().min(HUMAN_PART_LIMIT)
     {
         writeln!(
             writer,
             "{:PATH_COLUMN$}{}",
             "",
-            eml_core::catalog::omitted_removal_detail(data.omitted_removal_count())
+            eml_core::catalog::omitted_removal_detail(
+                data.removal_count() - data.removed.len().min(HUMAN_PART_LIMIT)
+            )
         )?;
     }
     let meaning = classify(&facts);
@@ -315,7 +318,7 @@ fn write_item(
             Message::AttachmentsKept.render(Locale::English)
         )?;
     }
-    for part in value.result.kept() {
+    for part in value.result.kept().iter().take(HUMAN_PART_LIMIT) {
         let name = part
             .filename
             .as_ref()

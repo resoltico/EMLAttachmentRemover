@@ -1009,7 +1009,7 @@ fn failure(code: crate::ErrorCode) -> (&'static str, &'static str) {
         ),
         SourceDestinationAlias => (
             "Would overwrite original",
-            "The copy would replace an original, so it was skipped.",
+            "The requested copy name refers to an original. Choose a separate save folder.",
         ),
         DestinationUnsupported => (
             "Folder not supported",
