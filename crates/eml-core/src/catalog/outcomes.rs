@@ -1147,7 +1147,9 @@ pub(crate) fn operation_explanation(
                 "Line {line} of the headers in MIME part {section} isn’t a valid header. No copy was made."
             )
         }
-        Context::Message(refusal, Some(section)) if *refusal != Refusal::MessageTooLarge => {
+        Context::Message(refusal, Some(section))
+            if !matches!(refusal, Refusal::MessageTooLarge | Refusal::LimitExceeded) =>
+        {
             let remedy = Outcome::Failed(failure.code()).explanation();
             format!("The refusal concerns MIME part {section}. {remedy}")
         }
