@@ -13,6 +13,7 @@ clap.workspace = true
 ctrlc.workspace = true
 
 [dev-dependencies]
+eml-protocol = { path = "../eml-protocol", features = ["decode"] }
 base64.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
