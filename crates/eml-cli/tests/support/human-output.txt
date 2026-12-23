@@ -2,22 +2,22 @@ $ --check -- one.eml plain.eml
 emlattachmentremover @VERSION@ — 2 emails · check only, nothing is written
 Ready                    one.eml → one.attachments-removed.eml · 1 attachment · 1.0 kB → 834 B
                          report.pdf · 507 B
-No removable attachments plain.eml · 24 B
-2 emails · 1 ready · 1 with no removable attachments · 1 attachment. Exit 0
+Nothing to remove        plain.eml · 24 B
+2 emails · 1 ready · 1 with nothing to remove · 1 attachment. Exit 0
 $ -- one.eml plain.eml
 emlattachmentremover @VERSION@ — 2 emails
 Copy saved               one.eml → one.attachments-removed.eml · 1 attachment · 1.0 kB → 834 B
                          report.pdf · 507 B
-                         Net size reduction: 194 B
-No removable attachments plain.eml · 24 B
-Finished · 1 copy saved · 1 with no removable attachments · 1 attachment. Exit 0
+                         194 B saved.
+Nothing to remove        plain.eml · 24 B
+Finished · 1 copy saved · 1 with nothing to remove · 1 attachment. Exit 0
 $ -- one.eml plain.eml
 emlattachmentremover @VERSION@ — 2 emails
 Copy already exists      one.eml → one.attachments-removed.eml · 1 attachment · 1.0 kB → 834 B
                          report.pdf · 507 B
-                         Net size reduction: 194 B
-No removable attachments plain.eml · 24 B
-Finished · 1 already existed · 1 with no removable attachments. Exit 0
+                         194 B saved.
+Nothing to remove        plain.eml · 24 B
+Finished · 1 already existed · 1 with nothing to remove. Exit 0
 $ --check -- empty.eml garbage.eml notes.txt
 emlattachmentremover @VERSION@ — 3 emails · check only, nothing is written
 Not an email             empty.eml

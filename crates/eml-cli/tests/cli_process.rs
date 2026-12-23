@@ -1166,12 +1166,12 @@ fn plain_outcomes_and_diagnostics_preserve_process_exit_contract() {
         (
             vec!["--check", "--", "one.eml", "plain.eml"],
             0,
-            vec!["Ready", "No removable attachments"],
+            vec!["Ready", "Nothing to remove"],
         ),
         (
             vec!["--", "one.eml", "plain.eml"],
             0,
-            vec!["Copy saved", "No removable attachments"],
+            vec!["Copy saved", "Nothing to remove"],
         ),
         (
             vec!["--", "one.eml", "plain.eml"],
@@ -1257,10 +1257,11 @@ fn human_preview_reports_only_observed_resource_conflicts() {
     assert_eq!(result.status.code(), Some(0));
     let text = String::from_utf8(result.stdout).unwrap();
     assert!(
-        text.contains("Possible embedded resources were kept"),
+        text.contains("Kept: conflict.png (shown in the message)")
+            && text.contains("Kept: resource.png (shown in the message)"),
         "{text}"
     );
-    assert!(!text.contains("Net size reduction"), "{text}");
+    assert!(!text.contains("saved."), "{text}");
     assert!(!dir.path().join("one.attachments-removed.eml").exists());
 }
 
@@ -1353,7 +1354,7 @@ fn cli_omits_empty_attachment_counts_and_indents_item_details() {
         None,
     );
     let text = String::from_utf8(output.stdout).unwrap();
-    for label in ["Not an email", "No removable attachments"] {
+    for label in ["Not an email", "Nothing to remove"] {
         let line = text
             .lines()
             .find(|line| line.starts_with(label))

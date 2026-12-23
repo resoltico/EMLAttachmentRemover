@@ -148,14 +148,7 @@ impl OperationFailure {
     }
     /// Plain core-owned guidance during a read-only Check.
     pub fn check_explanation(&self) -> String {
-        match (self.code, &self.context) {
-            (ErrorCode::Malformed, FailureContext::Message(crate::Refusal::Malformed | crate::Refusal::HeaderSyntax { .. }, _)) => {
-                "This email’s structure is damaged or incomplete. No copy will be made.".into()
-            }
-            (ErrorCode::Internal, _) => "An internal check failed. No copy will be made. Please report the code and detail shown.".into(),
-            (ErrorCode::DownloadMarkTooLarge, _) => "The original Windows download mark exceeds the preservation limit. No copy will be made.".into(),
-            _ => self.explanation(),
-        }
+        crate::catalog::operation_check_explanation(self, &self.context)
     }
     /// Short human label selected from the same typed context as the explanation.
     pub fn label(&self) -> &'static str {

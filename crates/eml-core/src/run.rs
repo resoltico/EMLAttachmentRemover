@@ -534,7 +534,7 @@ fn emit_item(
 /// Execute a real serial read-only run through the typed core event boundary.
 /// Requires RunMode::Check before any filesystem I/O or event; no create request
 /// is silently converted. This operation never stages, creates or synchronizes.
-pub fn dry_run(
+pub fn check(
     request: &RunRequest,
     control: &RunControl,
     sink: &mut impl EventSink,
@@ -1123,9 +1123,9 @@ fn item_touched_destination(item: &ItemFailure<'_>) -> bool {
     }
 }
 
-mod review;
-use review::*;
-pub use review::{GuardedRun, ReviewedPlan, check_review, run_reviewed};
+mod approval;
+use approval::*;
+pub use approval::{GuardedRun, ReviewedPlan, check_review, run_reviewed};
 
 mod existing;
 use existing::*;

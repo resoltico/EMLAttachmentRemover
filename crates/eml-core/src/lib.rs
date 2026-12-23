@@ -13,11 +13,11 @@ mod destination;
 #[cfg(any(unix, windows))]
 mod existing;
 #[cfg(any(unix, windows))]
+mod item_record;
+#[cfg(any(unix, windows))]
 mod outcome;
 #[cfg(any(unix, windows))]
-mod settled;
-#[cfg(any(unix, windows))]
-pub use settled::{CopyAvailability, CopyPreview, SettledItem, save_folder_unavailable};
+pub use item_record::{CopyAvailability, CopyPreview, SettledItem, save_folder_unavailable};
 #[cfg(any(unix, windows))]
 mod run;
 #[cfg(any(unix, windows))]
@@ -31,12 +31,13 @@ pub use outcome::{
     AddressState, Counts, CreatedCopy, DeliveryFailure, DeliveryPhase, Event, EventSink,
     ExistingCopy, ExistingObservation, FailureEffect, ItemEvent, ItemFailure, ItemOutcome,
     KnownSource, MAX_NAMESPACE_EDGES, MessageMetadata, NamespaceObservation, NoChange, PlanAction,
-    PlannedCopy, PublishedCopy, ReportPath, RunOutcome, RunResult, RunStart, UnknownPublication,
+    PlannedCopy, ProblemClass, PublishedCopy, ReportPath, RunOutcome, RunResult, RunStart,
+    UnknownPublication,
 };
 #[cfg(any(unix, windows))]
 pub use run::{
-    GuardedRun, MAX_REMOVAL_ENTRIES, MAX_REMOVAL_METADATA_BYTES, ReviewedPlan, check_review,
-    dry_run, preview, run, run_reviewed,
+    GuardedRun, MAX_REMOVAL_ENTRIES, MAX_REMOVAL_METADATA_BYTES, ReviewedPlan, check, check_review,
+    preview, run, run_reviewed,
 };
 #[cfg(any(unix, windows))]
 pub use session::{Session, SessionRequest, SessionResult};

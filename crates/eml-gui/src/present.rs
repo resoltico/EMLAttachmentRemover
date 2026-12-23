@@ -20,7 +20,7 @@ fn tone(status: RowStatus) -> crate::Tone {
         Severity::Neutral => crate::Tone::Muted,
         Severity::Pending => crate::Tone::Accent,
         Severity::Success => crate::Tone::Ok,
-        Severity::Attention => crate::Tone::Warn,
+        Severity::Attention | Severity::Warning => crate::Tone::Warn,
         Severity::Failure => crate::Tone::Bad,
     }
 }
@@ -30,7 +30,32 @@ pub(super) trait RowPresentation {
     fn spoken_status(&self) -> &'static str;
     fn problem(&self) -> bool;
     fn explanation(&self) -> String;
-    fn notice(&self) -> String;
+    fn notice(&self) -> String {
+        use eml_core::catalog::{Locale, Message};
+        if self.status != RowStatus::Settled(self.item.outcome()) {
+            return String::new();
+        }
+        let mut lines = Vec::new();
+        if self.item.attachments_kept {
+            lines.push(Message::AttachmentsKept.render(Locale::English));
+        }
+        for part in self.item.kept.iter().take(64) {
+            let name = part
+                .filename
+                .as_ref()
+                .map(eml_core::Filename::to_string_lossy);
+            let name =
+                eml_core::display::DisplayText::new(name.as_deref().unwrap_or(&part.content_type));
+            lines.push(
+                Message::Kept {
+                    name,
+                    reason: part.reason,
+                }
+                .render(Locale::English),
+            );
+        }
+        lines.join("\n")
+    }
     fn visible_copy_bytes(&self) -> Option<u64>;
     fn size_text(&self) -> String;
     fn details(&self) -> String;
@@ -57,13 +82,16 @@ impl RowPresentation for Row {
         }
     }
     fn problem(&self) -> bool {
-        self.status.severity().is_problem()
+        self.item.attachments_kept || self.status.severity().is_problem()
     }
     fn explanation(&self) -> String {
         let base = if self.status == RowStatus::Settled(self.item.outcome()) {
             self.item.failure.as_ref().map_or_else(
                 || self.status.explanation().to_owned(),
-                eml_core::OperationFailure::explanation,
+                |failure| match self.kind {
+                    Kind::Check => failure.check_explanation(),
+                    Kind::Create => failure.explanation(),
+                },
             )
         } else {
             self.status.explanation().to_owned()

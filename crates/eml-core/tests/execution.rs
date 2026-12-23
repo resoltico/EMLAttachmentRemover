@@ -1009,7 +1009,7 @@ fn disjoint_unicode_names_are_planned_and_saved_together() {
         for mode in [RunMode::Check, RunMode::Create] {
             request.mode = mode;
             let mut sink = Sink {
-                dry_run: mode == RunMode::Check,
+                check: mode == RunMode::Check,
                 ..Sink::default()
             };
             let outcome = run(&request, &RunControl::default(), &mut sink).unwrap();
@@ -1047,7 +1047,7 @@ fn native_unicode_case_aliases_refuse_both_missing_copies() {
     for mode in [RunMode::Check, RunMode::Create] {
         request.mode = mode;
         let mut sink = Sink {
-            dry_run: mode == RunMode::Check,
+            check: mode == RunMode::Check,
             ..Sink::default()
         };
         let outcome = run(&request, &RunControl::default(), &mut sink).unwrap();
@@ -1107,7 +1107,7 @@ fn native_case_equivalence_controls_both_leaf_and_mirror_reservations() {
             for mode in [RunMode::Check, RunMode::Create] {
                 request.mode = mode;
                 let mut sink = Sink {
-                    dry_run: mode == RunMode::Check,
+                    check: mode == RunMode::Check,
                     ..Sink::default()
                 };
                 let outcome = run(&request, &RunControl::default(), &mut sink).unwrap();
@@ -1289,7 +1289,7 @@ fn apfs_unicode_alias_groups_leave_disjoint_edits_available() {
                     for mode in [RunMode::Check, RunMode::Create] {
                         request.mode = mode;
                         let mut sink = Sink {
-                            dry_run: mode == RunMode::Check,
+                            check: mode == RunMode::Check,
                             ..Sink::default()
                         };
                         let outcome = run(&request, &RunControl::default(), &mut sink).unwrap();

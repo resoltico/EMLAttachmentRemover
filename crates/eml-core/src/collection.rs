@@ -89,7 +89,7 @@ impl InvalidRequest {
 impl std::fmt::Display for InvalidRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::CheckModeRequired => f.write_str("dry_run requires RunMode::Check"),
+            Self::CheckModeRequired => f.write_str("check requires RunMode::Check"),
             Self::Paths(error) => error.fmt(f),
             Self::WorkingDirectory { path, .. } => {
                 f.write_str(&crate::catalog::working_folder_unavailable(path))

@@ -8,7 +8,7 @@ Arguments:
 
 Options:
       --output-dir <DIR>  Save copies in an existing folder; mirror selected directory trees
-      --check           Check inputs and planned destinations without writing copies
+      --check             Check inputs and planned destinations without writing copies
       --format <FORMAT>   Choose readable results or protocol-4 JSON lines [default: human] [possible values: human, json]
       --full-detail       Stream all removal details as separate JSON records
       --request <FILE|->  Read a protocol-4 JSON request from FILE, or from stdin with '-'

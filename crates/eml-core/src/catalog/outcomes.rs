@@ -133,6 +133,8 @@ pub enum Severity {
     Neutral,
     /// Work awaits execution.
     Pending,
+    /// Actionable information that does not make the run fail.
+    Warning,
     /// A required operation failed.
     Failure,
     /// Qualification or certainty is incomplete.
@@ -141,7 +143,7 @@ pub enum Severity {
 impl Severity {
     /// Whether this prominence belongs in the shared problem count/filter.
     pub const fn is_problem(self) -> bool {
-        matches!(self, Self::Attention | Self::Failure)
+        matches!(self, Self::Attention | Self::Failure | Self::Warning)
     }
 }
 /// Meaning of removal metadata for these exact accepted facts.
@@ -1057,6 +1059,21 @@ impl RunFailure {
         }
     }
 }
+pub(crate) fn operation_check_explanation(
+    failure: &crate::OperationFailure,
+    context: &crate::failure::FailureContext,
+) -> String {
+    use crate::{ErrorCode, failure::FailureContext};
+    match (failure.code(), context) {
+            (ErrorCode::Malformed, FailureContext::Message(crate::Refusal::Malformed | crate::Refusal::HeaderSyntax { .. }, _)) => {
+                "This email’s structure is damaged or incomplete. No copy will be made.".into()
+            }
+            (ErrorCode::Internal, _) => "An internal check failed. No copy will be made. Please report the code and detail shown.".into(),
+            (ErrorCode::DownloadMarkTooLarge, _) => "The original Windows download mark exceeds the preservation limit. No copy will be made.".into(),
+            _ => failure.explanation(),
+        }
+}
+
 pub(crate) fn operation_explanation(
     failure: &crate::OperationFailure,
     context: &crate::failure::FailureContext,
@@ -1302,7 +1319,8 @@ impl PlanCounts {
         }
     }
 
-    fn labels(self) -> impl Iterator<Item = String> {
+    /// Display counts for planned copies, verifications and deferred destinations.
+    pub fn labels(self) -> impl Iterator<Item = String> {
         [
             (self.create, "new copy planned", "new copies planned"),
             (
@@ -1312,8 +1330,8 @@ impl PlanCounts {
             ),
             (
                 self.deferred,
-                "edit awaiting save folder",
-                "edits awaiting save folder",
+                "copy awaiting save folder",
+                "copies awaiting save folder",
             ),
         ]
         .into_iter()
@@ -1835,7 +1853,7 @@ pub fn request_document_error(
         RequestDocumentReason::FieldType("output_directory") => {
             "output_directory must be null or a path object with encoding and base64.".into()
         }
-        RequestDocumentReason::FieldType("check") => "dry_run must be true or false".into(),
+        RequestDocumentReason::FieldType("check") => "check must be true or false".into(),
         RequestDocumentReason::FieldType(field) => format!("{field} has an invalid value type"),
         RequestDocumentReason::MissingField(field) => format!("{field} is required"),
     };
@@ -2011,14 +2029,18 @@ pub fn skipped_summary(skipped: crate::SkippedEntries) -> Option<String> {
     if count == 0 {
         return None;
     }
+    if skipped.reserved_name == count {
+        return Some(
+            match crate::catalog::Plural::of(crate::catalog::Locale::English, count) {
+                crate::catalog::Plural::One => "1 existing copy skipped".to_owned(),
+                _ => format!("{} existing copies skipped", format_count(count)),
+            },
+        );
+    }
     let parts: Vec<_> = [
         (skipped.hidden, "hidden", "hidden"),
         (skipped.link, "link", "links"),
-        (
-            skipped.reserved_name,
-            "reserved filename",
-            "reserved filenames",
-        ),
+        (skipped.reserved_name, "existing copy", "existing copies"),
         (skipped.other_extension, "not .eml", "not .eml"),
     ]
     .into_iter()

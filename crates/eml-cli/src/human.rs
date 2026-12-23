@@ -490,7 +490,7 @@ mod tests {
         let text = String::from_utf8(sink.human.into_inner()).unwrap();
         assert_eq!(
             text.lines().last().unwrap(),
-            "Stopped · 1 copy saved · 1 with no removable attachments · 1 attachment · 1 not processed. Exit 130; interrupted"
+            "Stopped · 1 copy saved · 1 with nothing to remove · 1 attachment · 1 not processed. Exit 130; interrupted"
         );
     }
     fn root() -> tempfile::TempDir {
@@ -540,7 +540,7 @@ mod tests {
         assert!(text.contains("missing<U+2028><U+001B>.eml"), "{text:?}");
         assert!(!text.contains("Discovery stopped"), "{text:?}");
         assert!(
-            text.contains("No copies saved · 1 with no removable attachments · 1 can’t be copied."),
+            text.contains("No copies saved · 1 with nothing to remove · 1 can’t be copied."),
             "{text:?}"
         );
         assert!(text.trim_end().ends_with("Exit 1"), "{text:?}");

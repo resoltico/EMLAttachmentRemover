@@ -314,11 +314,7 @@ fn banner<C>(batch: &Batch<C>) -> String {
     }
     if batch.review_changed {
         return match run_failure(batch) {
-            Some(error) => format!(
-                "{} {}",
-                crate::catalog::REVIEW_CHANGED,
-                error.explanation()
-            ),
+            Some(error) => format!("{} {}", crate::catalog::REVIEW_CHANGED, error.explanation()),
             None => crate::catalog::REVIEW_CHANGED.into(),
         };
     }

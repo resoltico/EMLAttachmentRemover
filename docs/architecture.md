@@ -16,7 +16,7 @@ and human outcome vocabulary. Frontends adapt inputs and render those facts.
 [policy](mime.md), independent model and verifier establish which bytes an edit
 may remove. `eml-core` owns native selection, execution and
 [receipt qualification](../crates/eml-core/src/qualification.rs). The
-[vocabulary](../crates/eml-core/src/vocabulary.rs) projects typed outcomes into
+[vocabulary](../crates/eml-core/src/catalog/mod.rs) projects typed outcomes into
 shared labels, explanations, counts and sizes. The interfaces own controls and
 transport diagnostics.
 

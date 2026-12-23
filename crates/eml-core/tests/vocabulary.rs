@@ -408,7 +408,7 @@ fn headline_check_plain_and_existing() {
         &[Outcome::NoChange, Outcome::WillVerify],
         HeadlineMode::Check { total: Some(2) },
         "2 emails",
-        &["1 with no removable attachments", "1 copy to verify"],
+        &["1 with nothing to remove", "1 copy to verify"],
     );
 }
 #[test]
@@ -763,7 +763,7 @@ fn typography_issue(message: &str, core: bool) -> Option<&'static str> {
 #[test]
 fn message_sources_use_shared_typography_and_core_wording_is_interface_neutral() {
     for (source, core) in [
-        (include_str!("../src/vocabulary.rs"), true),
+        (include_str!("../src/catalog/outcomes.rs"), true),
         (include_str!("../../eml-gui/src/wording.rs"), false),
     ] {
         for message in source.split('"').skip(1).step_by(2) {

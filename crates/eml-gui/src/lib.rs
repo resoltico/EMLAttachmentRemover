@@ -862,15 +862,11 @@ impl DesktopController {
                 continue;
             }
             match job.task.join() {
-                Ok(Ok(())) => {
-                    self.set_open_feedback(job.target, eml_core::catalog::OPEN_SENT, "")
-                }
+                Ok(Ok(())) => self.set_open_feedback(job.target, eml_core::catalog::OPEN_SENT, ""),
                 Ok(Err(error)) => self.set_open_feedback(job.target, job.failure, &error),
-                Err(_) => self.set_open_feedback(
-                    job.target,
-                    job.failure,
-                    eml_core::catalog::OPEN_FAILED,
-                ),
+                Err(_) => {
+                    self.set_open_feedback(job.target, job.failure, eml_core::catalog::OPEN_FAILED)
+                }
             }
         }
     }

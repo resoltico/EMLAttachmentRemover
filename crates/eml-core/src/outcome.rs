@@ -386,6 +386,28 @@ pub struct NoChange {
     pub attachments_kept: bool,
 }
 
+/// A problem surfaced to interfaces without reclassifying the item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProblemClass {
+    /// A protection left otherwise-removable content in the message.
+    AttachmentsKept,
+    /// Input or destination constraints refused the operation.
+    Refused,
+    /// A required operation failed.
+    Failed,
+    /// Publication could not be established.
+    Uncertain,
+}
+impl ProblemClass {
+    /// Whether this problem is merely a warning or contributes to failure.
+    pub const fn severity(self) -> crate::catalog::Severity {
+        match self {
+            Self::AttachmentsKept => crate::catalog::Severity::Warning,
+            Self::Refused | Self::Failed | Self::Uncertain => crate::catalog::Severity::Failure,
+        }
+    }
+}
+
 /// Exactly one terminal item result. Successful qualification values have private
 /// construction; a known destination never manufactures a publication result.
 #[derive(Debug)]
@@ -417,6 +439,21 @@ impl<'a> ItemOutcome<'a> {
             Self::Refused(item)
         } else {
             Self::Failed(item)
+        }
+    }
+    /// Primary problem category; kept attachments remain available separately.
+    pub fn problem(&self) -> Option<ProblemClass> {
+        match self {
+            Self::Refused(_) => Some(ProblemClass::Refused),
+            Self::Failed(_) => Some(ProblemClass::Failed),
+            Self::Uncertain(_) => Some(ProblemClass::Uncertain),
+            Self::NoChange(_)
+            | Self::Created(_, _)
+            | Self::Verified(_, _)
+            | Self::Planned(_)
+            | Self::Stopped(_) => self
+                .attachments_kept()
+                .then_some(ProblemClass::AttachmentsKept),
         }
     }
     /// A started attempt that observed a stop, independently of effects.

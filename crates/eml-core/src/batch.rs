@@ -1,5 +1,6 @@
 //! Pure batch transitions and typed observations. Interfaces own execution and report serialization.
 use std::{path::PathBuf, sync::Arc};
+mod command_line;
 mod record;
 mod view;
 use crate::{OutputLocation, RequestPathError, RunControl, RunMode, RunRequest};

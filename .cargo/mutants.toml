@@ -29,7 +29,7 @@ exclude_re = [
     'crates/eml-core/src/fs/unix\.rs:.*replace (?:!= with ==|& with [|^]) in publication_mount_access$',
     'crates/eml-core/src/fs/unix\.rs:.*(?:replace entry_creation_access_macos ->| in entry_creation_access_macos$)',
     'crates/eml-core/src/failure\.rs:.*replace OperationFailure::windows_path ->',
-    'crates/eml-core/src/vocabulary\.rs:.*delete match arm Context::WindowsPath\(.*\) in operation_(?:explanation|label)$',
+    'crates/eml-core/src/catalog/outcomes\.rs:.*delete match arm Context::WindowsPath\(.*\) in operation_(?:explanation|label)$',
     'crates/eml-core/src/destination\.rs:.*replace (?:\|= with &=|\|\| with &&|!= with ==) in Reservations::reserve$',
     'crates/eml-core/src/naming\.rs:.*(?:replace copy_windows_basename ->| in copy_windows_basename$)',
     'crates/eml-core/src/request\.rs:.*(?:replace (?:native_path_bytes_windows|windows_prefix_units|path_units_to_windows_bytes) ->| in (?:native_path_bytes_windows|windows_prefix_units|path_units_to_windows_bytes)$)',

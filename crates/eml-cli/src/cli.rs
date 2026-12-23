@@ -362,11 +362,7 @@ fn process(
     control: &RunControl,
     sink: &mut impl eml_core::EventSink,
 ) -> Result<eml_core::RunOutcome, InvalidRequest> {
-    if explicit_paths {
-        #[cfg(windows)]
-        return eml_core::run_command_paths(request, control, sink);
-    }
-    eml_core::run(request, control, sink)
+    eml_core::batch::Batch::execute_command_line(request.clone(), explicit_paths, control, sink)
 }
 
 pub(super) const fn status(result: RunResult) -> u8 {

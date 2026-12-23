@@ -600,7 +600,7 @@ fn all_existing_has_no_repeated_part() {
     assert_eq!(c.window().get_view().title, "Finished");
     assert_eq!(
         c.window().get_view().summary,
-        "2 already existed · Skipped 2: 2 reserved filenames"
+        "2 already existed · 2 existing copies skipped"
     );
 }
 #[test]
@@ -1707,12 +1707,7 @@ fn continue_keeps_saved_rows_until_current_core_results_arrive() {
             .status,
         "Copy saved"
     );
-    assert!(
-        c.window()
-            .get_view()
-            .summary
-            .contains("2 attachments")
-    );
+    assert!(c.window().get_view().summary.contains("2 attachments"));
     assert!(c.window().get_view().summary.contains("saved"));
 }
 #[test]

@@ -173,7 +173,7 @@ fn library_plans_actual_mime_and_mirrored_layout_without_creating_entries() {
     fs::create_dir(root.path().join("out")).unwrap();
     fs::write(root.path().join("Inbox/nested/a.eml"), INPUT).unwrap();
     let mut sink = Sink::default();
-    let outcome = dry_run(
+    let outcome = check(
         &request(root.path(), &["Inbox"], Some("out")),
         &RunControl::default(),
         &mut sink,
@@ -207,7 +207,7 @@ fn matching_readonly_existing_copy_is_a_verify_plan_without_sync() {
     readonly.set_readonly(true);
     fs::set_permissions(&existing, readonly).unwrap();
     let mut sink = Sink::default();
-    let outcome = dry_run(
+    let outcome = check(
         &request(root.path(), &["a.eml"], None),
         &RunControl::default(),
         &mut sink,
@@ -233,7 +233,7 @@ fn differing_existing_bytes_keep_the_comparison_and_fail_without_overwrite() {
     )
     .unwrap();
     let mut sink = Sink::default();
-    let outcome = dry_run(
+    let outcome = check(
         &request(root.path(), &["a.eml"], None),
         &RunControl::default(),
         &mut sink,
@@ -268,7 +268,7 @@ fn definite_path_refusals_do_not_hide_plans_but_unknown_roots_leave_gaps() {
         ("absent-loop.eml", false),
     ] {
         let mut sink = Sink::default();
-        let outcome = dry_run(
+        let outcome = check(
             &request(
                 root.path(),
                 &["a.eml", "missing.eml", "b.eml", second],
@@ -322,7 +322,7 @@ fn stop_from_start_or_after_a_terminal_item_preserves_discovery_and_counts() {
             stop_after: Some((phase, control.clone())),
             ..Sink::default()
         };
-        let outcome = dry_run(
+        let outcome = check(
             &request(root.path(), &["a.eml", "b.eml"], None),
             &control,
             &mut sink,
@@ -355,7 +355,7 @@ fn sink_failure_stops_delivery_and_work_without_requesting_user_stop() {
             fail: Some(phase),
             ..Sink::default()
         };
-        let outcome = dry_run(
+        let outcome = check(
             &request(root.path(), &["a.eml", "b.eml"], None),
             &control,
             &mut sink,
@@ -389,7 +389,7 @@ fn mode_and_output_admission_errors_precede_events_and_processing() {
     req.mode = RunMode::Create;
     let mut sink = Sink::default();
     assert!(matches!(
-        dry_run(&req, &RunControl::default(), &mut sink),
+        check(&req, &RunControl::default(), &mut sink),
         Err(InvalidRequest::CheckModeRequired)
     ));
     fs::write(root.path().join("a.eml"), b"Subject: Mail\r\n\r\nBody\r\n").unwrap();
@@ -410,7 +410,7 @@ fn mode_and_output_admission_errors_precede_events_and_processing() {
 fn no_inputs_and_output_overlap_are_run_errors_without_fabricated_items() {
     let root = root();
     let mut sink = Sink::default();
-    let outcome = dry_run(
+    let outcome = check(
         &request(root.path(), &["."], None),
         &RunControl::default(),
         &mut sink,
@@ -423,7 +423,7 @@ fn no_inputs_and_output_overlap_are_run_errors_without_fabricated_items() {
     fs::create_dir_all(root.path().join("Inbox/out")).unwrap();
     fs::write(root.path().join("Inbox/a.eml"), INPUT).unwrap();
     let mut sink = Sink::default();
-    let outcome = dry_run(
+    let outcome = check(
         &request(root.path(), &["Inbox"], Some("Inbox/out")),
         &RunControl::default(),
         &mut sink,
@@ -454,7 +454,7 @@ fn collection_limit_emits_no_items_and_never_processes_a_truncated_subset() {
         .unwrap();
     }
     let mut sink = Sink::default();
-    let outcome = dry_run(
+    let outcome = check(
         &request(root.path(), &["Inbox"], None),
         &RunControl::default(),
         &mut sink,
@@ -491,7 +491,7 @@ fn current_existing_identity_is_checked_again_after_planning() {
         })),
         ..Sink::default()
     };
-    let outcome = dry_run(
+    let outcome = check(
         &request(root.path(), &["0-first.eml", "a.eml", "b.eml"], None),
         &RunControl::default(),
         &mut sink,
@@ -519,7 +519,7 @@ fn prepared_edits_in_a_static_name_collision_do_not_write() {
         fs::write(root.path().join(side).join("a.eml"), INPUT).unwrap();
     }
     let mut sink = Sink::default();
-    let outcome = dry_run(
+    let outcome = check(
         &request(root.path(), &["left/a.eml", "right/a.eml"], Some("out")),
         &RunControl::default(),
         &mut sink,
@@ -559,7 +559,7 @@ fn exact_run_detail_budget_includes_reported_failures_and_omits_the_next_entry()
     )
     .unwrap();
     let mut sink = Sink::default();
-    let outcome = dry_run(
+    let outcome = check(
         &request(
             root.path(),
             &["a.eml", "b.eml", "c.eml", "d.eml", "e.eml"],
@@ -601,7 +601,7 @@ fn stop_during_failed_start_delivery_wins_without_processing_any_items() {
         fail: Some(DeliveryPhase::Start),
         ..Sink::default()
     };
-    let outcome = dry_run(&request(root.path(), &["a.eml"], None), &control, &mut sink).unwrap();
+    let outcome = check(&request(root.path(), &["a.eml"], None), &control, &mut sink).unwrap();
     assert_eq!(outcome.result(), RunResult::Interrupted);
     assert_eq!(outcome.counts().not_processed(), 1);
     assert_eq!(
@@ -623,8 +623,7 @@ fn completed_summary_is_the_stop_cutoff_and_failed_delivery_keeps_stop_precedenc
             fail: fail.then_some(DeliveryPhase::Summary),
             ..Sink::default()
         };
-        let outcome =
-            dry_run(&request(root.path(), &["a.eml"], None), &control, &mut sink).unwrap();
+        let outcome = check(&request(root.path(), &["a.eml"], None), &control, &mut sink).unwrap();
         assert!(control.is_stopped());
         assert_eq!(sink.summary.unwrap().2, RunResult::Success);
         assert_eq!(outcome.counts().planned(), 1);
@@ -653,7 +652,7 @@ fn changed_owned_source_after_start_is_not_prepared_as_a_different_input() {
         })),
         ..Sink::default()
     };
-    let outcome = dry_run(
+    let outcome = check(
         &request(root.path(), &["a.eml"], None),
         &RunControl::default(),
         &mut sink,
@@ -684,7 +683,7 @@ fn changed_owned_output_root_after_start_preserves_the_frozen_binding() {
         })),
         ..Sink::default()
     };
-    let outcome = dry_run(
+    let outcome = check(
         &request(root.path(), &["a.eml"], Some("out")),
         &RunControl::default(),
         &mut sink,
@@ -716,7 +715,7 @@ fn actual_mime_refusals_are_started_failures_and_do_not_hide_later_plans() {
     .unwrap();
     fs::write(root.path().join("valid.eml"), INPUT).unwrap();
     let mut sink = Sink::default();
-    let outcome = dry_run(
+    let outcome = check(
         &request(
             root.path(),
             &["malformed.eml", "mailbox.eml", "valid.eml"],
@@ -778,7 +777,7 @@ fn native_filename_units_survive_actual_serial_preparation_and_destination_repor
         mode: RunMode::Check,
     };
     let mut sink = Sink::default();
-    let outcome = dry_run(&req, &RunControl::default(), &mut sink).unwrap();
+    let outcome = check(&req, &RunControl::default(), &mut sink).unwrap();
     assert_eq!(outcome.result(), RunResult::Success);
     assert_eq!(
         sink.items[0].source_native.file_name(),
@@ -818,7 +817,7 @@ fn relative_io_keeps_the_captured_directory_after_its_address_moves() {
         })),
         ..Sink::default()
     };
-    let outcome = dry_run(
+    let outcome = check(
         &request(&cwd, &["a.eml"], Some("out")),
         &RunControl::default(),
         &mut sink,
@@ -851,7 +850,7 @@ fn selected_directory_alias_keeps_reported_spelling_through_preparation_and_comp
         fs::write(target.join("a.attachments-removed.eml"), GOLDEN).unwrap();
         directory_alias::create(&target, &alias);
         let mut sink = Sink::default();
-        let outcome = dry_run(
+        let outcome = check(
             &request(root.path(), &["alias"], output),
             &RunControl::default(),
             &mut sink,
