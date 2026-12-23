@@ -375,7 +375,7 @@ fn observe_reviewed_edit(
         None
     };
     let action = if let Some(entry) = entry {
-        let file = existing::bind_inspected_existing(
+        let file = existing_copy::bind_inspected_existing(
             &frame,
             info,
             entry,

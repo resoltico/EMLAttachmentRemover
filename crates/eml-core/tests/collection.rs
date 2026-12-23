@@ -365,7 +365,7 @@ fn inaccessible_discovered_directory_leaves_disjoint_output_and_siblings_eligibl
     .unwrap();
     fs::write(root.path().join("explicit.eml"), b"ordinary source").unwrap();
     fs::create_dir(root.path().join("out")).unwrap();
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
     let mut req = request(root.path(), &["selected", "explicit.eml"]);
     req.output = OutputLocation::Directory(root.path().join("out"));
     let control = RunControl::default();
