@@ -180,7 +180,7 @@ fn check_counts_only_observed_plan_actions() {
         (
             vec![DeferredDestination],
             (0, 0, 1),
-            vec!["1 edit awaiting save folder"],
+            vec!["1 copy awaiting save folder"],
         ),
         (vec![], (0, 0, 0), vec![]),
     ] {

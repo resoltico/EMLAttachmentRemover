@@ -691,7 +691,7 @@ fn summary_nouns_and_action_labels_preserve_counts_and_cleanup_state() {
             other_extension: 4
         })
         .unwrap(),
-        "Skipped 10: 2 hidden, 1 link, 3 reserved filenames, 4 not .eml"
+        "Skipped 10: 2 hidden, 1 link, 3 existing copies, 4 not .eml"
     );
     assert_eq!(Outcome::CopySaved.count_label(1), "1 copy saved");
     assert_eq!(Outcome::CopySaved.count_label(2), "2 copies saved");
