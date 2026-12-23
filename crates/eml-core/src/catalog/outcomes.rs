@@ -1658,6 +1658,9 @@ pub fn selection_inventory(paths: usize, emails: usize) -> String {
 /// Guidance when planned copies would be mirrored into a selected directory.
 pub const MIRRORED_SOURCE_NOTICE: &str = "Some copies will land inside a selected folder.";
 
+/// Check found names that may resolve to the same entry on this save volume.
+pub const POSSIBLE_COPY_ALIAS_NOTICE: &str = "Some planned copy names differ only by case or Unicode spelling. The save folder may treat them as one name.";
+
 /// Format a read-only observation of leftover staging files.
 pub fn residue_notice(residue: &crate::Residue) -> String {
     let label = match crate::catalog::Plural::of(crate::catalog::Locale::English, residue.count) {

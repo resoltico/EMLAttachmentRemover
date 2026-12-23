@@ -761,6 +761,7 @@ pub struct RunOutcome {
     pub(super) email_count: usize,
     pub(super) residue: Vec<crate::Residue>,
     pub(super) mirrors_into_source_tree: bool,
+    pub(super) possible_copy_aliases: bool,
     pub(super) total: usize,
     pub(super) counts: Counts,
     pub(super) collection_complete: bool,
@@ -781,6 +782,10 @@ impl RunOutcome {
     /// A selected directory contains at least one planned mirrored path.
     pub fn mirrors_into_source_tree(&self) -> bool {
         self.mirrors_into_source_tree
+    }
+    /// Whether Check found planned names that can alias on the save volume.
+    pub fn possible_copy_aliases(&self) -> bool {
+        self.possible_copy_aliases
     }
     /// Bounded known work count.
     pub fn total(&self) -> usize {

@@ -640,6 +640,7 @@ fn run_collected(
             .count(),
         residue: Vec::new(),
         mirrors_into_source_tree: false,
+        possible_copy_aliases: false,
         total,
         counts: Counts {
             not_processed: total,
@@ -725,6 +726,7 @@ fn run_collected(
     });
     outcome.residue = plan.residue().to_vec();
     outcome.mirrors_into_source_tree = plan.mirrors_into_source_tree();
+    outcome.possible_copy_aliases = request.mode == RunMode::Check && plan.possible_copy_aliases();
     if let Some(error) = plan.run_error() {
         outcome.run_error = Some(error.clone());
     }

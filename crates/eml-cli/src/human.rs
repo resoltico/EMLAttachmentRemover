@@ -131,6 +131,9 @@ fn write_human(writer: &mut impl Write, event: &Event<'_>, checking: bool) -> io
         }
         Event::Item(value) => write_item(writer, value, checking),
         Event::Summary(value) => {
+            if value.possible_copy_aliases() {
+                writeln!(writer, "{}", eml_core::catalog::POSSIBLE_COPY_ALIAS_NOTICE)?;
+            }
             if value.mirrors_into_source_tree() {
                 writeln!(writer, "{}", eml_core::catalog::MIRRORED_SOURCE_NOTICE)?;
             }
