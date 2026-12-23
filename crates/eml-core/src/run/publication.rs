@@ -56,7 +56,7 @@ impl PublicationChecks {
         context: &mut RunContext,
         control: &RunControl,
     ) -> Result<(), OperationFailure> {
-        if mode == RunMode::DryRun {
+        if mode == RunMode::Check {
             check_capability((self.mount_access)(directory))?;
         }
         let identity = directory.identity();
@@ -69,7 +69,7 @@ impl PublicationChecks {
         }
         let result = match mode {
             RunMode::Create => (self.probe)(directory, control),
-            RunMode::DryRun => {
+            RunMode::Check => {
                 // Predict the first write probe, including the configured root.
                 self.check_entry_creation_access(directory, EntryToCreate::File)?;
                 check_capability((self.capability)(directory))
@@ -91,7 +91,7 @@ impl PublicationChecks {
         // only an established filesystem property so a sibling can still work.
         if result.as_ref().err().is_none_or(|error| {
             error.code() == ErrorCode::DestinationUnsupported
-                || (mode == RunMode::DryRun
+                || (mode == RunMode::Check
                     && error.native_error().is_some_and(|native| {
                         native.kind() == std::io::ErrorKind::ReadOnlyFilesystem
                     }))
@@ -243,10 +243,9 @@ pub(super) fn source_before_publication(source: &PreparedSource) -> Result<(), O
     })
 }
 pub(super) fn destination_still_absent(
-    binding: &crate::binding::DestinationBinding,
+    binding: &crate::save_folder::DestinationBinding,
     info: &crate::DestinationInfo,
-    ids: &HashSet<Identity>,
-    reserved: &HashSet<Identity>,
+    context: &RunContext,
 ) -> Result<(), OperationFailure> {
     if let Some(entry) = binding
         .directory()
@@ -260,7 +259,16 @@ pub(super) fn destination_still_absent(
             )
         })?
     {
-        guard_existing_identity(entry.identity, ids, reserved, ErrorPhase::Publish)?;
+        if context.source_ids.contains(&entry.identity)
+            || !context.published_outputs.contains_key(&entry.identity)
+        {
+            guard_existing_identity(
+                entry.identity,
+                &context.source_ids,
+                &context.reserved_outputs,
+                ErrorPhase::Publish,
+            )?;
+        }
         return Err(OperationFailure::new(
             ErrorCode::DestinationExists,
             ErrorPhase::Publish,
@@ -321,7 +329,7 @@ pub(super) fn stage_failure(
 }
 pub(super) fn reconcile_held_effect(
     state: crate::fs::PublicationState,
-    binding: &crate::binding::DestinationBinding,
+    binding: &crate::save_folder::DestinationBinding,
     identity: Identity,
     name: &std::ffi::OsStr,
 ) -> crate::fs::PublicationState {
@@ -366,7 +374,7 @@ pub(super) fn record_publication_address(
 pub(super) fn verify_published_address(
     plan: &DestinationPlan<'_>,
     index: usize,
-    binding: &crate::binding::DestinationBinding,
+    binding: &crate::save_folder::DestinationBinding,
     identity: Identity,
     source: &PreparedSource,
     confirmed: &mut bool,
@@ -461,11 +469,11 @@ pub(super) fn publish_item<'a>(
     context: &mut RunContext,
     control: &RunControl,
     data: MessageMetadata<'a>,
-) -> ItemResult<'a> {
+) -> ItemOutcome<'a> {
     let (mut binding, ready) =
         match prepare_candidate(plan, index, source, frame, context, control, data) {
             Ok(value) => value,
-            Err(error) => return ItemResult::Failed(error),
+            Err(error) => return ItemOutcome::from_failure(error),
         };
     let info = plan.records()[index]
         .destination()
@@ -487,7 +495,7 @@ pub(super) fn publish_item<'a>(
         let namespace = binding.namespace();
         let cleanup = binding
             .cleanup_before_publication(ready.cleanup(), &mut context.publication_directories);
-        return ItemResult::Failed(new_copy_failure(
+        return ItemOutcome::from_failure(new_copy_failure(
             error,
             data,
             Some(identity),
@@ -512,12 +520,17 @@ pub(super) fn publish_item<'a>(
         (context.after_destination_sync)(plan, index);
         evidence.record_address(plan, index, &binding, source);
     }
+    if evidence.confirmed
+        && let Some(identity) = evidence.identity
+    {
+        context.published_outputs.entry(identity).or_insert(index);
+    }
     let cleanup = candidate.cleanup();
     if evidence.state == crate::fs::PublicationState::NotPublished {
         let namespace = binding.namespace();
         let cleanup =
             binding.cleanup_before_publication(cleanup, &mut context.publication_directories);
-        return ItemResult::Failed(new_copy_failure(
+        return ItemOutcome::from_failure(new_copy_failure(
             evidence.error.unwrap_or_else(|| {
                 OperationFailure::new(
                     ErrorCode::WriteFailed,
@@ -547,9 +560,9 @@ fn reconcile_winner<'a>(
     control: &RunControl,
     data: MessageMetadata<'a>,
     cleanup: CleanupReceipt,
-) -> ItemResult<'a> {
+) -> ItemOutcome<'a> {
     if !cleanup.succeeded() {
-        return ItemResult::Failed(new_copy_failure(
+        return ItemOutcome::from_failure(new_copy_failure(
             OperationFailure::new(
                 ErrorCode::CleanupFailed,
                 ErrorPhase::Cleanup,
@@ -578,7 +591,7 @@ fn reconcile_winner<'a>(
             settle_existing(plan, index, source, &matched, context, control, data)
         }
         Ok(Inspection::Missing(_)) => {
-            return ItemResult::Failed(new_copy_failure(
+            return ItemOutcome::from_failure(new_copy_failure(
                 OperationFailure::new(
                     ErrorCode::AddressChanged,
                     ErrorPhase::Address,
@@ -591,10 +604,10 @@ fn reconcile_winner<'a>(
                 cleanup,
             ));
         }
-        Err(item) => ItemResult::Failed(item),
+        Err(item) => ItemOutcome::from_failure(item),
     };
     // Observing a matching winner creates no entries to clean up.
-    if let ItemResult::Failed(item) = &mut result
+    if let Some(item) = result.failure_mut()
         && let FailureEffect::NotPublished {
             cleanup: receipt, ..
         } = &mut item.effect
@@ -683,14 +696,14 @@ fn prepare_candidate<'a>(
     data: MessageMetadata<'a>,
 ) -> Result<
     (
-        crate::binding::DestinationBinding,
+        crate::save_folder::DestinationBinding,
         crate::fs::ReadyCandidate,
     ),
     Box<ItemFailure<'a>>,
 > {
     #[cfg(test)]
     (context.before_binding)(plan, index);
-    let binding = match crate::binding::DestinationBinding::acquire(
+    let binding = match crate::save_folder::DestinationBinding::acquire(
         plan,
         index,
         &frame,
@@ -750,7 +763,7 @@ fn check_publication_edge(
     plan: &DestinationPlan<'_>,
     index: usize,
     source: &PreparedSource,
-    binding: &crate::binding::DestinationBinding,
+    binding: &crate::save_folder::DestinationBinding,
     identity: Identity,
     context: &RunContext,
     control: &RunControl,
@@ -771,12 +784,7 @@ fn check_publication_edge(
         &context.reserved_outputs,
         ErrorPhase::Publish,
     )?;
-    destination_still_absent(
-        binding,
-        info,
-        &context.source_ids,
-        &context.reserved_outputs,
-    )?;
+    destination_still_absent(binding, info, context)?;
     rebind_source_root(plan.sources(), index, ErrorPhase::Read)?;
     checkpoint(control, ErrorPhase::Publish)
 }
@@ -794,7 +802,7 @@ struct PublicationEvidence {
 impl PublicationEvidence {
     fn from_attempt(
         attempt: crate::fs::PublishAttempt,
-        binding: &crate::binding::DestinationBinding,
+        binding: &crate::save_folder::DestinationBinding,
         info: &crate::DestinationInfo,
     ) -> (Self, crate::fs::PublicationCandidate) {
         let collision = attempt.is_name_collision();
@@ -845,7 +853,7 @@ impl PublicationEvidence {
     fn observe_effect(
         &mut self,
         source: &PreparedSource,
-        binding: &mut crate::binding::DestinationBinding,
+        binding: &mut crate::save_folder::DestinationBinding,
         context: &mut RunContext,
     ) {
         if self.state != crate::fs::PublicationState::NotPublished {
@@ -868,7 +876,7 @@ impl PublicationEvidence {
         &mut self,
         plan: &DestinationPlan<'_>,
         index: usize,
-        binding: &crate::binding::DestinationBinding,
+        binding: &crate::save_folder::DestinationBinding,
         source: &PreparedSource,
     ) {
         let Some(identity) = self.identity else {
@@ -899,7 +907,7 @@ impl PublicationEvidence {
         data: MessageMetadata<'a>,
         namespace: NamespaceObservation,
         cleanup: CleanupReceipt,
-    ) -> ItemResult<'a> {
+    ) -> ItemOutcome<'a> {
         if self.confirmed {
             self.state = crate::fs::PublicationState::Published;
         }
@@ -913,7 +921,7 @@ impl PublicationEvidence {
             );
             if self.error.is_none() {
                 match crate::CreatedCopy::qualify(publication) {
-                    Ok(copy) => return ItemResult::Created(copy, data),
+                    Ok(copy) => return ItemOutcome::Created(copy, data),
                     Err(publication) => {
                         let mut item = failure(OperationFailure::new(
                             ErrorCode::AddressUnverified,
@@ -922,14 +930,14 @@ impl PublicationEvidence {
                         ));
                         item.metadata = Some(data);
                         item.effect = FailureEffect::Published(*publication);
-                        return ItemResult::Failed(item);
+                        return ItemOutcome::from_failure(item);
                     }
                 }
             }
             let mut item = failure(self.error.expect("known publication failure"));
             item.metadata = Some(data);
             item.effect = FailureEffect::Published(publication);
-            ItemResult::Failed(item)
+            ItemOutcome::from_failure(item)
         } else {
             let mut item = failure(self.error.unwrap_or_else(|| {
                 OperationFailure::new(
@@ -946,7 +954,7 @@ impl PublicationEvidence {
                 namespace,
                 cleanup,
             ));
-            ItemResult::Failed(item)
+            ItemOutcome::from_failure(item)
         }
     }
 }
@@ -1091,13 +1099,15 @@ mod tests {
             );
             match winner {
                 Winner::Matching => {
-                    assert!(matches!(result, ItemResult::UpToDate(..)));
+                    assert!(matches!(result, ItemOutcome::Verified(..)));
                     assert_eq!(std::fs::read(output).unwrap(), bytes);
                 }
                 Winner::Different | Winner::Directory => {
-                    assert!(matches!(result, ItemResult::Failed(item)
+                    assert!(
+                        matches!(result, ItemOutcome::Failed(item) | ItemOutcome::Refused(item) | ItemOutcome::Stopped(item) | ItemOutcome::Uncertain(item)
                         if item.error().code() == ErrorCode::DestinationExists
-                        && item.error().explanation().contains("An existing entry")));
+                        && item.error().explanation().contains("An existing entry"))
+                    );
                     if matches!(winner, Winner::Directory) {
                         assert!(output.is_dir());
                     } else {
@@ -1105,7 +1115,7 @@ mod tests {
                     }
                 }
                 Winner::Disappeared => {
-                    let ItemResult::Failed(item) = result else {
+                    let Some(item) = result.failure() else {
                         panic!("A vanished competing output must be refused");
                     };
                     assert_eq!(
@@ -1135,12 +1145,12 @@ mod tests {
             &control,
         );
         let frame = plan.read_parent(0, &control).unwrap();
-        let binding = crate::binding::DestinationBinding::acquire(
+        let binding = crate::save_folder::DestinationBinding::acquire(
             &plan,
             0,
             &frame,
             &control,
-            &mut crate::binding::PublicationDirectories::default(),
+            &mut crate::save_folder::PublicationDirectories::default(),
         )
         .ok()
         .unwrap();

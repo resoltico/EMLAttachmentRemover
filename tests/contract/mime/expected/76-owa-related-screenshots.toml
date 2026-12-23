@@ -1,0 +1,38 @@
+protects = "Two referenced OWA screenshots stay while unreferenced Content-ID files go."
+changed_from_v13 = "Outcome changes from no change to edited. Recursive policy changes the removed sections. Adds the deterministic removal note. Records why attachment-like content stays."
+outcome = "edited"
+anchor = "append"
+stripped_fields = ["x-ms-has-attach"]
+
+[[removed]]
+section = "2"
+content_type = "application/pdf"
+filename = "log-export-1.pdf"
+encoded_bytes = 743
+decoded_bytes = 256
+reason = "attachment"
+
+[[removed]]
+section = "3"
+content_type = "text/plain"
+filename = "server.log"
+encoded_bytes = 720
+decoded_bytes = 256
+reason = "attachment"
+
+[[kept]]
+section = "1.2"
+content_type = "image/png"
+filename = "image001.png"
+encoded_bytes = 685
+reason = "referenced"
+
+[[kept]]
+section = "1.3"
+content_type = "image/png"
+filename = "image002.png"
+encoded_bytes = 685
+reason = "referenced"
+
+[warning]
+attachments_kept = false

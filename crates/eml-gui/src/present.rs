@@ -1,90 +1,44 @@
 //! Stable native row identity and projection of accepted worker observations.
 use crate::{
     preferences::SettingsStatus,
-    state::{Batch, Kind, State},
+    state::{Batch, Kind},
     wording,
 };
+pub(super) use eml_core::batch::{Row, RowStatus};
 use eml_core::{
-    OperationFailure, SettledItem,
-    vocabulary::{BatchTotals, Outcome, RemovalMode, Severity, classify, fields, format_bytes},
+    OperationFailure,
+    catalog::{BatchTotals, Outcome, RemovalMode, Severity, classify, fields, format_bytes},
 };
 use slint::{Model, VecModel};
 use std::{
-    collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
 };
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RowStatus {
-    Settled(Outcome),
-    Waiting,
-    Copying,
-    Missing,
-    StartFailed,
-    UnprocessedAfterFailure,
-}
-impl RowStatus {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Settled(o) => o.label(),
-            Self::Waiting => wording::WAITING,
-            Self::Copying => wording::COPYING,
-            Self::Missing => wording::MISSING,
-            Self::StartFailed => wording::START_FAILED,
-            Self::UnprocessedAfterFailure => Outcome::NotProcessed.label(),
-        }
-    }
-    fn explanation(self) -> &'static str {
-        match self {
-            Self::Settled(o) => o.explanation(),
-            Self::Waiting => wording::WAITING_DETAIL,
-            Self::Copying => wording::COPYING_DETAIL,
-            Self::Missing => wording::MISSING_DETAIL,
-            Self::StartFailed => wording::LAUNCH_FAILED,
-            Self::UnprocessedAfterFailure => eml_core::vocabulary::NOT_PROCESSED_AFTER_FAILURE,
-        }
-    }
-    pub(crate) fn severity(self) -> Severity {
-        match self {
-            Self::Settled(o) => o.severity(),
-            Self::Waiting | Self::Copying => Severity::Pending,
-            Self::Missing | Self::UnprocessedAfterFailure => Severity::Neutral,
-            Self::StartFailed => Severity::Failure,
-        }
-    }
-    fn tone(self) -> crate::Tone {
-        match self.severity() {
-            Severity::Neutral => crate::Tone::Muted,
-            Severity::Pending => crate::Tone::Accent,
-            Severity::Success => crate::Tone::Ok,
-            Severity::Attention => crate::Tone::Warn,
-            Severity::Failure => crate::Tone::Bad,
-        }
-    }
-}
-pub(super) struct Row {
-    pub key: PathBuf,
-    pub item: SettledItem,
-    pub kind: Kind,
-    pub status: RowStatus,
-    pub copy: Option<PathBuf>,
-    pub historical: bool,
-}
-impl Row {
-    fn observed(item: SettledItem, kind: Kind, copy: Option<PathBuf>) -> Self {
-        Self {
-            key: item.source.clone(),
-            status: RowStatus::Settled(item.outcome()),
-            item,
-            kind,
-            copy,
-            historical: false,
-        }
-    }
 
-    pub(super) fn label(&self) -> &'static str {
+fn tone(severity: Severity) -> crate::Tone {
+    match severity {
+        Severity::Neutral => crate::Tone::Muted,
+        Severity::Pending => crate::Tone::Accent,
+        Severity::Success => crate::Tone::Ok,
+        Severity::Attention | Severity::Warning => crate::Tone::Warn,
+        Severity::Failure => crate::Tone::Bad,
+    }
+}
+
+pub(super) trait RowPresentation {
+    fn label(&self) -> &'static str;
+    fn spoken_status(&self) -> &'static str;
+    fn explanation(&self) -> String;
+    fn notice(&self) -> String;
+    fn visible_copy_bytes(&self) -> Option<u64>;
+    fn size_text(&self) -> String;
+    fn details(&self) -> String;
+}
+
+impl RowPresentation for Row {
+    fn label(&self) -> &'static str {
         if self.historical {
-            return eml_core::vocabulary::EARLIER_COPY;
+            return eml_core::catalog::EARLIER_COPY;
         }
         match self.status {
             RowStatus::Settled(outcome) => outcome.short_label_for(self.item.failure.as_ref()),
@@ -93,7 +47,7 @@ impl Row {
     }
     fn spoken_status(&self) -> &'static str {
         if self.historical {
-            return eml_core::vocabulary::EARLIER_COPY;
+            return eml_core::catalog::EARLIER_COPY;
         }
         match self.status {
             RowStatus::Settled(outcome) => outcome.spoken_status(self.item.failure.as_ref()),
@@ -101,39 +55,71 @@ impl Row {
             _ => self.status.label(),
         }
     }
-    pub(super) fn problem(&self) -> bool {
-        self.status.severity().is_problem()
-    }
     fn explanation(&self) -> String {
         let base = if self.status == RowStatus::Settled(self.item.outcome()) {
             self.item.failure.as_ref().map_or_else(
-                || self.status.explanation().to_owned(),
-                eml_core::OperationFailure::explanation,
+                || {
+                    if self.kind == Kind::Check
+                        && let RowStatus::Settled(outcome) = self.status
+                    {
+                        outcome.check_explanation().to_owned()
+                    } else {
+                        self.status.explanation().to_owned()
+                    }
+                },
+                |failure| match self.kind {
+                    Kind::Check => failure.check_explanation(),
+                    Kind::Create => failure.explanation(),
+                },
             )
         } else {
             self.status.explanation().to_owned()
         };
         let mut lines = Vec::new();
         if self.historical {
-            lines.push(eml_core::vocabulary::EARLIER_COPY_DETAIL.to_owned());
+            lines.push(eml_core::catalog::EARLIER_COPY_DETAIL.to_owned());
         }
         lines.push(base);
+        if matches!(
+            self.status,
+            RowStatus::Settled(Outcome::CopySaved | Outcome::AlreadyExists)
+        ) && let Some(bytes) = self.item.size_change_bytes()
+        {
+            use eml_core::catalog::{Locale, Message};
+            lines.push(Message::SizeChange { bytes }.render(Locale::English));
+        }
         // A waiting/missing/unconfirmed replacement must not reuse old outcome claims.
         if self.status == RowStatus::Settled(self.item.outcome()) {
-            let meaning = eml_core::vocabulary::classify(&self.item.facts);
+            let meaning = eml_core::catalog::classify(&self.item.facts);
             lines.extend(meaning.consequences.iter().map(|c| c.text().to_owned()));
         }
         lines.join("\n")
     }
     fn notice(&self) -> String {
-        if self.status == RowStatus::Settled(self.item.outcome())
-            && let Some(retention) = self.item.retention
-        {
-            return eml_core::vocabulary::retention_notices(retention)
-                .collect::<Vec<_>>()
-                .join("\n");
+        use eml_core::catalog::{Locale, Message};
+        if self.status != RowStatus::Settled(self.item.outcome()) {
+            return String::new();
         }
-        String::new()
+        let mut lines = Vec::new();
+        if self.item.attachments_kept {
+            lines.push(Message::AttachmentsKept.render(Locale::English));
+        }
+        for part in self.item.kept.iter().take(64) {
+            let name = part
+                .filename
+                .as_ref()
+                .map(eml_core::Filename::to_string_lossy);
+            let name =
+                eml_core::display::DisplayText::new(name.as_deref().unwrap_or(&part.content_type));
+            lines.push(
+                Message::Kept {
+                    name,
+                    reason: part.reason,
+                }
+                .render(Locale::English),
+            );
+        }
+        lines.join("\n")
     }
     fn visible_copy_bytes(&self) -> Option<u64> {
         if self.item.removal_count > 0
@@ -146,7 +132,9 @@ impl Row {
                         | Outcome::CopySaved
                         | Outcome::AlreadyExists
                         | Outcome::NeedsChecking
-                )
+                ) | RowStatus::Waiting
+                    | RowStatus::Copying
+                    | RowStatus::WaitingForSaveFolder
             )
         {
             self.item.copy_bytes.as_ref().copied()
@@ -155,14 +143,14 @@ impl Row {
         }
     }
 
-    pub(super) fn size_text(&self) -> String {
+    fn size_text(&self) -> String {
         match (self.item.source_bytes.as_ref(), self.visible_copy_bytes()) {
             (Some(a), Some(b)) => format!("{} → {}", format_bytes(*a), format_bytes(b)),
             (Some(a), _) => format_bytes(*a),
             _ => "—".into(),
         }
     }
-    pub(super) fn details(&self) -> String {
+    fn details(&self) -> String {
         let mut text = format!(
             "{}: {}\n{}: {}\n{}: {}\n",
             fields::SOURCE,
@@ -190,7 +178,7 @@ impl Row {
             text += &format!(
                 "{}: {}\n",
                 fields::CLEANUP,
-                eml_core::vocabulary::cleanup_label(facts.cleanup.state)
+                eml_core::catalog::cleanup_label(facts.cleanup.state)
             );
             if let Some(code) = facts.cleanup.native_code {
                 text += &format!("{}: {code}\n", fields::NATIVE_CODE);
@@ -233,228 +221,29 @@ impl Row {
         text
     }
 }
-pub(super) fn rows(batch: &Batch) -> Vec<Row> {
-    let absent_create_status = batch.create.as_ref().map(|slot| {
-        if batch.state() == State::Removing {
-            return RowStatus::Waiting;
-        }
-        let run_failed = slot.report.as_ref().is_some_and(|handle| {
-            handle.with_report(|report| {
-                report
-                    .summary()
-                    .is_some_and(|summary| summary.run_error().is_some())
-            })
-        });
-        if run_failed {
-            return RowStatus::UnprocessedAfterFailure;
-        }
-        if batch.state() == State::Stopped {
-            return RowStatus::Settled(Outcome::NotProcessed);
-        }
-        if slot.launch_error
-            || slot
-                .completion
-                .as_ref()
-                .is_some_and(|c| c.state == crate::worker::WorkerState::Rejected)
-        {
-            return RowStatus::StartFailed;
-        }
-        let complete = slot
-            .completion
-            .as_ref()
-            .filter(|c| c.failure.is_none())
-            .map(|c| {
-                c.report
-                    .with_report(crate::worker::RunReport::results_cover_inventory)
-            })
-            .unwrap_or(false);
-        if complete {
-            RowStatus::Missing
-        } else {
-            RowStatus::Settled(Outcome::Unknown)
-        }
-    });
-    let mut rows: HashMap<PathBuf, Row> = HashMap::new();
-    let mut order = HashMap::new();
-    for (kind, handle, previous) in [
-        (
-            Kind::Check,
-            batch.displayed_check().and_then(|s| s.report.as_ref()),
-            false,
-        ),
-        (
-            Kind::Create,
-            batch
-                .previous_create
-                .as_ref()
-                .and_then(|s| s.report.as_ref()),
-            true,
-        ),
-        (
-            Kind::Create,
-            batch.create.as_ref().and_then(|s| s.report.as_ref()),
-            false,
-        ),
-    ] {
-        let Some(handle) = handle else {
-            continue;
-        };
-        handle.with_report(|report| {
-            if !previous && let Some(start) = report.start() {
-                for source in start.known.iter() {
-                    let key = source.native.clone();
-                    order.insert(key.clone(), (kind, source.index));
-                    let status = if kind == Kind::Create {
-                        if batch.state() == State::Removing && report.copying == Some(source.index)
-                        {
-                            RowStatus::Copying
-                        } else {
-                            absent_create_status.unwrap_or(RowStatus::Waiting)
-                        }
-                    } else if report
-                        .summary()
-                        .is_some_and(|summary| summary.run_error().is_some())
-                    {
-                        RowStatus::UnprocessedAfterFailure
-                    } else {
-                        RowStatus::Waiting
-                    };
-                    if rows.get(&key).is_some_and(|row| {
-                        row.historical && kind == Kind::Create && status != RowStatus::Copying
-                    }) {
-                        continue;
-                    }
-                    rows.insert(
-                        key.clone(),
-                        Row {
-                            key,
-                            item: source.unobserved(),
-                            kind,
-                            status,
-                            copy: None,
-                            historical: false,
-                        },
-                    );
-                }
-            }
-            for (index, item) in report.items().iter().enumerate() {
-                let Some(key) = report.source_path(index) else {
-                    continue;
-                };
-                let copy = (kind == Kind::Create)
-                    .then(|| report.reveal_path(index))
-                    .flatten();
-                if previous && (!matches!(batch.state(), State::Removing) || copy.is_none()) {
-                    continue;
-                }
-                let fallback = absent_create_status.filter(|_| kind == Kind::Check);
-                let mut row = if let Some(status) = fallback {
-                    let source = eml_core::KnownSource {
-                        index: item.index,
-                        native: key.clone(),
-                        display: key.clone(),
-                    };
-                    Row {
-                        key: key.clone(),
-                        item: source.unobserved(),
-                        kind,
-                        status,
-                        copy: None,
-                        historical: false,
-                    }
-                } else {
-                    Row::observed(item.clone(), kind, copy)
-                };
-                row.historical = previous;
-                if !previous {
-                    order.insert(key.clone(), (kind, item.index));
-                }
-                rows.insert(key, row);
-            }
-        });
-    }
-    let mut result: Vec<Row> = rows.into_values().collect();
-    let current_kind = if batch.create.is_some() {
-        Kind::Create
-    } else {
-        Kind::Check
-    };
-    result.sort_by(|a, b| {
-        let rank = |row: &Row| {
-            order
-                .get(&row.key)
-                .filter(|(kind, _)| *kind == current_kind)
-                .map(|(_, index)| *index)
-                .unwrap_or(usize::MAX)
-        };
-        rank(a).cmp(&rank(b)).then_with(|| a.key.cmp(&b.key))
-    });
-    result
-}
 
 fn run_failure(batch: &Batch) -> Option<OperationFailure> {
-    if let Some(rejection) = &batch.rejection {
-        return Some(rejection.clone());
-    }
-    let slot = batch.displayed_run()?;
-    if slot
-        .completion
-        .as_ref()
-        .is_some_and(|c| c.state == crate::worker::WorkerState::Panicked)
-    {
-        return None;
-    }
-    if let Some(failure) = slot.completion.as_ref().and_then(|c| c.failure.as_ref()) {
-        return Some(failure.clone());
-    }
-    slot.report.as_ref()?.with_report(|r| {
-        r.summary()
-            .and_then(eml_core::RunOutcome::run_error)
-            .cloned()
-    })
+    batch.run_failure()
 }
+
 pub(super) fn folder_unavailable(batch: &Batch) -> bool {
-    batch.with_copy_observations(eml_core::save_folder_unavailable)
+    batch.folder_unavailable()
 }
+
 fn folder_notice(batch: &Batch) -> String {
     if folder_unavailable(batch) {
         batch.destination.as_ref().map_or_else(String::new, |p| {
-            eml_core::vocabulary::output_folder_unavailable(p)
+            eml_core::catalog::output_folder_unavailable(p)
         })
     } else {
         String::new()
     }
 }
+
 pub(super) fn banner(batch: &Batch) -> String {
-    let Some(slot) = batch.displayed_run() else {
-        return String::new();
-    };
-    if slot.launch_error {
-        return wording::LAUNCH_FAILED.into();
-    }
-    if batch.review_changed {
-        return match run_failure(batch) {
-            Some(error) => format!(
-                "{} {}",
-                eml_core::vocabulary::REVIEW_CHANGED,
-                error.explanation()
-            ),
-            None => eml_core::vocabulary::REVIEW_CHANGED.into(),
-        };
-    }
-    if let Some(error) = run_failure(batch) {
-        return error.explanation();
-    }
-    if slot.completion.as_ref().is_some_and(|c| {
-        matches!(
-            c.state,
-            crate::worker::WorkerState::Panicked | crate::worker::WorkerState::Incomplete
-        )
-    }) {
-        return eml_core::vocabulary::RUN_INCOMPLETE.into();
-    }
-    String::new()
+    batch.banner()
 }
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct ActiveProjection {
     inventory: Option<(u32, bool)>,
@@ -463,7 +252,7 @@ pub(super) struct ActiveProjection {
     has_summary: bool,
 }
 impl ActiveProjection {
-    fn from_report(report: &crate::worker::RunReport) -> Self {
+    fn from_report(report: &eml_core::batch::RunRecord) -> Self {
         Self {
             inventory: report
                 .start()
@@ -530,7 +319,7 @@ impl crate::DesktopController {
                 let copy = (active.kind == Kind::Create)
                     .then(|| item.reveal_path().map(PathBuf::from))
                     .flatten();
-                updates.push(Row::observed(item.clone(), active.kind, copy));
+                updates.push(runtime.batch.project_item(item, active.kind, copy));
             }
             if before.copying != latest.copying {
                 for (index, status) in [
@@ -558,7 +347,8 @@ impl crate::DesktopController {
             }
             if updates.iter().any(|row| {
                 locations.get(&row.key).is_none_or(|&(position, _)| {
-                    runtime.batch.problems_only && rows[position].problem() != row.problem()
+                    runtime.presentation.problems_only
+                        && rows[position].is_problem() != row.is_problem()
                 })
             }) {
                 return false;
@@ -567,15 +357,15 @@ impl crate::DesktopController {
             let mut detail = None;
             for row in updates {
                 let (index, visible) = locations[&row.key];
-                problems =
-                    problems + usize::from(row.problem()) - usize::from(rows[index].problem());
+                problems = problems + usize::from(row.is_problem())
+                    - usize::from(rows[index].is_problem());
                 if let Some(index) = visible {
                     self.model.set_row_data(
                         index,
-                        self.render_row(&row, runtime.batch.selected.as_ref()),
+                        self.render_row(&row, runtime.presentation.selected.as_ref()),
                     );
                 }
-                if Some(&row.key) == runtime.batch.selected.as_ref() {
+                if Some(&row.key) == runtime.presentation.selected.as_ref() {
                     detail = Some(Self::render_detail(&row));
                 }
                 rows[index] = row;
@@ -587,7 +377,7 @@ impl crate::DesktopController {
             }
             let mut view = self.ui.get_view();
             view.can_filter = problems > 0 && !self.locked();
-            view.problems = wording::problem_filter(problems, view.filtered).into();
+            view.problems = wording::problem_filter(problems).into();
             if let Some((total, complete)) = latest.inventory {
                 view.progress = if total > 0 {
                     latest.completed as f32 / total as f32
@@ -603,6 +393,7 @@ impl crate::DesktopController {
                 if active.kind == Kind::Check {
                     let header = wording::header(
                         &runtime.batch,
+                        problems,
                         &BatchTotals::default(),
                         Some((total, complete)),
                         latest.completed,
@@ -610,7 +401,7 @@ impl crate::DesktopController {
                         0,
                     );
                     view.summary = header.summary.into();
-                    if let Some(skipped) = eml_core::vocabulary::skipped_summary(start.skipped) {
+                    if let Some(skipped) = eml_core::catalog::skipped_summary(start.skipped) {
                         view.summary = format!("{} · {skipped}", view.summary).into();
                     }
                 }
@@ -657,8 +448,8 @@ impl crate::DesktopController {
         let removals = row.item.removals();
         let description = format!("{folder}; {size_text}");
         let accessible_label =
-            eml_core::vocabulary::accessible_email_label(&name, row.spoken_status(), removals);
-        let removals_chip = eml_core::vocabulary::Removals::chip(removals);
+            eml_core::catalog::accessible_email_label(&name, row.spoken_status(), removals);
+        let removals_chip = eml_core::catalog::Removals::chip(removals);
         EmailRow {
             source_size: row
                 .item
@@ -692,7 +483,7 @@ impl crate::DesktopController {
             .into(),
             size_text: size_text.into(),
             status: row.label().into(),
-            tone: row.status.tone(),
+            tone: tone(row.severity()),
             selected: Some(&row.key) == selected,
         }
     }
@@ -716,7 +507,7 @@ impl crate::DesktopController {
                     if !notice.is_empty() {
                         notice.push('\n');
                     }
-                    notice.push_str(&eml_core::vocabulary::omitted_removal_detail(omitted));
+                    notice.push_str(&eml_core::catalog::omitted_removal_detail(omitted));
                 }
                 notice.into()
             },
@@ -752,13 +543,13 @@ impl crate::DesktopController {
 
     pub(super) fn select_row(&self, selected: Option<PathBuf>) {
         let mut runtime = self.runtime.borrow_mut();
-        if runtime.batch.selected == selected {
+        if runtime.presentation.selected == selected {
             return;
         }
-        let synchronized = self.rendered_revision.get() == runtime.batch.revision();
-        let previous = runtime.batch.selected.clone();
-        runtime.batch.select(selected.clone());
-        let revision = runtime.batch.revision();
+        let synchronized = self.rendered_revision.get() == runtime.projection_revision();
+        let previous = runtime.presentation.selected.clone();
+        runtime.presentation.select(selected.clone());
+        let revision = runtime.projection_revision();
         drop(runtime);
         if !synchronized {
             self.refresh();
@@ -790,16 +581,21 @@ impl crate::DesktopController {
     pub(super) fn refresh(&self) {
         use crate::*;
         let mut r = self.runtime.borrow_mut();
-        let rows = rows(&r.batch);
-        if !rows.iter().any(Row::problem) {
-            r.batch.filter(false);
+        let eml_core::batch::BatchView {
+            rows,
+            problem_count,
+            totals,
+            ..
+        } = r.batch.view();
+        if problem_count == 0 {
+            r.presentation.filter(false);
         }
-        if r.batch.selected.as_ref().is_some_and(|key| {
+        if r.presentation.selected.as_ref().is_some_and(|key| {
             !rows
                 .iter()
-                .any(|row| &row.key == key && (!r.batch.problems_only || row.problem()))
+                .any(|row| &row.key == key && (!r.presentation.problems_only || row.is_problem()))
         }) {
-            r.batch.select(None);
+            r.presentation.select(None);
         }
         let active = r.active.as_ref().map(|active| {
             active
@@ -824,39 +620,15 @@ impl crate::DesktopController {
             .unwrap_or((0, None));
         let (done, inventory) = progress;
         let total = inventory.map(|(total, _complete)| total);
-        let totals = r
-            .batch
-            .displayed_run()
-            .and_then(|slot| slot.report.as_ref())
-            .and_then(|handle| handle.with_report(crate::worker::RunReport::settled_totals))
-            .unwrap_or_else(|| {
-                BatchTotals::from(
-                    rows.iter().map(|row| {
-                        (
-                            match row.status {
-                                RowStatus::Settled(o) => Some(o),
-                                RowStatus::UnprocessedAfterFailure => Some(Outcome::NotProcessed),
-                                _ => None,
-                            },
-                            row.item.removals().unwrap_or_default(),
-                        )
-                    }),
-                    0,
-                )
-                .with_unclassified_failures(
-                    rows.iter()
-                        .filter(|row| row.status == RowStatus::StartFailed)
-                        .count(),
-                )
-            });
         let skipped = r
             .batch
             .displayed_run()
             .and_then(|s| s.report.as_ref())
             .and_then(|h| h.with_report(|report| report.start().map(|s| s.skipped)))
-            .and_then(eml_core::vocabulary::skipped_summary);
+            .and_then(eml_core::catalog::skipped_summary);
         let mut header = wording::header(
             &r.batch,
+            problem_count,
             &totals,
             inventory,
             done,
@@ -865,6 +637,12 @@ impl crate::DesktopController {
                 .filter(|r| r.status == RowStatus::Missing)
                 .count(),
         );
+        if let Some(change) = r.batch.size_change_summary(&rows) {
+            if !header.summary.is_empty() {
+                header.summary.push_str(" · ");
+            }
+            header.summary.push_str(&change);
+        }
         if let Some(skipped) = skipped {
             if !header.summary.is_empty() {
                 header.summary.push_str(" · ");
@@ -877,7 +655,7 @@ impl crate::DesktopController {
         keys.clear();
         let mut next = 0;
         for (index, row) in rows.iter().enumerate() {
-            let position = (!r.batch.problems_only || row.problem()).then(|| {
+            let position = (!r.presentation.problems_only || row.is_problem()).then(|| {
                 let position = next;
                 next += 1;
                 position
@@ -885,13 +663,12 @@ impl crate::DesktopController {
             locations.insert(row.key.clone(), (index, position));
             keys.insert(row_key(&row.key), index);
         }
-        self.problem_rows
-            .set(rows.iter().filter(|row| row.problem()).count());
+        self.problem_rows.set(problem_count);
         self.active_projection.set(active);
         let visible: Vec<_> = rows
             .iter()
-            .filter(|row| !r.batch.problems_only || row.problem())
-            .map(|row| self.render_row(row, r.batch.selected.as_ref()))
+            .filter(|row| !r.presentation.problems_only || row.is_problem())
+            .map(|row| self.render_row(row, r.presentation.selected.as_ref()))
             .collect();
         let shared = self.model.row_count().min(visible.len());
         let keys_unchanged = visible[..shared].iter().enumerate().all(|(index, row)| {
@@ -915,7 +692,7 @@ impl crate::DesktopController {
         }
         let detail = rows
             .iter()
-            .find(|row| Some(&row.key) == r.batch.selected.as_ref())
+            .find(|row| Some(&row.key) == r.presentation.selected.as_ref())
             .map(Self::render_detail)
             .unwrap_or_default();
         let state = r.batch.state();
@@ -932,10 +709,11 @@ impl crate::DesktopController {
             .map(|pending| {
                 wording::report_decision(
                     pending.generation,
-                    report.as_ref().map(|report| report.generation),
+                    crate::report_export::exportable_generation(&r.batch),
                 )
             })
             .unwrap_or_default();
+        let batch_banner = banner(&r.batch);
         let mut view = BatchView {
             decision_body: decision_body.into(),
             decision_action: decision_action.into(),
@@ -949,7 +727,7 @@ impl crate::DesktopController {
             problem: header.problem.into(),
             summary: header.summary.into(),
             problems: header.problems.into(),
-            banner: banner(&r.batch).into(),
+            banner: batch_banner.as_str().into(),
             diagnostics: {
                 let mut diagnostics = run_failure(&r.batch)
                     .map(|e| wording::failure_details(&e))
@@ -974,10 +752,11 @@ impl crate::DesktopController {
                 .notice
                 .borrow()
                 .as_ref()
-                .filter(|(_, at)| now_ms().saturating_sub(*at) < 6000)
                 .map_or_else(
                     || {
-                        if state != State::Empty
+                        if crate::report_export::capture_failed(&r.batch) {
+                            eml_core::catalog::REPORT_CAPTURE_FAILED.to_owned()
+                        } else if state != State::Empty
                             && r.preferences.status() == SettingsStatus::Unsaved
                         {
                             wording::SETTINGS_UNSAVED.to_owned()
@@ -985,17 +764,25 @@ impl crate::DesktopController {
                             String::new()
                         }
                     },
-                    |(notice, _)| notice.text().to_owned(),
+                    |notice| notice.text().to_owned(),
                 )
                 .into(),
-            primary: wording::primary(
-                state,
-                r.batch.problems_only
-                    && r.batch.copy_availability() == eml_core::CopyAvailability::Available,
-            )
+            primary: if r.batch.primary_action() == eml_core::batch::PrimaryAction::CheckAgain {
+                eml_core::batch::CHECK_AGAIN
+            } else {
+                wording::primary(
+                    state,
+                    r.presentation.problems_only
+                        && r.batch.copy_availability() == eml_core::CopyAvailability::Available,
+                )
+            }
             .into(),
             footer_notice: {
-                let unavailable = folder_notice(&r.batch);
+                let unavailable = if batch_banner.is_empty() {
+                    folder_notice(&r.batch)
+                } else {
+                    String::new()
+                };
                 let retained_notice = report
                     .map(|report| report.source)
                     .and_then(wording::retained_report_notice);
@@ -1014,8 +801,9 @@ impl crate::DesktopController {
                     .is_some_and(|completion| {
                         matches!(completion.capture, worker::ReportCapture::Failed)
                     })
+                    || r.batch.report_exhausted()
                 {
-                    eml_core::vocabulary::REPORT_CAPTURE_FAILED.into()
+                    eml_core::catalog::REPORT_CAPTURE_FAILED.into()
                 } else if r.preferences.status() == SettingsStatus::Unreadable {
                     wording::SETTINGS_UNREADABLE.into()
                 } else {
@@ -1032,6 +820,12 @@ impl crate::DesktopController {
                 })
                 .into(),
             footer: wording::footer(state).into(),
+            mirrors_folders: r.batch.mirrors_folders(),
+            can_dismiss_notice: self.notice.borrow().is_some(),
+            diagnostic_summary: run_failure(&r.batch).map_or_else(
+                || eml_core::catalog::RUN_INCOMPLETE.into(),
+                |error| error.explanation().into(),
+            ),
             destination: r
                 .batch
                 .destination
@@ -1057,7 +851,7 @@ impl crate::DesktopController {
                     |n| wording::progress(done, n, estimate),
                 )
                 .into(),
-            filtered: r.batch.problems_only,
+            filtered: r.presentation.problems_only,
             quit: r.quit,
             confirm_ingress: self.pending_batch.borrow().is_some() && !r.quit,
             quit_committed: r.quitting,
@@ -1066,7 +860,8 @@ impl crate::DesktopController {
             ..Default::default()
         };
         let recent = r.preferences.recent_destinations().to_vec();
-        let revision = r.batch.revision();
+        let destination = r.batch.destination.clone();
+        let revision = r.projection_revision();
         drop(r);
         *self.rows.borrow_mut() = rows;
         view.can_add = self.inputs_enabled();
@@ -1081,12 +876,22 @@ impl crate::DesktopController {
         view.quit_now = self.can_quit_now();
         self.ui.set_view(view);
         self.ui.set_detail(detail);
-        update_path_model(self.ui.get_recent_destinations(), &recent, |model| {
-            self.ui.set_recent_destinations(model);
-        });
-        update_path_model(self.ui.get_output_roots(), &self.output_roots(), |model| {
-            self.ui.set_output_roots(model);
-        });
+        update_path_model(
+            self.ui.get_recent_destinations(),
+            &recent,
+            destination.as_deref(),
+            |model| {
+                self.ui.set_recent_destinations(model);
+            },
+        );
+        update_path_model(
+            self.ui.get_output_roots(),
+            &self.output_roots(),
+            None,
+            |model| {
+                self.ui.set_output_roots(model);
+            },
+        );
         if !self.inputs_enabled() {
             self.ui.set_drop_hovered(false);
         }

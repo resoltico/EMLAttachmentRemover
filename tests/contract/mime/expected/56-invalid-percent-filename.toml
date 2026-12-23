@@ -1,0 +1,14 @@
+protects = "Preserves the baseline edited outcome for invalid percent filename."
+changed_from_v13 = "Adds the deterministic removal note."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "text/plain"
+encoded_bytes = 66
+decoded_bytes = 4
+reason = "attachment"
+
+[warning]
+attachments_kept = false

@@ -10,6 +10,7 @@ export component EmptyBatch inherits Rectangle {
     in property <string> notice;
     in property <bool> can-reveal-report;
     callback reveal-report();
+    callback dismiss-notice();
     in property <bool> hovered;
     callback add-files(); callback add-folder();
     background: Theme.surface;
@@ -22,6 +23,7 @@ export component EmptyBatch inherits Rectangle {
             Label { text: root.words.empty-body; color: Theme.muted; horizontal-alignment: center; wrap: word-wrap; }
             if root.notice != "": HorizontalBox { padding: 0px; spacing: Theme.space-2; alignment: center;
                 Label { text: root.notice; color: Theme.warn; horizontal-alignment: center; overflow: elide; accessible-live-region: polite; }
+                ActionButton { text: root.words.dismiss-notice; clicked => { root.dismiss-notice(); } }
                 if root.can-reveal-report: ActionButton { text: root.words.show-report; clicked => { root.reveal-report(); } }
             }
             HorizontalBox { padding: 0px; spacing: Theme.space-2; alignment: center;

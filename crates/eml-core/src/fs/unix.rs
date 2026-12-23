@@ -56,6 +56,16 @@ pub(super) fn directory_identity(directory: &Directory) -> io::Result<Identity> 
     }
     identity(&stat)
 }
+pub(super) fn parent_directory(directory: &Directory) -> io::Result<Option<Directory>> {
+    let parent = open_directory(Some(directory), Path::new(".."), false)?;
+    if directory_identity(&parent)? == directory_identity(directory)?
+        && same_mount_view(&parent, directory)
+    {
+        return Ok(None);
+    }
+    Ok(Some(parent))
+}
+
 #[cfg(target_os = "linux")]
 pub(super) fn same_mount_view(left: &Directory, right: &Directory) -> bool {
     use rustix::fs::StatxFlags;
@@ -386,6 +396,42 @@ fn entry_creation_requires_both_write_and_search_permissions() {
     }
 }
 
+/// Request the stronger Darwin flush after portable fsync has succeeded.
+#[cfg(target_os = "macos")]
+pub(super) fn strong_file_sync(file: &File) -> (SyncReceipt, io::Result<()>) {
+    use super::{SyncMethod, SyncState};
+    use rustix::io::Errno;
+
+    let (method, state, native_code, result) = match fs::fcntl_fullfsync(file) {
+        Ok(()) => (
+            SyncMethod::FsyncFullfsync,
+            SyncState::Succeeded,
+            None,
+            Ok(()),
+        ),
+        Err(error) if matches!(error, Errno::INVAL | Errno::NOTSUP | Errno::OPNOTSUPP) => (
+            SyncMethod::FsyncFullfsyncUnsupported,
+            SyncState::Succeeded,
+            Some(i64::from(error.raw_os_error())),
+            Ok(()),
+        ),
+        Err(error) => (
+            SyncMethod::FsyncFullfsync,
+            SyncState::Failed,
+            Some(i64::from(error.raw_os_error())),
+            Err(error.into()),
+        ),
+    };
+    (
+        SyncReceipt {
+            method,
+            state,
+            native_code,
+        },
+        result,
+    )
+}
+
 pub(super) fn sync_directory(directory: &Directory) -> SyncReceipt {
     sync_receipt(&fs::fsync(&directory.0).map_err(io::Error::from), true)
 }
@@ -426,16 +472,31 @@ pub(super) fn observe(
     path: &Path,
     follow: bool,
 ) -> Result<EntryObservation, super::InspectionFailure> {
-    let stat = fs::statat(
-        &directory.0,
-        path,
-        if follow {
-            AtFlags::empty()
-        } else {
-            AtFlags::SYMLINK_NOFOLLOW
-        },
-    )
-    .map_err(io::Error::from)?;
+    let flags = if follow {
+        AtFlags::empty()
+    } else {
+        AtFlags::SYMLINK_NOFOLLOW
+    };
+    let stat = match fs::statat(&directory.0, path, flags) {
+        Err(error)
+            if follow
+                && error == rustix::io::Errno::ACCESS
+                && fs::statat(&directory.0, path, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(
+                    |entry| {
+                        !matches!(
+                            FileType::from_raw_mode(entry.st_mode),
+                            FileType::Directory | FileType::Symlink
+                        )
+                    },
+                ) =>
+        {
+            return Err(super::InspectionFailure::Leaf {
+                error: error.into(),
+                hidden: false,
+            });
+        }
+        result => result.map_err(io::Error::from)?,
+    };
     let kind = match FileType::from_raw_mode(stat.st_mode) {
         FileType::RegularFile => EntryKind::File,
         FileType::Directory => EntryKind::Directory,
@@ -500,37 +561,35 @@ pub(super) fn remove(directory: &Directory, name: &OsStr, is_directory: bool) ->
     )?)
 }
 pub(super) fn publish(directory: &Directory, _: &File, from: &OsStr, to: &OsStr) -> io::Result<()> {
-    let rename = || fs::renameat_with(&directory.0, from, &directory.0, to, RenameFlags::NOREPLACE);
-    #[cfg(target_os = "linux")]
-    {
-        publish_with(directory, from, to, rename)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        Ok(rename()?)
-    }
-}
-#[cfg(target_os = "linux")]
-fn publish_with(
-    directory: &Directory,
-    from: &OsStr,
-    to: &OsStr,
-    rename: impl FnOnce() -> Result<(), rustix::io::Errno>,
-) -> io::Result<()> {
-    match rename() {
-        Ok(()) => Ok(()),
-        // Some Linux filesystems implement linkat but not RENAME_NOREPLACE.
+    match fs::renameat_with(&directory.0, from, &directory.0, to, RenameFlags::NOREPLACE) {
         #[cfg(target_os = "linux")]
-        Err(rustix::io::Errno::INVAL) => {
-            fs::linkat(&directory.0, from, &directory.0, to, AtFlags::empty())?;
-            Ok(fs::unlinkat(&directory.0, from, AtFlags::empty())?)
-        }
-        Err(error) => Err(error.into()),
+        Err(rustix::io::Errno::INVAL | rustix::io::Errno::NOSYS) => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Filesystem refused the exclusive rename flag",
+        )),
+        result => Ok(result?),
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn file_receipt_distinguishes_darwin_flush_from_namespace_fsync() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = super::super::BoundDirectory::open(root.path()).unwrap();
+        let staged = dir.stage_bytes(b"complete candidate", || Ok(())).unwrap();
+        assert!(staged.file_sync().succeeded());
+        assert!(matches!(
+            staged.file_sync().method,
+            super::super::SyncMethod::FsyncFullfsync
+                | super::super::SyncMethod::FsyncFullfsyncUnsupported
+        ));
+        assert_eq!(dir.sync_namespace().method, super::super::SyncMethod::Fsync);
+        assert!(staged.cleanup().succeeded());
+    }
 
     #[test]
     fn name_limit_preserves_positive_values_and_defaults_when_absent() {
@@ -611,33 +670,26 @@ mod tests {
         assert!(open_directory(Some(&directory), Path::new("alias"), false).is_err());
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn unsupported_rename_falls_back_without_replacing_an_existing_name() {
+    fn native_rename_refuses_to_replace_an_existing_name() {
         let root = tempfile::tempdir().unwrap();
         let dir = open_directory(None, root.path(), false).unwrap();
-        std::fs::write(root.path().join("staging"), b"complete").unwrap();
-        let fallback = || Err(rustix::io::Errno::INVAL);
-        publish_with(&dir, OsStr::new("staging"), OsStr::new("final"), fallback).unwrap();
+        let staged = root.path().join("staging");
+        let published = root.path().join("final");
+        std::fs::write(&staged, b"complete").unwrap();
+        let candidate = File::open(&staged).unwrap();
+        publish(&dir, &candidate, OsStr::new("staging"), OsStr::new("final")).unwrap();
+        assert_eq!(std::fs::read(&published).unwrap(), b"complete");
+        assert!(!staged.exists());
+        std::fs::write(&staged, b"loser").unwrap();
+        let candidate = File::open(&staged).unwrap();
         assert_eq!(
-            std::fs::read(root.path().join("final")).unwrap(),
-            b"complete"
-        );
-        assert!(!root.path().join("staging").exists());
-        std::fs::write(root.path().join("staging"), b"loser").unwrap();
-        assert_eq!(
-            publish_with(&dir, OsStr::new("staging"), OsStr::new("final"), fallback)
+            publish(&dir, &candidate, OsStr::new("staging"), OsStr::new("final"))
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::AlreadyExists
         );
-        assert_eq!(
-            std::fs::read(root.path().join("final")).unwrap(),
-            b"complete"
-        );
-        assert_eq!(
-            std::fs::read(root.path().join("staging")).unwrap(),
-            b"loser"
-        );
+        assert_eq!(std::fs::read(&published).unwrap(), b"complete");
+        assert_eq!(std::fs::read(&staged).unwrap(), b"loser");
     }
 }

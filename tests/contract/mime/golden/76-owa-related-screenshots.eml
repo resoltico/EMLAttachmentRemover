@@ -1,0 +1,79 @@
+From: Peteris Liepa <peteris.liepa@contoso.example>
+To: Janis Ozols <janis@example.net>
+Subject: Errors
+Thread-Topic: Errors
+Thread-Index: AQHbU2xk5279b482a1af678a
+Date: Mon, 21 Dec 2026 08:12:44 +0000
+Message-ID: <DM6PR11MB48306E13253D1@DM6PR11MB42D43EB.namprd11.prod.outlook.com>
+Accept-Language: en-US
+Content-Language: en-US
+X-MS-TNEF-Correlator: 
+Content-Type: multipart/mixed;
+	boundary="_005_DM6PR11MB4ABF524AFF262ANAMP_"
+MIME-Version: 1.0
+
+--_005_DM6PR11MB4ABF524AFF262ANAMP_
+Content-Type: multipart/related;
+	boundary="_002_DM6PR11MB4ACCA7C21E26F7NAMP_";
+	type="multipart/alternative"
+
+--_002_DM6PR11MB4ACCA7C21E26F7NAMP_
+Content-Type: multipart/alternative;
+	boundary="_007_DM6PR11MB4C116B0349A4A5NAMP_"
+
+--_007_DM6PR11MB4C116B0349A4A5NAMP_
+Content-Type: text/plain; charset="us-ascii"
+Content-Transfer-Encoding: quoted-printable
+
+Error screenshots:
+[cid:image001.png@01DB53B2.11223340]
+[cid:image002.png@01DB53B2.11223340]
+Logs attached.
+--_007_DM6PR11MB4C116B0349A4A5NAMP_
+Content-Type: text/html; charset="us-ascii"
+Content-Transfer-Encoding: quoted-printable
+
+<html><body><p>Error screenshots:</p><p><img src=3D"cid:image001.png@01DB53=
+B2.11223340"></p><p><img src=3D"cid:image002.png@01DB53B2.11223340"></p><p>=
+Logs attached.</p></body></html>
+--_007_DM6PR11MB4C116B0349A4A5NAMP_--
+--_002_DM6PR11MB4ACCA7C21E26F7NAMP_
+Content-Type: image/png; name="image001.png"
+Content-Description: image001.png
+Content-Disposition: inline; filename="image001.png"; size=420000;
+	creation-date="Mon, 21 Dec 2026 08:12:40 GMT";
+	modification-date="Mon, 21 Dec 2026 08:12:41 GMT"
+Content-ID: <image001.png@01DB53B2.11223340>
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUnKmW7QHsCy8HInFgatNA82oA5p1FFNS/QSTlRyxMY0SZyxOVP1vmF9+
+xG3Y7rupeX5DTby3cyQwWT2TMT7xI+SeWBnUzxCfAbaa6psbgbC7lvL5lBW82boJV8r6XYa+Cfqr
+hY+bp0BYVk/ZIvF08GFI7abSH1RIS+mq8Mz80sg7yOTtEYaILRTw4qBb3XbPELloYBjeHyMODQAk
+wvlC//E2GbNFsGld3IQNRf5TgVmptTPmE37LbVU2hJM9cF1PhZvkaY0/jsG8y9CBJhRDQW0XefQa
+W1lbE2LRMfQg4+Brqh8AE8RX6AiRDY1mQrCQDA==
+--_002_DM6PR11MB4ACCA7C21E26F7NAMP_
+Content-Type: image/png; name="image002.png"
+Content-Description: image002.png
+Content-Disposition: inline; filename="image002.png"; size=380000;
+	creation-date="Mon, 21 Dec 2026 08:12:40 GMT";
+	modification-date="Mon, 21 Dec 2026 08:12:41 GMT"
+Content-ID: <image002.png@01DB53B2.11223340>
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUmtrfUrYdO//2j/hQeG2F0lbWiTPMWOctBz6ziseC06zlzABNE5QYI6w
+mlDlBFAcUNRhkwxyTQED0CMEDZmF3x9wFjy1tF0C92PFEqx+B13tNYwvzx8+qZIOWWTfP60u15Gn
+4MdK3UO7Cc1+5YaxzGh92uwjQhR2ApVbw8LuM6iaHjMWAq9b+04vh0xupsnfel2miNATm37Z2tSf
+5j96I0rKUry7GJ1SyTPW7xdRJOxicaEc+tKwN0IT37eex64hp682fSc6EZaRliCL0TCKneTG1urG
+xeFD6BSQyy1qWrBTNrh/67rHHt/CS/B35ncmyA==
+--_002_DM6PR11MB4ACCA7C21E26F7NAMP_--
+--_005_DM6PR11MB4ABF524AFF262ANAMP_
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:7fbf2e5d6376a70376e1c2c2c15099abb4252cd4021e2c7d8cb67d162068edd9  256  application/pdf  log-export-1.pdf
+- sha256:b3e6423c07a95337e48181f30ca92ac7000bb103cc50c3cc123bb9dd66724691  256  text/plain  server.log
+--_005_DM6PR11MB4ABF524AFF262ANAMP_--

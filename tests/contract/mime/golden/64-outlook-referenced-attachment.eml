@@ -1,0 +1,56 @@
+From: Peteris Liepa <peteris.liepa@contoso.example>
+To: Janis Ozols <janis@example.net>
+Subject: Report
+Thread-Topic: Report
+Thread-Index: AQHbU2xke68da207037a9009
+Date: Mon, 21 Dec 2026 08:12:44 +0000
+Message-ID: <DM6PR11MB42D1BC294352F@DM6PR11MB4246978.namprd11.prod.outlook.com>
+Accept-Language: en-US
+Content-Language: en-US
+X-MS-TNEF-Correlator: 
+Content-Type: multipart/mixed;
+	boundary="_006_DM6PR11MB45EE7737E46EAENAMP_"
+MIME-Version: 1.0
+
+--_006_DM6PR11MB45EE7737E46EAENAMP_
+Content-Type: multipart/alternative;
+	boundary="_009_DM6PR11MB44C4C5E3B5A49CNAMP_"
+
+--_009_DM6PR11MB44C4C5E3B5A49CNAMP_
+Content-Type: text/plain; charset="us-ascii"
+Content-Transfer-Encoding: quoted-printable
+
+Report attached.
+
+Peteris
+--_009_DM6PR11MB44C4C5E3B5A49CNAMP_
+Content-Type: text/html; charset="us-ascii"
+Content-Transfer-Encoding: quoted-printable
+
+<html><body><p>Report attached.</p><p>Peteris<br><img src=3D"cid:image001.j=
+pg@01DB53A1.AABBCC00"></p></body></html>
+--_009_DM6PR11MB44C4C5E3B5A49CNAMP_--
+--_006_DM6PR11MB45EE7737E46EAENAMP_
+Content-Type: image/jpeg; name="image001.jpg"
+Content-Description: image001.jpg
+Content-Disposition: attachment; filename="image001.jpg"; size=22000;
+	creation-date="Mon, 21 Dec 2026 08:12:40 GMT";
+	modification-date="Mon, 21 Dec 2026 08:12:41 GMT"
+Content-ID: <image001.jpg@01DB53A1.AABBCC00>
+Content-Transfer-Encoding: base64
+
+/9j/4AAQSkZJRgDhSuI3oRrPHdnFZYW3WWHuAd1R9UZAJSDcgrOhkG0BQWg4i6ICJcXLpPJXsUTz
+j/+ZbVpg4+QHt4Ddr82RMy6JDf6rPYkRxMJSSXm/8OUyYDBmIUzP67uCfZr15F6JiGfZPRRBM6vV
+dMYLT32IKo98Mt/gRzpEl2RzrmRLUOgz+Oj7pGhOOnagZJR5U9qZ90AUaBPrmj7nvDh+CyKq0LvY
+uuLIHHLb5bv9MO9JkzmpyDZh1i/R/36f5mg0gyxkfpCPbyzPzc5TJ2I1Wl1GXhMiImhYYDRxeEcj
+4toUspObES5UTm8d/509g0Y1pjoDLmC88zggqw==
+--_006_DM6PR11MB45EE7737E46EAENAMP_
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:4dced0c2ee8a558ebe729c7b82bf97e7e5775b2701525061c3ec5d91508c8164  256  application/pdf  Report.pdf
+--_006_DM6PR11MB45EE7737E46EAENAMP_--

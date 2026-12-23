@@ -1,0 +1,13 @@
+From: sender@example.test
+To: receiver@example.test
+Date: Fri, 18 Dec 2026 10:00:00 +0000
+Subject: Standalone image
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:10d690dbcf6829f80805669da9b640ab6d7977a2ed4f931e5c0a7d36d39aeeba  69  image/png  

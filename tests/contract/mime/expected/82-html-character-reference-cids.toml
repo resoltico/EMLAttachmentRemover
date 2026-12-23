@@ -1,0 +1,18 @@
+protects = "Character references in HTML decode to CID references and keep both images."
+changed_from_v13 = "Records why attachment-like content stays."
+outcome = "no_change"
+
+[[kept]]
+section = "2"
+content_type = "image/png"
+encoded_bytes = 299
+reason = "referenced"
+
+[[kept]]
+section = "3"
+content_type = "image/png"
+encoded_bytes = 299
+reason = "referenced"
+
+[warning]
+attachments_kept = false

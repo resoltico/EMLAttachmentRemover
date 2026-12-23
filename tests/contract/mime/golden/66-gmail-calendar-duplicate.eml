@@ -1,0 +1,50 @@
+Reply-To: Liga Kalnina <liga.kalnina@gmail.com>
+Sender: Google Calendar <calendar-notification@google.com>
+MIME-Version: 1.0
+From: Liga Kalnina <liga.kalnina@gmail.com>
+Date: Mon, 21 Dec 2026 11:20:05 +0200
+Message-ID: <CAJ8e038bc4e75d857f221bb8a57bacca@mail.gmail.com>
+Subject: Invitation: Planning @ Tue Jan 5, 2027
+To: Janis Ozols <janis@example.net>
+Content-Type: multipart/mixed; boundary="000000000000d012f185c5e85dd9"
+
+--000000000000d012f185c5e85dd9
+Content-Type: multipart/alternative; boundary="00000000000045bc8fd15e0b204f"
+
+--00000000000045bc8fd15e0b204f
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+You have been invited to Planning
+--00000000000045bc8fd15e0b204f
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<div>You have been invited to <b>Planning</b></div>
+--00000000000045bc8fd15e0b204f
+Content-Type: text/calendar; charset="UTF-8"; method=REQUEST
+Content-Transfer-Encoding: 7bit
+
+BEGIN:VCALENDAR
+PRODID:-//Google//EN
+VERSION:2.0
+METHOD:REQUEST
+BEGIN:VEVENT
+UID:planning@example.net
+DTSTAMP:20261221T112005Z
+DTSTART:20270105T090000Z
+ORGANIZER:mailto:a@example.net
+ATTENDEE:mailto:b@example.net
+END:VEVENT
+END:VCALENDAR
+--00000000000045bc8fd15e0b204f--
+--000000000000d012f185c5e85dd9
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:d16a15f451f34f8241228f69e344acbfb7ff4c1089e422dd40c5d40bb6e87612  238  application/ics  invite.ics
+--000000000000d012f185c5e85dd9--

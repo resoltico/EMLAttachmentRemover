@@ -1,0 +1,42 @@
+Content-Type: multipart/alternative; boundary=Apple-Mail-967E623A-525D
+From: Anna Berzina <anna.berzina@example.com>
+Mime-Version: 1.0 (1.0)
+Date: Mon, 21 Dec 2026 18:02:11 +0200
+Subject: Photo
+Message-Id: <2723385dcdc336ba23effa6f@example.com>
+To: Janis Ozols <janis@example.net>
+X-Mailer: iPhone Mail (22B83)
+
+--Apple-Mail-967E623A-525D
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+
+
+Sent from my iPhone
+--Apple-Mail-967E623A-525D
+Content-Type: multipart/related;
+	type="text/html";
+	boundary=Apple-Mail-B782D5ED-5587
+
+--Apple-Mail-B782D5ED-5587
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<img src=3D"cid:1A2B3C4D-5E6F-7A8B-9C0D-1E2F3A4B5C6D">Sent from my iPhone
+--Apple-Mail-B782D5ED-5587
+Content-Disposition: inline;
+	filename=IMG_0012.jpeg
+Content-Type: image/jpeg;
+	x-unix-mode=0644;
+	name="IMG_0012.jpeg"
+Content-Transfer-Encoding: base64
+Content-Id: <1A2B3C4D-5E6F-7A8B-9C0D-1E2F3A4B5C6D>
+
+/9j/4AAQSkZJRgBUyYg1X2cu6YCz0AXG6uSMcoSGd3DXJlISDysXFDbpTAYkBZ6wZAonNwXtlJme
+uwtK4wWZIHVE2G/VPUPe+/FWTQhVPAz/5X24oz4I+eJO9i3ZMvQtzgFxasfbVgD0ZzhLpy+D+OFo
+RMtcha+aatcvnw0T+NRoD0gU0VqVYb+2D58OW++97V45N56//VQ154+w++h+pk0nJIXq6BjqWROX
+LB5gbuHpiK0uyFR1ahnW84VbvnYeQiadg1Y8H/RNQ+33gaDFJCBVSlah6bTULSMndx7S9mZ53Yu4
+InBCkhtSy4mZScf4wNmxzrk4R7aMrSY8XSfpFw==
+--Apple-Mail-B782D5ED-5587--
+--Apple-Mail-967E623A-525D--

@@ -1,0 +1,22 @@
+protects = "Preserves the baseline edited outcome for multiple attachments."
+changed_from_v13 = "Adds the deterministic removal note."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "text/plain"
+encoded_bytes = 52
+decoded_bytes = 4
+reason = "attachment"
+
+[[removed]]
+section = "4"
+content_type = "text/plain"
+filename = "a b.txt"
+encoded_bytes = 59
+decoded_bytes = 4
+reason = "attachment"
+
+[warning]
+attachments_kept = false

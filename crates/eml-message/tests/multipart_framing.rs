@@ -22,7 +22,7 @@ fn changed_root_strips_only_its_stale_fields_and_keeps_mixed_framing() {
         .join(eol);
         let keep = [
             "--B",
-            "Content-Type: multipart/report",
+            "Content-Type: multipart/encrypted",
             "Content-Length: internal",
             "",
             "opaque tail",
@@ -37,10 +37,11 @@ fn changed_root_strips_only_its_stale_fields_and_keeps_mixed_framing() {
         else {
             panic!("expected edit")
         };
-        assert_eq!(
-            edit.as_bytes(),
-            format!("{root}{eol}{keep}{end}").as_bytes()
+        assert!(
+            edit.as_bytes()
+                .starts_with(format!("{root}{eol}{keep}").as_bytes())
         );
+        assert!(edit.as_bytes().ends_with(end.as_bytes()));
         assert_eq!(
             edit.stripped_fields(),
             ["content-length", "content-md5", "dkim-signature", "lines"]
@@ -49,29 +50,31 @@ fn changed_root_strips_only_its_stale_fields_and_keeps_mixed_framing() {
 }
 
 #[test]
-fn retained_opaque_epilogue_is_exact_and_outer_tail_is_refused_only_for_an_edit() {
+fn nested_and_root_epilogues_survive_an_edit() {
     let root = "Content-Type: multipart/mixed; boundary=B\r\n\r\n";
-    let kept = "--B\r\nContent-Type: multipart/alternative; boundary=A\r\n\r\n--A\r\n\r\nbody\r\n--A--\rretained opaque tail\n";
+    let kept = "--B\r\nContent-Type: multipart/alternative; boundary=A\r\n\r\n--A\r\n\r\nbody\r\n--A--\rretained nested tail\n";
     let remove = "--B\r\nContent-Disposition: attachment\r\n\r\nfile\r\n";
-    let closing = "--B--\r\n";
+    let closing = "--B--\r\nunknown";
     let input = format!("{root}{kept}{remove}{closing}");
     let Preparation::Edited(edit) =
         prepare_message(input.as_bytes(), &RunControl::default()).unwrap()
     else {
         panic!("expected edit")
     };
-    assert_eq!(edit.as_bytes(), format!("{root}{kept}{closing}").as_bytes());
-    let trailing = format!("{input}unknown");
+    assert!(
+        edit.as_bytes()
+            .starts_with(format!("{root}{kept}").as_bytes())
+    );
+    assert!(edit.as_bytes().ends_with(closing.as_bytes()));
+    assert_eq!(
+        edit.kept()
+            .iter()
+            .filter(|part| part.reason == eml_message::KeepReason::Epilogue)
+            .count(),
+        2
+    );
     assert!(matches!(
-        prepare_message(trailing.as_bytes(), &RunControl::default()),
-        Err(PreparationError::Refused {
-            kind: Refusal::TrailingContent,
-            ..
-        })
-    ));
-    let unchanged = format!("{root}{kept}{closing}unknown");
-    assert!(matches!(
-        prepare_message(unchanged.as_bytes(), &RunControl::default()),
+        prepare_message(edit.as_bytes(), &RunControl::default()),
         Ok(Preparation::NoChange(_))
     ));
 }
@@ -109,7 +112,6 @@ fn refusing_stale_field_splice_prevents_cr_and_lf_from_merging() {
         prepare_message(input, &RunControl::default()),
         Err(PreparationError::Refused {
             kind: Refusal::Malformed,
-            detail: "Removing authorized spans would merge retained MIME line endings",
             ..
         })
     ));
@@ -121,8 +123,9 @@ fn adjacent_delimiters_preserve_an_empty_default_entity() {
     let Preparation::Edited(edit) = prepare_message(input, &RunControl::default()).unwrap() else {
         panic!("expected edit")
     };
-    assert_eq!(
-        edit.as_bytes(),
-        b"Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\n--B--\r\n"
+    assert!(
+        edit.as_bytes()
+            .starts_with(b"Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\n--B\r\n")
     );
+    assert!(edit.as_bytes().ends_with(b"--B--\r\n"));
 }

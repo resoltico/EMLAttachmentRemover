@@ -1,0 +1,31 @@
+protects = "The note preserves decomposed Unicode and emoji filenames without normalizing them."
+changed_from_v13 = "Outcome changes from no change to edited. Recursive policy changes the removed sections. Adds the deterministic removal note."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "application/pdf"
+filename = "🎉 Party plan 🥳.pdf"
+encoded_bytes = 622
+decoded_bytes = 256
+reason = "attachment"
+
+[[removed]]
+section = "3"
+content_type = "application/pdf"
+filename = "חשבונית מס 2026.pdf"
+encoded_bytes = 638
+decoded_bytes = 256
+reason = "attachment"
+
+[[removed]]
+section = "4"
+content_type = "application/pdf"
+filename = "Pārskats_Ģirts_Ļoti_Ņiprs.pdf"
+encoded_bytes = 662
+decoded_bytes = 256
+reason = "attachment"
+
+[warning]
+attachments_kept = false

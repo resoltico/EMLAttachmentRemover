@@ -10,4 +10,13 @@ Content-Type: multipart/mixed; boundary="m1"
 Content-Type: text/plain; charset=utf-8
 
 Grüße aus Riga — žēl
+--m1
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:94ab2f9aa1174fd6bcde127209b5910a42db04e98325fcedb8246a6d0e9a4e69  272  application/pdf  report.pdf
 --m1--

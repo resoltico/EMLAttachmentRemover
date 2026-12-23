@@ -1,0 +1,19 @@
+protects = "A signed message stays unchanged and reports its protected PDF with an attachments-kept warning."
+changed_from_v13 = "Records why attachment-like content stays. Reports an attachments-kept warning."
+outcome = "no_change"
+
+[[kept]]
+section = ""
+content_type = "multipart/signed"
+encoded_bytes = 2501
+reason = "protected"
+
+[[kept]]
+section = "1.2"
+content_type = "application/pdf"
+filename = "Contract.pdf"
+encoded_bytes = 650
+reason = "protected"
+
+[warning]
+attachments_kept = true

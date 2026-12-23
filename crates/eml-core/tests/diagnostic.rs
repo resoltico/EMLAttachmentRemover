@@ -22,11 +22,6 @@ fn every_code_and_allowed_or_disallowed_phase_matches_the_contract_table() {
             "Duplicate documented code"
         );
     }
-    assert_eq!(
-        expected.len(),
-        29,
-        "Protocol 4 has exactly 29 semantic codes"
-    );
     assert_eq!(ErrorCode::ALL.len(), expected.len());
     assert_eq!(ErrorPhase::ALL.len(), 12);
     let phase_names: BTreeSet<_> = ErrorPhase::ALL.iter().map(|phase| phase.as_str()).collect();
@@ -55,8 +50,6 @@ fn preparation_classification_is_exhaustive_and_preserves_domain_diagnostics() {
     for (kind, expected) in [
         (Refusal::Malformed, ErrorCode::Malformed),
         (Refusal::LimitExceeded, ErrorCode::LimitExceeded),
-        (Refusal::NoSafeCopy, ErrorCode::NoSafeCopy),
-        (Refusal::TrailingContent, ErrorCode::TrailingContent),
         (Refusal::Internal, ErrorCode::Internal),
     ] {
         let error = PreparationError::Refused {
@@ -101,7 +94,7 @@ fn wire_names_are_unique_exact_and_do_not_invent_unknown_codes() {
     assert!(!names.contains("malformed"));
     assert!(!names.contains("FUTURE_CODE"));
     assert!(
-        eml_core::vocabulary::Outcome::Failed(ErrorCode::Malformed)
+        eml_core::catalog::Outcome::Failed(ErrorCode::Malformed)
             .explanation()
             .contains("No copy was made.")
     );

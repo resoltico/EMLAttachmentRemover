@@ -30,7 +30,7 @@ impl DesktopController {
         if self.locked() {
             return false;
         }
-        self.runtime.borrow().batch.copy_availability() == eml_core::CopyAvailability::Available
+        self.runtime.borrow().batch.primary_action() != PrimaryAction::Inactive
     }
     pub(super) fn can_stop(&self) -> bool {
         !self.locked()
@@ -71,7 +71,7 @@ impl DesktopController {
         !self.quit_pending()
             && self.pending_save.borrow().is_none()
             && self.runtime.borrow().export.is_none()
-            && self.settled_report().is_some_and(|(generation, _)| {
+            && self.settled_report_generation().is_some_and(|generation| {
                 self.pending_batch
                     .borrow()
                     .as_ref()
@@ -84,9 +84,11 @@ impl DesktopController {
     pub(super) fn can_show_report(&self) -> bool {
         !self.locked()
             && self.saved_report.borrow().is_some()
-            && self.notice.borrow().as_ref().is_some_and(|(notice, at)| {
-                matches!(notice, Notice::ReportSaved) && now_ms().saturating_sub(*at) < 6000
-            })
+            && self
+                .notice
+                .borrow()
+                .as_ref()
+                .is_some_and(|notice| matches!(notice, Notice::ReportSaved))
     }
 }
 

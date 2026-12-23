@@ -1,20 +1,20 @@
 //! One cached physical cursor and a single outer delimiter.
-use super::Span;
+use crate::tree::Span;
 use crate::{PREPARATION_CHUNK_BYTES, PreparationError, RunControl};
 
 #[derive(Clone)]
-pub(super) struct PhysicalLine {
-    pub(super) content: Span,
-    pub(super) end: usize,
+pub(crate) struct PhysicalLine {
+    pub(crate) content: Span,
+    pub(crate) end: usize,
 }
-pub(super) struct PhysicalCursor<'a> {
-    pub(super) input: &'a [u8],
-    pub(super) offset: usize,
+pub(crate) struct PhysicalCursor<'a> {
+    pub(crate) input: &'a [u8],
+    pub(crate) offset: usize,
     current: Option<PhysicalLine>,
     following: Option<PhysicalLine>,
 }
 impl<'a> PhysicalCursor<'a> {
-    pub(super) fn new(input: &'a [u8]) -> Self {
+    pub(crate) fn new(input: &'a [u8]) -> Self {
         Self {
             input,
             offset: 0,
@@ -62,7 +62,7 @@ impl<'a> PhysicalCursor<'a> {
     }
     /// Advance over payload without building a descriptor for each ordinary line.
     /// Search windows overlap just enough to catch a prefix split at a boundary.
-    pub(super) fn seek_delimiter_line(
+    pub(crate) fn seek_delimiter_line(
         &mut self,
         prefix: &[u8],
         control: &RunControl,
@@ -96,13 +96,13 @@ impl<'a> PhysicalCursor<'a> {
         Ok(false)
     }
 
-    fn seek(&mut self, offset: usize) {
+    pub(crate) fn seek(&mut self, offset: usize) {
         self.offset = offset;
         self.current = None;
         self.following = None;
     }
 
-    pub(super) fn peek(
+    pub(crate) fn peek(
         &mut self,
         control: &RunControl,
     ) -> Result<Option<PhysicalLine>, PreparationError> {
@@ -111,7 +111,7 @@ impl<'a> PhysicalCursor<'a> {
         }
         Ok(self.current.clone())
     }
-    pub(super) fn peek_following(
+    pub(crate) fn peek_following(
         &mut self,
         control: &RunControl,
     ) -> Result<Option<PhysicalLine>, PreparationError> {
@@ -123,14 +123,14 @@ impl<'a> PhysicalCursor<'a> {
         }
         Ok(self.following.clone())
     }
-    pub(super) fn skip_bom(&mut self) {
+    pub(crate) fn skip_bom(&mut self) {
         if self.input[self.offset..].starts_with(b"\xef\xbb\xbf") {
             self.offset += 3;
             self.current = None;
             self.following = None;
         }
     }
-    pub(super) fn consume(&mut self) {
+    pub(crate) fn consume(&mut self) {
         if let Some(current) = self.current.take() {
             self.offset = current.end;
             self.current = self.following.take();
@@ -138,7 +138,7 @@ impl<'a> PhysicalCursor<'a> {
     }
 }
 
-pub(super) fn field_colon(
+pub(crate) fn field_colon(
     bytes: &[u8],
     control: &RunControl,
 ) -> Result<Option<usize>, PreparationError> {
@@ -177,7 +177,7 @@ pub(super) fn field_colon(
     Ok(None)
 }
 
-pub(super) fn match_boundary(
+pub(crate) fn match_boundary(
     line: &[u8],
     boundary: &[u8],
     control: &RunControl,

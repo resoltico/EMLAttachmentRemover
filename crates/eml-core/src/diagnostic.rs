@@ -1,4 +1,5 @@
 //! Stable semantic diagnostics; no JSON, native error parsing or process state.
+#![deny(clippy::wildcard_enum_match_arm)]
 
 /// Operation responsible for a core failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -79,7 +80,7 @@ macro_rules! error_codes {
             $(#[doc = $doc] $name,)+
         }
         impl ErrorCode {
-            /// Exhaustive code vocabulary, in contract order.
+            /// Exhaustive code catalog, in contract order.
             pub const ALL: &'static [Self] = &[$(Self::$name,)+];
             /// Stable protocol-4 spelling, without a JSON dependency.
             pub const fn as_str(self) -> &'static str {
@@ -104,8 +105,6 @@ error_codes! {
     MailboxFile => "MAILBOX_FILE", [Prepare], "The input contains several mailbox messages.";
     Malformed => "MALFORMED", [Prepare], "MIME syntax or structure is ambiguous or damaged.";
     LimitExceeded => "LIMIT_EXCEEDED", [Prepare], "Message or retained metadata exceeds a preparation bound.";
-    NoSafeCopy => "NO_SAFE_COPY", [Prepare], "No direct child with absent or inline disposition would survive.";
-    TrailingContent => "TRAILING_CONTENT", [Prepare], "Non-whitespace content follows the outer closing delimiter.";
     Internal => "INTERNAL", [Prepare], "Independent preparation verification detected a defect.";
     InputAdmissionFailed => "INPUT_ADMISSION_FAILED", [Admission, Collection], "At least one explicit source root could not bind.";
     InputLimitExceeded => "INPUT_LIMIT_EXCEEDED", [Admission, Collection], "Whole-run collection exceeded a resource bound.";
@@ -147,8 +146,6 @@ impl ErrorCode {
                 Refusal::MailboxFile => Self::MailboxFile,
                 Refusal::MessageTooLarge => Self::LimitExceeded,
                 Refusal::LimitExceeded => Self::LimitExceeded,
-                Refusal::NoSafeCopy => Self::NoSafeCopy,
-                Refusal::TrailingContent => Self::TrailingContent,
                 Refusal::Internal => Self::Internal,
             },
         }

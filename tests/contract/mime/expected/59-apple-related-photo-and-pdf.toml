@@ -1,0 +1,22 @@
+protects = "An Apple Mail photo referenced through quoted-printable soft breaks survives while the referenced PDF is removed and the root is wrapped."
+changed_from_v13 = "Outcome changes from no change to edited. Recursive policy changes the removed sections. Adds the deterministic removal note. Records why attachment-like content stays."
+outcome = "edited"
+anchor = "wrap"
+
+[[removed]]
+section = "2.3"
+content_type = "application/pdf"
+filename = "Contract-signed.pdf"
+encoded_bytes = 583
+decoded_bytes = 256
+reason = "unreferenced_file"
+
+[[kept]]
+section = "2.2"
+content_type = "image/jpeg"
+filename = "IMG_4471.jpeg"
+encoded_bytes = 566
+reason = "referenced"
+
+[warning]
+attachments_kept = false

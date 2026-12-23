@@ -495,3 +495,10 @@ conflicting installation using the method that installed it.
 Use the [platform table](../README.md#manual-downloads) to choose the exact CLI
 archive. The installer selects only its CLI filename and requires one valid
 checksum for that archive.
+
+When piping or capturing CLI text in Windows PowerShell 5.1, set the console
+output encoding for that session first.
+
+```powershell
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding
+```

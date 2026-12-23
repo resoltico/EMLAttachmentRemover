@@ -1,0 +1,6 @@
+protects = "Preserves the baseline refused outcome for mailbox export."
+outcome = "refused"
+refusal = "MAILBOX_FILE"
+
+[warning]
+attachments_kept = false

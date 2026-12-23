@@ -7,7 +7,7 @@ use crate::{
     AddressState, CollectedObservation, CollectionState, Counts, DeliveryFailure, DeliveryPhase,
     DestinationPlan, DestinationPlanState, ErrorCode, ErrorPhase, Event, EventSink,
     ExistingComparisonError, ExistingObservation, FailureEffect, InvalidRequest, ItemEvent,
-    ItemFailure, ItemResult, MessageMetadata, NamespaceObservation, OperationFailure, PlanAction,
+    ItemFailure, ItemOutcome, MessageMetadata, NamespaceObservation, OperationFailure, PlanAction,
     PlannedCopy, PreparationError, PreparedSource, ReportPath, RunControl, RunMode, RunOutcome,
     RunRequest, RunStart, SourceOrigin, SourcePreparation, SourcePreparationError,
     compare_existing,
@@ -30,8 +30,10 @@ struct RunContext {
     reviewed: Option<Cohort>,
     admitted: Option<Cohort>,
     reserved_outputs: HashSet<Identity>,
-    publication_directories: crate::binding::PublicationDirectories,
+    published_outputs: HashMap<Identity, usize>,
+    publication_directories: crate::save_folder::PublicationDirectories,
     admitted_removals: RemovalBudget,
+    admitted_kept: RemovalBudget,
     output_admission: [Option<Result<(), OperationFailure>>; 2],
     publication_probes:
         HashMap<(bool, crate::fs::FilesystemIdentity), Result<(), OperationFailure>>,
@@ -53,8 +55,10 @@ impl RunContext {
             reviewed: None,
             admitted: None,
             reserved_outputs: HashSet::new(),
-            publication_directories: crate::binding::PublicationDirectories::default(),
+            published_outputs: HashMap::new(),
+            publication_directories: crate::save_folder::PublicationDirectories::default(),
             admitted_removals: RemovalBudget::default(),
+            admitted_kept: RemovalBudget::default(),
             output_admission: [None, None],
             publication_probes: HashMap::new(),
             #[cfg(test)]
@@ -172,6 +176,8 @@ fn open_source(
     index: usize,
     control: &RunControl,
 ) -> Result<(BoundFile, FileSignature), Box<ItemFailure<'static>>> {
+    #[cfg(test)]
+    approval_work::open();
     checkpoint(control, ErrorPhase::Read).map_err(failure)?;
     let row = &sources.items()[index];
     let CollectedObservation::File {
@@ -264,6 +270,10 @@ fn metadata(source: &PreparedSource) -> MessageMetadata<'_> {
     MessageMetadata {
         source_bytes: source.source_length(),
         retention: source.message().retention(),
+        kept: source.message().kept(),
+        all_kept: source.message().kept(),
+        attachments_kept: source.message().attachments_kept(),
+        note: source.message().note(),
         copy_bytes: source.message().as_bytes().len() as u64,
         removed: source.message().removed(),
         all_removed: source.message().removed(),
@@ -276,15 +286,14 @@ fn metadata(source: &PreparedSource) -> MessageMetadata<'_> {
         stripped_fields: source.message().stripped_fields(),
     }
 }
-fn bound_detail<'a>(source: &'a PreparedSource, budget: &mut RemovalBudget) -> MessageMetadata<'a> {
-    let mut data = metadata(source);
+fn detail_prefix<'a, T: 'a>(
+    values: &'a [T],
+    budget: &mut RemovalBudget,
+    size: impl Fn(&T) -> usize,
+) -> &'a [T] {
     let mut included = 0;
-    for part in data.removed {
-        let bytes = part.section.len()
-            + part.content_type.len()
-            + part.filename.as_ref().map_or(0, |name| {
-                name.as_bytes().len() + std::mem::size_of_val(name.malformed_ranges())
-            });
+    for value in values {
+        let bytes = size(value);
         if budget.entries == MAX_REMOVAL_ENTRIES
             || budget.bytes + bytes > MAX_REMOVAL_METADATA_BYTES
         {
@@ -294,7 +303,29 @@ fn bound_detail<'a>(source: &'a PreparedSource, budget: &mut RemovalBudget) -> M
         budget.bytes += bytes;
         included += 1;
     }
-    data.removed = &data.removed[..included];
+    &values[..included]
+}
+
+fn filename_bytes(name: Option<&crate::Filename>) -> usize {
+    name.map_or(0, |name| {
+        name.as_bytes().len() + std::mem::size_of_val(name.malformed_ranges())
+    })
+}
+
+fn kept_bytes(part: &crate::KeptPart) -> usize {
+    part.section.len() + part.content_type.len() + filename_bytes(part.filename.as_ref())
+}
+
+fn bound_detail<'a>(
+    source: &'a PreparedSource,
+    removed: &mut RemovalBudget,
+    kept: &mut RemovalBudget,
+) -> MessageMetadata<'a> {
+    let mut data = metadata(source);
+    data.removed = detail_prefix(data.removed, removed, |part| {
+        part.section.len() + part.content_type.len() + filename_bytes(part.filename.as_ref())
+    });
+    data.kept = detail_prefix(data.kept, kept, kept_bytes);
     data
 }
 fn execute_prepared<'a>(
@@ -305,8 +336,8 @@ fn execute_prepared<'a>(
     control: &RunControl,
     publication_checks: &PublicationChecks,
     data: MessageMetadata<'a>,
-) -> ItemResult<'a> {
-    if plan.sources().request.mode == RunMode::DryRun {
+) -> ItemOutcome<'a> {
+    if plan.sources().request.mode == RunMode::Check {
         return plan_prepared(
             plan,
             index,
@@ -334,7 +365,7 @@ fn execute_prepared<'a>(
     }
     let inspection = match inspect_existing(plan, index, source, context, control, data) {
         Ok(value) => value,
-        Err(error) => return ItemResult::Failed(error),
+        Err(error) => return ItemOutcome::from_failure(error),
     };
     if context.admitted.is_some()
         && let Err(error) =
@@ -344,7 +375,7 @@ fn execute_prepared<'a>(
         let mut item = failure(error);
         item.metadata = Some(data);
         item.existing = inspection.existing();
-        return ItemResult::Failed(item);
+        return ItemOutcome::from_failure(item);
     }
     match inspection {
         Inspection::Matching(matched) => {
@@ -361,7 +392,7 @@ fn execute_prepared<'a>(
             ) {
                 let mut item = publication_admission_failure(error);
                 item.metadata = Some(data);
-                return ItemResult::Failed(item);
+                return ItemOutcome::from_failure(item);
             }
             publish_item(plan, index, source, frame, context, control, data)
         }
@@ -376,9 +407,9 @@ fn plan_prepared<'a>(
     control: &RunControl,
     publication_checks: &PublicationChecks,
     data: MessageMetadata<'a>,
-) -> ItemResult<'a> {
+) -> ItemOutcome<'a> {
     if plan.sources().output_failure.is_some() {
-        return ItemResult::Planned(PlannedCopy {
+        return ItemOutcome::Planned(PlannedCopy {
             action: PlanAction::DeferredDestination,
             metadata: data,
             existing: None,
@@ -386,7 +417,7 @@ fn plan_prepared<'a>(
     }
     let inspection = match inspect_existing(plan, index, source, context, control, data) {
         Ok(value) => value,
-        Err(error) => return ItemResult::Failed(error),
+        Err(error) => return ItemOutcome::from_failure(error),
     };
     if let Err(error) = checkpoint(control, ErrorPhase::Read).and_then(|()| {
         source
@@ -395,7 +426,7 @@ fn plan_prepared<'a>(
     }) {
         let mut item = failure(error);
         item.existing = inspection.existing();
-        return ItemResult::Failed(item);
+        return ItemOutcome::from_failure(item);
     }
     let (action, existing) = match &inspection {
         Inspection::Missing(frame) => {
@@ -410,13 +441,13 @@ fn plan_prepared<'a>(
                 context,
                 control,
                 publication_checks,
-                RunMode::DryRun,
+                RunMode::Check,
             )
             .and_then(|()| publication_checks.check_entry_creation_access(&frame.directory, entry))
             {
                 let mut item = publication_admission_failure(error);
                 item.metadata = Some(data);
-                return ItemResult::Failed(item);
+                return ItemOutcome::from_failure(item);
             }
             (PlanAction::Create, None)
         }
@@ -425,11 +456,11 @@ fn plan_prepared<'a>(
     if let Some(reviewed) = &mut context.reviewed {
         let edit = match ReviewedEdit::observe(plan, index, source, &inspection, control) {
             Ok(edit) => edit,
-            Err(error) => return ItemResult::Failed(failure(error)),
+            Err(error) => return ItemOutcome::from_failure(failure(error)),
         };
         reviewed.insert(plan.sources().items()[index].native_path().to_owned(), edit);
     }
-    ItemResult::Planned(PlannedCopy {
+    ItemOutcome::Planned(PlannedCopy {
         action,
         metadata: data,
         existing,
@@ -439,43 +470,42 @@ fn plan_prepared<'a>(
 fn emit_item(
     plan: &DestinationPlan<'_>,
     index: usize,
-    result: ItemResult<'_>,
+    result: ItemOutcome<'_>,
     outcome: &mut RunOutcome,
     sink: &mut impl EventSink,
 ) -> bool {
     match &result {
-        ItemResult::NoChange(_) => outcome.counts.no_change += 1,
-        ItemResult::Created(..) => outcome.counts.created += 1,
-        ItemResult::UpToDate(..) => outcome.counts.up_to_date += 1,
-        ItemResult::Planned(copy) => {
+        ItemOutcome::NoChange(_) => outcome.counts.no_change += 1,
+        ItemOutcome::Created(..) => outcome.counts.created += 1,
+        ItemOutcome::Verified(..) => outcome.counts.up_to_date += 1,
+        ItemOutcome::Planned(copy) => {
             outcome.counts.planned += 1;
             outcome.presentation.plans.observe(copy.action());
         }
-        ItemResult::Failed(_) if result.canceled() => {
+        ItemOutcome::Stopped(_) => {
             outcome.counts.canceled += 1;
             outcome.interrupted = true;
         }
-        ItemResult::Failed(failure) if failure.uncertain() => outcome.counts.uncertain += 1,
-        ItemResult::Failed(_) => outcome.counts.failed += 1,
+        ItemOutcome::Uncertain(_) => outcome.counts.uncertain += 1,
+        ItemOutcome::Refused(_) | ItemOutcome::Failed(_) => outcome.counts.failed += 1,
     }
-    let facts = crate::vocabulary::OutcomeFacts::from(&result);
     outcome.presentation.observe(
-        Some(crate::vocabulary::Outcome::from(&facts)),
-        crate::vocabulary::Removals {
+        Some(crate::catalog::Outcome::from(&result)),
+        crate::catalog::Removals {
             attachments: result.metadata().map_or(0, |data| data.removal_count()),
         },
     );
-    outcome.published +=
-        usize::from(facts.publication == crate::vocabulary::Publication::Published);
+    let facts = crate::catalog::OutcomeFacts::from(&result);
+    outcome.published += usize::from(facts.publication == crate::catalog::Publication::Published);
     outcome.unknown_publication +=
-        usize::from(facts.publication == crate::vocabulary::Publication::Unknown);
+        usize::from(facts.publication == crate::catalog::Publication::Unknown);
     outcome.unresolved_cleanup += usize::from(matches!(
         facts.cleanup.state,
         CleanupState::Residual | CleanupState::Unknown
     ));
     outcome.counts.not_processed -= 1;
     let source_display = plan.sources().display_path(index).expect("known source");
-    let destination_display = (!matches!(result, ItemResult::NoChange(_)))
+    let destination_display = (!matches!(result, ItemOutcome::NoChange(_)))
         .then(|| plan.display_path(index))
         .flatten();
     let event = ItemEvent {
@@ -504,15 +534,15 @@ fn emit_item(
     }
 }
 /// Execute a real serial read-only run through the typed core event boundary.
-/// Requires RunMode::DryRun before any filesystem I/O or event; no create request
+/// Requires RunMode::Check before any filesystem I/O or event; no create request
 /// is silently converted. This operation never stages, creates or synchronizes.
-pub fn dry_run(
+pub fn check(
     request: &RunRequest,
     control: &RunControl,
     sink: &mut impl EventSink,
 ) -> Result<RunOutcome, InvalidRequest> {
-    if request.mode != RunMode::DryRun {
-        return Err(InvalidRequest::DryRunModeRequired);
+    if request.mode != RunMode::Check {
+        return Err(InvalidRequest::CheckModeRequired);
     }
     run(request, control, sink)
 }
@@ -533,8 +563,8 @@ pub fn preview(
     control: &RunControl,
     sink: &mut impl EventSink,
 ) -> Result<RunOutcome, InvalidRequest> {
-    if request.mode != RunMode::DryRun {
-        return Err(InvalidRequest::DryRunModeRequired);
+    if request.mode != RunMode::Check {
+        return Err(InvalidRequest::CheckModeRequired);
     }
     run_inner(request, control, sink, true, &PublicationChecks::default())
 }
@@ -602,6 +632,15 @@ fn run_collected(
         published: 0,
         unknown_publication: 0,
         unresolved_cleanup: 0,
+        selected_paths: request.paths.len(),
+        email_count: sources
+            .items()
+            .iter()
+            .filter(|row| matches!(row.observation(), CollectedObservation::File { .. }))
+            .count(),
+        residue: Vec::new(),
+        mirrors_into_source_tree: false,
+        possible_copy_aliases: false,
         total,
         counts: Counts {
             not_processed: total,
@@ -630,7 +669,7 @@ fn run_collected(
     if !matches!(review, Review::Guard { .. })
         && !emit_start(
             &sources,
-            request.mode == RunMode::DryRun,
+            request.mode == RunMode::Check,
             sources.output_failure.is_some(),
             &mut outcome,
             control,
@@ -641,25 +680,42 @@ fn run_collected(
     }
     let mut classified: Vec<_> = (0..total).map(|_| None).collect();
     let mut classifying = None;
+    let mut admitted_kept = RemovalBudget::default();
     let plan = crate::destination::plan_edits(sources, control, true, |sources, index| {
         classifying = None;
-        let prepared = open_source(sources, index, control).and_then(|(file, signature)| {
-            crate::source::prepare_source_observed(
-                file,
-                signature,
-                control,
-                false,
-                || classifying = Some(index),
+        let known = if let Review::Guard { approved, .. } = review {
+            approved.preflight_source(sources, index, control, || {
+                classifying = Some(index);
                 #[cfg(test)]
-                |phase| (publication_checks.classification_progress)(index, phase, control),
-            )
-            .map_err(preparation_failure)
-        });
-        let classification = match prepared {
-            Ok(SourcePreparation::Edited(_)) => Classification::Edit,
-            Ok(SourcePreparation::NoChange(facts)) => Classification::NoChange(facts),
-            Err(error) => Classification::Refused(error),
+                approval_work::read();
+            })
+        } else {
+            None
         };
+        let classification = known.unwrap_or_else(|| {
+            let prepared = open_source(sources, index, control).and_then(|(file, signature)| {
+                crate::source::prepare_source_observed(
+                    file,
+                    signature,
+                    control,
+                    false,
+                    || classifying = Some(index),
+                    #[cfg(test)]
+                    |phase| (publication_checks.classification_progress)(index, phase, control),
+                )
+                .map_err(preparation_failure)
+            });
+            match prepared {
+                Ok(SourcePreparation::Edited(_)) => Classification::Edit,
+                Ok(SourcePreparation::NoChange(mut facts)) => {
+                    let count = detail_prefix(&facts.kept, &mut admitted_kept, kept_bytes).len();
+                    facts.kept.truncate(count);
+                    facts.kept.shrink_to_fit();
+                    Classification::NoChange(facts)
+                }
+                Err(error) => Classification::Refused(error),
+            }
+        });
         let editable = matches!(classification, Classification::Edit);
         classified[index] = Some(classification);
         #[cfg(test)]
@@ -668,6 +724,9 @@ fn run_collected(
         }
         editable
     });
+    outcome.residue = plan.residue().to_vec();
+    outcome.mirrors_into_source_tree = plan.mirrors_into_source_tree();
+    outcome.possible_copy_aliases = request.mode == RunMode::Check && plan.possible_copy_aliases();
     if let Some(error) = plan.run_error() {
         outcome.run_error = Some(error.clone());
     }
@@ -679,20 +738,30 @@ fn run_collected(
         }
         // Overlap is an in-stream refusal with its own inventory and report.
         if plan.sources().state() != CollectionState::OutputOverlap {
-            let current = review_candidate(&plan, &classified, control, publication_checks);
+            let current = review_candidate(
+                approved,
+                &plan,
+                &outcome,
+                &classified,
+                control,
+                publication_checks,
+            );
             if control.is_stopped() {
                 **state = GuardState::Interrupted;
                 return Ok(outcome);
             }
-            if !approved.admits(&current, &plan, &outcome) {
-                return Ok(outcome);
+            match current {
+                Ok(current) => admitted = Some(current),
+                Err(error) => {
+                    outcome.run_error = Some(error);
+                    return Ok(outcome);
+                }
             }
-            admitted = Some(current);
         }
         **state = GuardState::Executing;
         if !emit_start(
             plan.sources(),
-            request.mode == RunMode::DryRun,
+            request.mode == RunMode::Check,
             plan.sources().output_failure.is_some(),
             &mut outcome,
             control,
@@ -707,15 +776,15 @@ fn run_collected(
         // canceled by a stop during destination planning.
         for (index, classification) in classified.into_iter().enumerate() {
             let result = match classification {
-                Some(Classification::NoChange(facts)) => ItemResult::NoChange(facts),
+                Some(Classification::NoChange(facts)) => ItemOutcome::NoChange(facts),
                 Some(Classification::Refused(item))
                     if item.error().code() != ErrorCode::Interrupted
                         || classifying == Some(index) =>
                 {
-                    ItemResult::Failed(item)
+                    ItemOutcome::from_failure(item)
                 }
                 Some(Classification::Edit) if classifying == Some(index) => {
-                    ItemResult::Failed(failure(interrupted(ErrorPhase::Admission)))
+                    ItemOutcome::from_failure(failure(interrupted(ErrorPhase::Admission)))
                 }
                 _ => continue,
             };
@@ -728,8 +797,11 @@ fn run_collected(
         return Ok(outcome);
     }
     let mut context = RunContext::new(plan.sources());
+    context.admitted_kept = admitted_kept;
     context.admitted = admitted;
+    let mut checked = CheckFacts::default();
     if matches!(review, Review::Check(_)) {
+        checked.observe_clean(&plan, &classified);
         context.reviewed = Some(HashMap::new());
     }
     if let Review::Guard { approved, .. } = review {
@@ -760,7 +832,7 @@ fn run_collected(
                 && !emit_item(
                     &plan,
                     index,
-                    ItemResult::Failed(failure(error.clone())),
+                    ItemOutcome::from_failure(failure(error.clone())),
                     &mut outcome,
                     sink,
                 )
@@ -784,7 +856,7 @@ fn run_collected(
             if !emit_item(
                 &plan,
                 index,
-                ItemResult::Failed(failure(error.clone())),
+                ItemOutcome::from_failure(failure(error.clone())),
                 &mut outcome,
                 sink,
             ) {
@@ -812,7 +884,7 @@ fn run_collected(
                 if !finish_item(
                     &plan,
                     index,
-                    ItemResult::NoChange(facts),
+                    ItemOutcome::NoChange(facts),
                     false,
                     &mut outcome,
                     sink,
@@ -825,7 +897,7 @@ fn run_collected(
                 if !finish_item(
                     &plan,
                     index,
-                    ItemResult::Failed(error),
+                    ItemOutcome::from_failure(error),
                     false,
                     &mut outcome,
                     sink,
@@ -835,14 +907,18 @@ fn run_collected(
                 continue;
             }
         };
-        let data = bound_detail(&source, &mut context.admitted_removals);
+        let data = bound_detail(
+            &source,
+            &mut context.admitted_removals,
+            &mut context.admitted_kept,
+        );
         if let Some(error) = plan.records()[index].failure() {
             let mut item = failure(error.clone());
             item.metadata = Some(data);
             if !finish_item(
                 &plan,
                 index,
-                ItemResult::Failed(item),
+                ItemOutcome::from_failure(item),
                 true,
                 &mut outcome,
                 sink,
@@ -881,8 +957,11 @@ fn run_collected(
     emit_summary(&mut outcome, control, sink);
     match review {
         Review::Check(cohort) => {
-            if complete_review(&plan, &outcome) {
-                **cohort = context.reviewed.take();
+            if complete_review(&plan, &outcome)
+                && let Some(cohort_facts) = context.reviewed.take()
+            {
+                checked.cohort = cohort_facts;
+                **cohort = Some(checked);
             }
         }
         Review::Guard { state, .. } => {
@@ -929,35 +1008,34 @@ fn admit_output_root(
 fn finish_item(
     plan: &DestinationPlan<'_>,
     index: usize,
-    mut result: ItemResult<'_>,
+    mut result: ItemOutcome<'_>,
     used_destination: bool,
     outcome: &mut RunOutcome,
     sink: &mut impl EventSink,
 ) -> bool {
     // Observe both roots independently so a source loss cannot hide save-folder loss.
     let source_loss = match &result {
-        ItemResult::Failed(item) if item.error().is_lost_source_folder() => Some(
-            item.error()
-                .clone()
-                .with_context(
-                    ErrorCode::BindFailed,
-                    ErrorPhase::Read,
-                    item.error().detail(),
-                )
-                .without_cleanup(),
-        ),
+        ItemOutcome::Failed(item)
+        | ItemOutcome::Refused(item)
+        | ItemOutcome::Stopped(item)
+        | ItemOutcome::Uncertain(item)
+            if item.error().is_lost_source_folder() =>
+        {
+            Some(
+                item.error()
+                    .clone()
+                    .with_context(
+                        ErrorCode::BindFailed,
+                        ErrorPhase::Read,
+                        item.error().detail(),
+                    )
+                    .without_cleanup(),
+            )
+        }
         _ => rebind_source_root(plan.sources(), index, ErrorPhase::Read).err(),
     };
     let save_loss = used_destination
-        .then(|| {
-            lost_save_folder(
-                plan,
-                match &mut result {
-                    ItemResult::Failed(item) => Some(item),
-                    _ => None,
-                },
-            )
-        })
+        .then(|| lost_save_folder(plan, result.failure_mut()))
         .flatten();
     let Some(loss) = source_loss.as_ref().or(save_loss.as_ref()).cloned() else {
         return emit_item(plan, index, result, outcome, sink);
@@ -967,18 +1045,21 @@ fn finish_item(
         outcome.observe_folder_loss(error);
     }
     let result = match result {
-        ItemResult::Planned(copy) => {
+        ItemOutcome::Planned(copy) => {
             let mut item = failure(loss);
             item.existing = copy.existing().cloned();
             item.uncertain = true;
-            ItemResult::Failed(item)
+            ItemOutcome::from_failure(item)
         }
-        ItemResult::NoChange(_) => {
+        ItemOutcome::NoChange(_) => {
             let mut item = failure(loss);
             item.uncertain = true;
-            ItemResult::Failed(item)
+            ItemOutcome::from_failure(item)
         }
-        ItemResult::Failed(mut item) => {
+        ItemOutcome::Failed(mut item)
+        | ItemOutcome::Refused(mut item)
+        | ItemOutcome::Stopped(mut item)
+        | ItemOutcome::Uncertain(mut item) => {
             if item.error().code() != ErrorCode::Interrupted
                 && !item_touched_destination(&item)
                 && (item.existing().is_none() || source_lost)
@@ -986,7 +1067,7 @@ fn finish_item(
                 item.uncertain = true;
                 item.metadata = None;
             }
-            ItemResult::Failed(item)
+            ItemOutcome::from_failure(item)
         }
         settled => settled,
     };
@@ -1056,12 +1137,12 @@ fn item_touched_destination(item: &ItemFailure<'_>) -> bool {
     }
 }
 
-mod review;
-use review::*;
-pub use review::{GuardedRun, ReviewedPlan, check_review, run_reviewed};
+mod approval;
+use approval::*;
+pub use approval::{GuardedRun, ReviewedPlan, check_review, run_reviewed};
 
-mod existing;
-use existing::*;
+mod existing_copy;
+use existing_copy::*;
 mod publication;
 use publication::*;
 
@@ -1072,7 +1153,7 @@ mod tests;
 
 fn emit_start(
     sources: &crate::CollectedSources<'_>,
-    dry_run: bool,
+    check: bool,
     output_unavailable: bool,
     outcome: &mut RunOutcome,
     control: &RunControl,
@@ -1093,8 +1174,10 @@ fn emit_start(
             })
             .collect(),
         skipped: sources.skipped(),
-        dry_run,
+        check,
         total: outcome.total,
+        selected_paths: outcome.selected_paths,
+        email_count: outcome.email_count,
         collection_complete: outcome.collection_complete,
         run_error: outcome.run_error.clone(),
         output_unavailable,
@@ -1123,4 +1206,28 @@ fn emit_summary(outcome: &mut RunOutcome, control: &RunControl, sink: &mut impl 
     }
     // A successfully delivered terminal summary fixes the semantic outcome.
     // A later stop cannot retroactively disagree with that completed stream.
+}
+
+#[cfg(test)]
+pub(crate) mod approval_work {
+    use std::cell::Cell;
+
+    thread_local! {
+        static OPENS: Cell<usize> = const { Cell::new(0) };
+        static READS: Cell<usize> = const { Cell::new(0) };
+        static PREPARES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn open() {
+        OPENS.set(OPENS.get() + 1);
+    }
+    pub(crate) fn read() {
+        READS.set(READS.get() + 1);
+    }
+    pub(crate) fn prepare() {
+        PREPARES.set(PREPARES.get() + 1);
+    }
+    pub(super) fn take() -> (usize, usize, usize) {
+        (OPENS.replace(0), READS.replace(0), PREPARES.replace(0))
+    }
 }

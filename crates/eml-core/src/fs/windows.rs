@@ -18,8 +18,8 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, GENERIC_READ, GENERIC_WRITE,
-        INVALID_HANDLE_VALUE,
+        ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, GENERIC_READ,
+        GENERIC_WRITE, INVALID_HANDLE_VALUE,
     },
     Storage::FileSystem::*,
 };
@@ -179,7 +179,7 @@ fn fat_identity(file: &File) -> io::Result<Identity> {
     // A legacy serial alone is not a unique volume identifier. Require a local
     // volume GUID for the same handle. This also excludes SMB filesystem labels.
     let name = final_path(file, VOLUME_NAME_GUID | FILE_NAME_OPENED)?;
-    let (volume, root) = volume_guid(&name).ok_or_else(|| {
+    let (volume, root) = path::volume_guid(&name).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::Unsupported,
             "FAT volume GUID could not be established",
@@ -194,32 +194,6 @@ fn fat_identity(file: &File) -> io::Result<Identity> {
         ));
     }
     Ok(Identity::WindowsFat { volume, index })
-}
-
-fn volume_guid(name: &[u16]) -> Option<(u128, bool)> {
-    const PREFIX: &str = r"\\?\Volume{";
-    let (header, tail) = name.split_at_checked(PREFIX.len() + 37)?;
-    const SEPARATOR: u16 = b'\\' as u16;
-    let root = match tail {
-        [] | [SEPARATOR] => true,
-        [SEPARATOR, ..] => false,
-        _ => return None,
-    };
-    let header = String::from_utf16(header).ok()?;
-    let text = header.strip_prefix(PREFIX)?.strip_suffix('}')?;
-    if !text.bytes().enumerate().all(|(offset, byte)| {
-        if matches!(offset, 8 | 13 | 18 | 23) {
-            byte == b'-'
-        } else {
-            byte.is_ascii_hexdigit()
-        }
-    }) {
-        return None;
-    }
-    u128::from_str_radix(&text.replace('-', ""), 16)
-        .ok()
-        .filter(|&value| value != 0)
-        .map(|volume| (volume, root))
 }
 
 fn basic(file: &File) -> io::Result<FILE_BASIC_INFO> {
@@ -389,6 +363,71 @@ fn final_path(file: &File, flags: u32) -> io::Result<Vec<u16>> {
     Ok(name)
 }
 
+fn ancestry_path(file: &File) -> io::Result<PathBuf> {
+    if let Ok(name) = final_path(file, VOLUME_NAME_GUID)
+        && path::volume_guid(&name).is_some()
+    {
+        return Ok(PathBuf::from(OsString::from_wide(&name)));
+    }
+    // SMB shares have no local volume GUID. A normalized UNC path has a
+    // share root we can reopen and compare without inventing a drive mapping.
+    let unc = PathBuf::from(OsString::from_wide(&final_path(file, VOLUME_NAME_DOS)?));
+    if matches!(unc.components().next(), Some(std::path::Component::Prefix(prefix))
+        if matches!(prefix.kind(), std::path::Prefix::VerbatimUNC(..)))
+    {
+        return Ok(unc);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Held save folder has no verified volume or share path",
+    ))
+}
+
+pub(super) fn parent_directory(directory: &Directory) -> io::Result<Option<Directory>> {
+    let identity = current_address(directory)?;
+    let address = ancestry_path(&directory.file)?;
+    let mut addressable = address.clone();
+    if addressable.file_name().is_none()
+        && !addressable.as_os_str().as_encoded_bytes().ends_with(b"\\")
+    {
+        addressable.as_mut_os_string().push(r"\");
+    }
+    let confirmed = open_directory(None, &addressable, true)?;
+    if directory_identity(&confirmed)? != identity {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Held save-folder path changed",
+        ));
+    }
+    if address.file_name().is_none() {
+        return Ok(None);
+    }
+    let mut parent_path = address
+        .parent()
+        .ok_or(io::ErrorKind::InvalidData)?
+        .to_owned();
+    if parent_path.file_name().is_none()
+        && !parent_path.as_os_str().as_encoded_bytes().ends_with(b"\\")
+    {
+        parent_path.as_mut_os_string().push(r"\");
+    }
+    let parent = open_directory(None, &parent_path, true)?;
+    if ancestry_path(&directory.file)? != address || current_address(directory)? != identity {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Held save-folder ancestry changed",
+        ));
+    }
+    Ok(Some(parent))
+}
+
+pub(super) fn native_entry_name(file: &File) -> io::Result<OsString> {
+    let path = PathBuf::from(OsString::from_wide(&final_path(file, VOLUME_NAME_DOS)?));
+    path.file_name()
+        .map(OsStr::to_owned)
+        .ok_or_else(|| io::ErrorKind::InvalidData.into())
+}
+
 fn zone_path(file: &File) -> io::Result<PathBuf> {
     let mut name = final_path(file, FILE_NAME_OPENED | VOLUME_NAME_DOS)?;
     name.extend(ZONE_STREAM.encode_utf16());
@@ -501,6 +540,21 @@ pub(super) fn signature(file: &File) -> Result<FileSignature, BoundFileError> {
         changed_native: [basic.ChangeTime, 0],
     })
 }
+fn parent_reports_non_directory(path: &Path) -> Option<bool> {
+    let path = path::openable(path).ok()?;
+    // SAFETY: this ABI structure permits zero initialization. The validated,
+    // terminated native path and writable output live throughout the call.
+    let mut entry: WIN32_FIND_DATAW = unsafe { zeroed() };
+    let search = unsafe { FindFirstFileW(path.as_ptr(), &mut entry) };
+    if search == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    // SAFETY: FindFirstFileW returned a live search handle owned by this scope.
+    unsafe { FindClose(search) };
+    (entry.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+        .then_some(entry.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN != 0)
+}
+
 pub(super) fn observe(
     directory: &Directory,
     expression: &Path,
@@ -509,12 +563,16 @@ pub(super) fn observe(
     if !expression.is_absolute() {
         current_address(directory)?;
     }
-    let file = open(
-        &directory.path.join(expression),
-        FILE_READ_ATTRIBUTES,
-        OPEN_EXISTING,
-        follow,
-    )?;
+    let path = directory.path.join(expression);
+    let file = match open(&path, FILE_READ_ATTRIBUTES, OPEN_EXISTING, follow) {
+        Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
+            return match parent_reports_non_directory(&path) {
+                Some(hidden) => Err(super::InspectionFailure::Leaf { error, hidden }),
+                None => Err(error.into()),
+            };
+        }
+        result => result?,
+    };
     let attributes = basic(&file)?.FileAttributes;
     let kind = if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         EntryKind::Reparse
@@ -561,12 +619,13 @@ pub(super) fn create_directory(directory: &Directory, name: &OsStr) -> io::Resul
     std::fs::create_dir(directory.path.join(name))
 }
 pub(super) fn create_file(directory: &Directory, name: &OsStr) -> io::Result<File> {
-    let identity = current_address(directory)?;
-    let mut access = GENERIC_READ | GENERIC_WRITE;
-    if matches!(identity, Identity::WindowsFat { .. }) {
-        access |= DELETE;
-    }
-    open(&directory.path.join(name), access, CREATE_NEW, false)
+    current_address(directory)?;
+    open(
+        &directory.path.join(name),
+        GENERIC_READ | GENERIC_WRITE | DELETE,
+        CREATE_NEW,
+        false,
+    )
 }
 pub(super) fn remove(directory: &Directory, name: &OsStr, is_directory: bool) -> io::Result<()> {
     current_address(directory)?;
@@ -579,58 +638,91 @@ pub(super) fn remove(directory: &Directory, name: &OsStr, is_directory: bool) ->
 pub(super) fn publish(
     directory: &Directory,
     file: &File,
-    from: &OsStr,
+    _from: &OsStr,
     to: &OsStr,
 ) -> io::Result<()> {
     let identity = current_address(directory)?;
-    let to = path::openable(&directory.path.join(to))?;
-    if matches!(identity, Identity::WindowsFat { .. }) {
-        return rename_held(file, &to);
+    let target = open(
+        &directory.path,
+        FILE_ADD_FILE | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        OPEN_EXISTING,
+        directory.follow,
+    )?;
+    if identity != self::identity(&target)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Publication directory address changed",
+        ));
     }
-    let from = path::openable(&directory.path.join(from))?;
-    // SAFETY: two NUL-terminated native paths. Flags deliberately omit
-    // MOVEFILE_REPLACE_EXISTING and MOVEFILE_COPY_ALLOWED: no overwrite/copy fallback.
-    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    let to: Vec<_> = to.encode_wide().collect();
+    rename_held(file, &target, &to)
 }
 
-fn rename_held(file: &File, to: &[u16]) -> io::Result<()> {
-    // A FAT file's directory-entry index may change even for a shorter name.
-    // Rename the owned file handle, then let the publisher re-observe its
-    // identity and independently check the final address.
-    let offset = offset_of!(FILE_RENAME_INFO, FileName);
-    let bytes = offset + size_of_val(to);
+#[derive(Debug)]
+struct NtRenameError {
+    status: i32,
+    win32: u32,
+}
+impl std::fmt::Display for NtRenameError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            out,
+            "NTSTATUS 0x{:08X}; Win32 {}",
+            self.status as u32, self.win32
+        )
+    }
+}
+impl std::error::Error for NtRenameError {}
+
+pub(super) fn rename_status(error: &io::Error) -> Option<(i32, u32)> {
+    let native = error.get_ref()?.downcast_ref::<NtRenameError>()?;
+    Some((native.status, native.win32))
+}
+
+fn rename_held(file: &File, directory: &File, to: &[u16]) -> io::Result<()> {
+    use windows_sys::Wdk::Storage::FileSystem::{
+        FILE_RENAME_INFORMATION, FileRenameInformation, NtSetInformationFile,
+    };
+    use windows_sys::Win32::Foundation::{RtlNtStatusToDosError, STATUS_SUCCESS};
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+    let offset = offset_of!(FILE_RENAME_INFORMATION, FileName);
+    let name_bytes = size_of_val(to);
+    let bytes = size_of::<FILE_RENAME_INFORMATION>() + name_bytes;
     let mut buffer = vec![0usize; bytes.div_ceil(size_of::<usize>())];
-    let request = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-    // SAFETY: the aligned zeroed buffer covers the header and NUL-terminated
-    // filename. Zero keeps ReplaceIfExists false and RootDirectory null.
-    let ok = unsafe {
-        (*request).FileNameLength = (size_of_val(to) - size_of::<u16>()) as u32;
+    let request = buffer.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>();
+    // SAFETY: the aligned writable buffer holds the native header and the full
+    // UTF-16 component. Zero initialization leaves ReplaceIfExists false. Both
+    // handles are live and the staging file is opened for synchronous I/O.
+    let status = unsafe {
+        (*request).FileNameLength = name_bytes as u32;
+        (*request).RootDirectory = directory.as_raw_handle();
         std::ptr::copy_nonoverlapping(
             to.as_ptr(),
             buffer.as_mut_ptr().cast::<u8>().add(offset).cast(),
             to.len(),
         );
-        SetFileInformationByHandle(
+        let mut io: IO_STATUS_BLOCK = zeroed();
+        NtSetInformationFile(
             file.as_raw_handle(),
-            FileRenameInfo,
+            &mut io,
             request.cast(),
             bytes as u32,
+            FileRenameInformation,
         )
     };
-    if ok == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
+    if status == STATUS_SUCCESS {
+        return Ok(());
     }
+    // SAFETY: the translation accepts any returned native status code.
+    let win32 = unsafe { RtlNtStatusToDosError(status) };
+    let kind = io::Error::from_raw_os_error(win32 as i32).kind();
+    Err(io::Error::new(kind, NtRenameError { status, win32 }))
 }
 
 #[test]
 fn volume_guid_requires_a_local_guid_prefix_and_ignores_path_units() {
-    let parse = |text: &str| volume_guid(&text.encode_utf16().collect::<Vec<_>>());
+    let parse = |text: &str| path::volume_guid(&text.encode_utf16().collect::<Vec<_>>());
     assert_eq!(
         parse(r"\\?\Volume{04e07369-0000-0000-0000-010000000000}\file"),
         Some((0x04e07369_0000_0000_0000_010000000000, false)),

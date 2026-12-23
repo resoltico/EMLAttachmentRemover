@@ -1,0 +1,44 @@
+From: Anna Berzina <anna.berzina@example.com>
+Subject: Invoice 77
+Date: Mon, 21 Dec 2026 10:14:22 +0200
+Message-Id: <d76417d7ea91cc76981a3db9@example.com>
+To: Janis Ozols <janis@example.net>
+X-Mailer: Apple Mail (2.3826.300.87.4.3)
+Mime-Version: 1.0 (Mac OS X Mail 16.0 \(3826.300.87.4.3\))
+Content-Type: multipart/alternative;
+	boundary="Apple-Mail=_8849F62F-B615-26BB-CB8E-0EC826D9E7F5"
+
+--Apple-Mail=_8849F62F-B615-26BB-CB8E-0EC826D9E7F5
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Invoice below.
+
+Thanks
+--Apple-Mail=_8849F62F-B615-26BB-CB8E-0EC826D9E7F5
+Content-Type: multipart/related;
+	type="text/html";
+	boundary="Apple-Mail=_A84FFAB0-047D-9376-917A-C59C919C8ACE"
+
+--Apple-Mail=_A84FFAB0-047D-9376-917A-C59C919C8ACE
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Invoice below.<img apple-inline=3D"yes" src=3D"cid:C0FFEE00-1111-2222-3333-=
+444455556666">Thanks
+--Apple-Mail=_A84FFAB0-047D-9376-917A-C59C919C8ACE
+Content-Disposition: attachment;
+	filename=Invoice-77.pdf
+Content-Type: application/pdf;
+	x-unix-mode=0644;
+	name="Invoice-77.pdf"
+Content-Transfer-Encoding: base64
+Content-Id: <C0FFEE00-1111-2222-3333-444455556666>
+
+JVBERi0xLjcKJeLjz9MK7SS5FkqguDhzAvfs3cypru90n9sn5r6eWEYMarb8vPo0YWgDJgETisY9
+ANUv0Z53GZtxW1HS4/DLl4ysSnBPo4Zge0B5u4eG9/sJCEENs4RpDGXWP89KB9Nvv63Dvu9lHaMg
+TDm14mU1PL7LhtAg3x+iR4sNzLKKBm6SfVhu1xKjSKyX+oXy90zBrHZ4C7+PC/Pd8aePSoccvONw
+Dljr4ARoLtsgce2hwQnLT4RKmnCEuyzUOAdyLBPUbZxhxLf0f5DI7EwVXphAC84ESA2VeTR+xzHs
+sLpjDNXWXhLvtaK71tWOUi3aBMe1NGU3twM/zg==
+--Apple-Mail=_A84FFAB0-047D-9376-917A-C59C919C8ACE--
+--Apple-Mail=_8849F62F-B615-26BB-CB8E-0EC826D9E7F5--

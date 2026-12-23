@@ -52,6 +52,7 @@ jobs:
           name: fuzz-findings-${{ github.run_id }}-${{ github.run_attempt }}
           path: fuzz/artifacts/preparation/*
           if-no-files-found: ignore
+          retention-days: 90
       - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:

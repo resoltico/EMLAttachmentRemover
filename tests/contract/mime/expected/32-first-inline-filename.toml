@@ -1,0 +1,15 @@
+protects = "Preserves the baseline edited outcome for first inline filename."
+changed_from_v13 = "Adds the deterministic removal note."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "application/pdf"
+filename = "r.pdf"
+encoded_bytes = 93
+decoded_bytes = 9
+reason = "attachment"
+
+[warning]
+attachments_kept = false

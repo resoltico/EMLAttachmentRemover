@@ -2,8 +2,8 @@
 # Qualify the exact packaged CLI and installer with the native Linux CPU.
 set -euo pipefail
 
-if [[ $# -lt 3 || $# -gt 4 || ( $# -eq 4 && $4 != --include-alpine ) ]]; then
-    echo 'Usage: smoke-linux-release.sh DIST_DIR TARGET REVISION [--include-alpine]' >&2
+if [[ $# -lt 3 || $# -gt 4 || ( $# -eq 4 && $4 != --include-alpine && $4 != --cli-only ) ]]; then
+    echo 'Usage: smoke-linux-release.sh DIST_DIR TARGET REVISION [--include-alpine|--cli-only]' >&2
     exit 2
 fi
 
@@ -48,7 +48,6 @@ if ! awk -v expected="${machine}" '
     exit 1
 fi
 
-bash "${repo}/install/install_test.sh" "${dist}"
 identity=$("${cli}" --version)
 if [[ ${identity} != "emlattachmentremover ${version} (${revision})" ]]; then
     echo "Packaged CLI identity differs from archive version and source revision: ${identity}" >&2
@@ -56,7 +55,12 @@ if [[ ${identity} != "emlattachmentremover ${version} (${revision})" ]]; then
 fi
 EML_SOURCE_REVISION="${revision}" bash "${repo}/scripts/smoke-cli.sh" "${cli}" "${repo}/tests/contract/mime"
 
-if [[ $# -eq 4 ]]; then
+if [[ ${4:-} == --cli-only ]]; then
+    exit 0
+fi
+bash "${repo}/install/install_test.sh" "${dist}"
+
+if [[ ${4:-} == --include-alpine ]]; then
     docker run --rm \
         --mount "type=bind,source=${repo},target=/repo,readonly" \
         --mount "type=bind,source=${dist},target=/dist,readonly" \

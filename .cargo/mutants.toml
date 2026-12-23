@@ -29,7 +29,7 @@ exclude_re = [
     'crates/eml-core/src/fs/unix\.rs:.*replace (?:!= with ==|& with [|^]) in publication_mount_access$',
     'crates/eml-core/src/fs/unix\.rs:.*(?:replace entry_creation_access_macos ->| in entry_creation_access_macos$)',
     'crates/eml-core/src/failure\.rs:.*replace OperationFailure::windows_path ->',
-    'crates/eml-core/src/vocabulary\.rs:.*delete match arm Context::WindowsPath\(.*\) in operation_(?:explanation|label)$',
+    'crates/eml-core/src/catalog/outcomes\.rs:.*delete match arm Context::WindowsPath\(.*\) in operation_(?:explanation|label)$',
     'crates/eml-core/src/destination\.rs:.*replace (?:\|= with &=|\|\| with &&|!= with ==) in Reservations::reserve$',
     'crates/eml-core/src/naming\.rs:.*(?:replace copy_windows_basename ->| in copy_windows_basename$)',
     'crates/eml-core/src/request\.rs:.*(?:replace (?:native_path_bytes_windows|windows_prefix_units|path_units_to_windows_bytes) ->| in (?:native_path_bytes_windows|windows_prefix_units|path_units_to_windows_bytes)$)',
@@ -41,7 +41,7 @@ exclude_re = [
     # Only Windows compares working-directory identities. Unix returns Ok(true).
     'crates/eml-core/src/selection\.rs:.*(?:replace == with != in WorkingContext::check_working_address|replace WorkingContext::check_working_address -> .* with Ok\(true\))$',
     # Equal ranks identify the same cleanup state, so the extra assignment is a no-op.
-    'crates/eml-core/src/binding\.rs:.*replace > with >= in merge_cleanup$',
+    'crates/eml-core/src/save_folder\.rs:.*replace > with >= in merge_cleanup$',
     # Operand normalization and explicit namespace refusals use Win32 only.
     'crates/eml-core/src/collection\.rs:.*(?:replace (?:Collector<[^>]+>::windows_reported_operand|repeated_rejected_operand|borrow_original_windows_operand) ->| in (?:Collector<[^>]+>::windows_reported_operand|repeated_rejected_operand|borrow_original_windows_operand)$)',
     # These Unix open and access flags have disjoint bits.

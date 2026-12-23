@@ -1,0 +1,15 @@
+protects = "The whole forward is removed when its root is a PDF, with the inner filename reported."
+changed_from_v13 = "Outcome changes from no change to edited. Recursive policy changes the removed sections. Adds the deterministic removal note."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "application/pdf"
+filename = "SCAN.pdf"
+encoded_bytes = 577
+decoded_bytes = 256
+reason = "attachment"
+
+[warning]
+attachments_kept = false

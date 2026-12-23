@@ -6,4 +6,13 @@ Content-Type: text/plain
 Content-Disposition: inline; filename="message.txt"
 
 retained inline plain
+--M
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:d1cb546b102fab8362de413fdacc187b05be10df72b72db3b3e50b4953f6a555  9  application/pdf  r.pdf
 --M--

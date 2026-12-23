@@ -188,14 +188,18 @@ pub fn install_native(
     });
     let clipboard = Rc::new(std::cell::RefCell::new(None::<arboard::Clipboard>));
     let weak = Rc::downgrade(controller);
-    ui.on_copy_details(move || {
+    let copy_details = Rc::new(move |run: bool| {
         let Some(c) = weak.upgrade() else {
             return;
         };
-        if !c.can_show_original() {
-            return;
-        }
-        let Some(text) = c.clipboard_text() else {
+        let details = if run {
+            c.run_diagnostics()
+        } else if c.can_show_original() {
+            c.clipboard_text()
+        } else {
+            None
+        };
+        let Some(text) = details else {
             return;
         };
         let result = (|| {
@@ -209,6 +213,9 @@ pub fn install_native(
             c.message(&e.to_string());
         }
     });
+    let row_details = copy_details.clone();
+    ui.on_copy_details(move || row_details(false));
+    ui.on_copy_run_details(move || copy_details(true));
     for copy in [false, true] {
         let weak = Rc::downgrade(controller);
         let reveal = move || {
@@ -229,7 +236,7 @@ pub fn install_native(
             } {
                 c.open_advisory(
                     crate::OpenTarget::Main,
-                    eml_core::vocabulary::SHOW_EMAIL_FAILED,
+                    eml_core::catalog::SHOW_EMAIL_FAILED,
                     move || super::native_dialogs::reveal(&path),
                 );
             }
@@ -251,7 +258,7 @@ pub fn install_native(
         {
             c.open_advisory(
                 crate::OpenTarget::Main,
-                eml_core::vocabulary::SHOW_OUTPUT_FAILED,
+                eml_core::catalog::SHOW_OUTPUT_FAILED,
                 move || opener::open(path).map_err(|e| e.to_string()),
             );
         }
@@ -264,7 +271,7 @@ pub fn install_native(
         {
             c.open_advisory(
                 crate::OpenTarget::Main,
-                eml_core::vocabulary::SHOW_REPORT_FAILED,
+                eml_core::catalog::SHOW_REPORT_FAILED,
                 move || super::native_dialogs::reveal(&path),
             );
         }
@@ -274,7 +281,7 @@ pub fn install_native(
         if let Some(c) = weak.upgrade() {
             c.open_advisory(
                 crate::OpenTarget::Main,
-                eml_core::vocabulary::WEBSITE_FAILED,
+                eml_core::catalog::WEBSITE_FAILED,
                 || opener::open(eml_core::product::WEBSITE).map_err(|e| e.to_string()),
             );
         }
@@ -284,7 +291,7 @@ pub fn install_native(
         if let Some(c) = weak.upgrade() {
             c.open_advisory(
                 crate::OpenTarget::About,
-                eml_core::vocabulary::WEBSITE_FAILED,
+                eml_core::catalog::WEBSITE_FAILED,
                 || opener::open(eml_core::product::WEBSITE).map_err(|e| e.to_string()),
             );
         }
@@ -301,7 +308,7 @@ pub fn install_native(
             let path = notices.clone();
             c.open_advisory(
                 crate::OpenTarget::Licenses,
-                eml_core::vocabulary::LICENSES_FAILED,
+                eml_core::catalog::LICENSES_FAILED,
                 move || opener::open(path).map_err(|e| e.to_string()),
             );
         }

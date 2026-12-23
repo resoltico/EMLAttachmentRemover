@@ -16,7 +16,10 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  qualification:
+    uses: ./.github/workflows/ci.yml
   cli:
+    needs: qualification
     strategy:
       fail-fast: false
       matrix:
@@ -77,6 +80,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
   macos:
+    needs: qualification
     strategy:
       fail-fast: false
       matrix:

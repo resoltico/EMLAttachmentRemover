@@ -1,5 +1,53 @@
 //! Exact settled-stream export with stale native-panel token rejection.
 use super::*;
+use eml_core::batch::{Capture, RecordedRun};
+
+fn exportable_runs(batch: &Batch) -> Option<&[RecordedRun<Arc<[u8]>>]> {
+    let runs = batch.report_runs();
+    if batch.report_exhausted()
+        || batch.exportable_report().is_none()
+        || runs
+            .iter()
+            .any(|run| !matches!(run.capture, Capture::Complete(_)))
+    {
+        return None;
+    }
+    Some(runs)
+}
+
+pub(super) fn capture_failed(batch: &Batch) -> bool {
+    batch.report_exhausted()
+        || batch
+            .report_runs()
+            .iter()
+            .any(|run| matches!(run.capture, Capture::Failed))
+}
+
+pub(super) fn exportable_generation(batch: &Batch) -> Option<u64> {
+    exportable_runs(batch)?.last().map(|run| run.generation)
+}
+
+pub(super) fn remaining_report_bytes(batch: &Batch, ordinal: u32) -> usize {
+    if batch.report_exhausted() {
+        return 0;
+    }
+    let mut header = Vec::new();
+    if eml_protocol::write_batch_header(&mut header, ordinal).is_err() {
+        return 0;
+    }
+    let used = batch
+        .report_runs()
+        .iter()
+        .try_fold(header.len(), |used, run| {
+            if let Capture::Complete(bytes) = &run.capture {
+                used.checked_add(bytes.len())
+            } else {
+                None
+            }
+        });
+    used.map_or(0, |used| eml_protocol::MAX_RUN_BYTES.saturating_sub(used))
+}
+
 impl ReportExport {
     /// Default filename uses the user's local date.
     pub fn suggested_name(&self) -> String {
@@ -7,21 +55,40 @@ impl ReportExport {
     }
 }
 impl DesktopController {
+    pub(super) fn settled_report_generation(&self) -> Option<u64> {
+        let runtime = self.runtime.borrow();
+        exportable_generation(&runtime.batch)
+    }
+
     pub(super) fn settled_report(&self) -> Option<(u64, Arc<[u8]>)> {
         let runtime = self.runtime.borrow();
-        let report = runtime.batch.exportable_report()?;
-        Some((report.generation, report.bytes.clone()))
+        let runs = exportable_runs(&runtime.batch)?;
+        let generation = runs.last()?.generation;
+        let mut bytes = Vec::new();
+        eml_protocol::write_batch_header(&mut bytes, u32::try_from(runs.len()).ok()?).ok()?;
+        for run in runs {
+            if let worker::ReportCapture::Complete(capture) = &run.capture {
+                bytes.extend_from_slice(capture);
+            }
+        }
+        Some((generation, bytes.into()))
     }
 
     pub(super) fn unsaved_report_generation(&self) -> Option<u64> {
-        self.settled_report()
-            .map(|(generation, _)| generation)
-            .filter(|generation| {
-                self.saved_report
-                    .borrow()
-                    .as_ref()
-                    .is_none_or(|saved| saved.generation != *generation)
-            })
+        use eml_core::batch::BatchRunKind;
+        let runtime = self.runtime.borrow();
+        let runs = exportable_runs(&runtime.batch)?;
+        let latest = runs.last()?.generation;
+        let productive = runs
+            .iter()
+            .rev()
+            .find(|run| matches!(run.kind, BatchRunKind::Create | BatchRunKind::Continue))?
+            .generation;
+        self.saved_report
+            .borrow()
+            .as_ref()
+            .is_none_or(|saved| saved.generation < productive)
+            .then_some(latest)
     }
 
     /// Most recently selected report folder, separate from the copy location.
@@ -109,8 +176,8 @@ impl DesktopController {
                     decision,
                 })
             }
-            Err(error) => self.message(&eml_core::vocabulary::interface_io_error(
-                eml_core::vocabulary::InterfaceIo::SaveReport,
+            Err(error) => self.message(&eml_core::catalog::interface_io_error(
+                eml_core::catalog::InterfaceIo::SaveReport,
                 &error,
             )),
         }
@@ -127,8 +194,8 @@ impl DesktopController {
         match job.task.join() {
             Ok(Ok(())) => {
                 let current = self
-                    .settled_report()
-                    .is_some_and(|(generation, _)| generation == job.generation);
+                    .settled_report_generation()
+                    .is_some_and(|generation| generation == job.generation);
                 *self.saved_report.borrow_mut() = Some(SavedReport {
                     path: job.path,
                     generation: job.generation,
@@ -143,11 +210,11 @@ impl DesktopController {
                     self.accept_ingress();
                 }
             }
-            Ok(Err(error)) => self.message(&eml_core::vocabulary::interface_io_error(
-                eml_core::vocabulary::InterfaceIo::SaveReport,
+            Ok(Err(error)) => self.message(&eml_core::catalog::interface_io_error(
+                eml_core::catalog::InterfaceIo::SaveReport,
                 &error,
             )),
-            Err(_) => self.message(eml_core::vocabulary::REPORT_WRITER_STOPPED),
+            Err(_) => self.message(eml_core::catalog::REPORT_WRITER_STOPPED),
         }
     }
     /// Native path of the most recent successful report save.

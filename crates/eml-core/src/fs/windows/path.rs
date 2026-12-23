@@ -121,6 +121,37 @@ fn unc_prefix(server: &OsStr, share: &OsStr) -> io::Result<()> {
     }
     Ok(())
 }
+const VOLUME_GUID_PREFIX: &str = r"\\?\Volume{";
+const VOLUME_GUID_HEADER_LEN: usize = VOLUME_GUID_PREFIX.len() + 37;
+pub(super) fn volume_guid(name: &[u16]) -> Option<(u128, bool)> {
+    let (header, tail) = name.split_at_checked(VOLUME_GUID_HEADER_LEN)?;
+    const SEPARATOR: u16 = b'\\' as u16;
+    let root = match tail {
+        [] | [SEPARATOR] => true,
+        [SEPARATOR, ..] => false,
+        _ => return None,
+    };
+    let header = String::from_utf16(header).ok()?;
+    let (prefix, guid) = header.split_at_checked(VOLUME_GUID_PREFIX.len())?;
+    if !prefix.eq_ignore_ascii_case(VOLUME_GUID_PREFIX) {
+        return None;
+    }
+    let text = guid.strip_suffix('}')?;
+    if !text.bytes().enumerate().all(|(offset, byte)| {
+        if matches!(offset, 8 | 13 | 18 | 23) {
+            byte == b'-'
+        } else {
+            byte.is_ascii_hexdigit()
+        }
+    }) {
+        return None;
+    }
+    u128::from_str_radix(&text.replace('-', ""), 16)
+        .ok()
+        .filter(|&value| value != 0)
+        .map(|volume| (volume, root))
+}
+
 fn inspect(path: &Path, verbatim: bool) -> io::Result<()> {
     let units: Vec<_> = path.as_os_str().encode_wide().collect();
     if units.len()
@@ -155,6 +186,10 @@ fn inspect(path: &Path, verbatim: bool) -> io::Result<()> {
                 Prefix::UNC(server, share) if !verbatim => {
                     unc_prefix(server, share)?;
                 }
+                Prefix::Verbatim(_)
+                    if verbatim
+                        && units.get(VOLUME_GUID_HEADER_LEN) == Some(&92)
+                        && volume_guid(&units).is_some() => {}
                 Prefix::VerbatimUNC(server, share) if verbatim => {
                     unc_prefix(server, share)?;
                 }

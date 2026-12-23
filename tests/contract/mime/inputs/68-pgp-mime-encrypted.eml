@@ -1,0 +1,31 @@
+Content-Type: multipart/encrypted;
+ protocol="application/pgp-encrypted";
+ boundary="------------uDZbgQ97PTxz3RXQG06gY0jq"
+Message-ID: <dcb464098a21ea803cd6b62c@example.org>
+Date: Mon, 21 Dec 2026 12:01:33 +0200
+MIME-Version: 1.0
+User-Agent: Mozilla Thunderbird
+Content-Language: en-US
+To: Janis Ozols <janis@example.net>
+From: Karlis Berzins <karlis@example.org>
+Subject: ...
+
+This is an OpenPGP/MIME encrypted message (RFC 4880 and 3156)
+--------------uDZbgQ97PTxz3RXQG06gY0jq
+Content-Type: application/pgp-encrypted
+Content-Description: PGP/MIME version identification
+
+Version: 1
+--------------uDZbgQ97PTxz3RXQG06gY0jq
+Content-Type: application/octet-stream; name="encrypted.asc"
+Content-Description: OpenPGP encrypted message
+Content-Disposition: inline; filename="encrypted.asc"
+
+-----BEGIN PGP MESSAGE-----
+
+5N0ascbbuumoMgUKN2r2AfT0a3RuSaavGDPSR4vNBUn322VkYXDTFcqMGeHNF52a
+sNdSeXhxfr/lzYei7SXUvnr6QraYgkUoJQdmSuVKFPJrLtKoqjqDE3vJ/ETZ+LvY
+sq4d9YPbx6wvm1JjFV2szFgxysFITShD0P6D5hrK6Bm+HaRgEvA8Z9uN
+=Xk3s
+-----END PGP MESSAGE-----
+--------------uDZbgQ97PTxz3RXQG06gY0jq--

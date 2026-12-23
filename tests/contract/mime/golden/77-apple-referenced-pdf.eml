@@ -1,0 +1,44 @@
+From: Anna Berzina <anna.berzina@example.com>
+Subject: Invoice 77
+Date: Mon, 21 Dec 2026 10:14:22 +0200
+Message-Id: <d76417d7ea91cc76981a3db9@example.com>
+To: Janis Ozols <janis@example.net>
+X-Mailer: Apple Mail (2.3826.300.87.4.3)
+Mime-Version: 1.0 (Mac OS X Mail 16.0 \(3826.300.87.4.3\))
+Content-Type: multipart/mixed; boundary="eml-ar-b7ef6e16c86dd1e5e2f865b3acfcee97"
+
+--eml-ar-b7ef6e16c86dd1e5e2f865b3acfcee97
+Content-Type: multipart/alternative;
+	boundary="Apple-Mail=_8849F62F-B615-26BB-CB8E-0EC826D9E7F5"
+
+--Apple-Mail=_8849F62F-B615-26BB-CB8E-0EC826D9E7F5
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Invoice below.
+
+Thanks
+--Apple-Mail=_8849F62F-B615-26BB-CB8E-0EC826D9E7F5
+Content-Type: multipart/related;
+	type="text/html";
+	boundary="Apple-Mail=_A84FFAB0-047D-9376-917A-C59C919C8ACE"
+
+--Apple-Mail=_A84FFAB0-047D-9376-917A-C59C919C8ACE
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Invoice below.<img apple-inline=3D"yes" src=3D"cid:C0FFEE00-1111-2222-3333-=
+444455556666">Thanks
+--Apple-Mail=_A84FFAB0-047D-9376-917A-C59C919C8ACE--
+--Apple-Mail=_8849F62F-B615-26BB-CB8E-0EC826D9E7F5--
+
+--eml-ar-b7ef6e16c86dd1e5e2f865b3acfcee97
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:7c26c5228ce303000a160b5cf09bdd40e21842e00b686550539b754a01a781c5  256  application/pdf  Invoice-77.pdf
+--eml-ar-b7ef6e16c86dd1e5e2f865b3acfcee97--

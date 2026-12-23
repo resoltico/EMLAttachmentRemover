@@ -1,0 +1,15 @@
+protects = "Preserves the baseline edited outcome for unquoted encoded word filename."
+changed_from_v13 = "Adds the deterministic removal note."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "text/plain"
+filename = "rē.pdf"
+encoded_bytes = 73
+decoded_bytes = 4
+reason = "attachment"
+
+[warning]
+attachments_kept = false

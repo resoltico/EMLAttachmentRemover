@@ -3,4 +3,13 @@ Content-Type: multipart/mixed; boundary=B
 --B
 
 body
+--B
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:3b9c358f36f0a31b6ad3e14f309c7cf198ac9246e8316f9ce543d5b19ac02b80  4  text/plain  a b.txt
 --B--

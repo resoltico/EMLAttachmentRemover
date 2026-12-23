@@ -106,7 +106,7 @@ fn command_wildcards_are_flat_and_document_paths_are_literal() {
         (&["source"][..], 2, 2, 1, 1),
         (&["source", "source/*"][..], 2, 2, 1, 1),
     ] {
-        let mut args = vec!["--format", "json", "--dry-run"];
+        let mut args = vec!["--format", "json", "--check"];
         args.extend(operands);
         let output = invoke(base, &args, None);
         assert!(output.status.success());
@@ -157,7 +157,11 @@ fn command_wildcards_are_flat_and_document_paths_are_literal() {
         Some(&literal),
     );
     assert_eq!(document.status.code(), Some(1));
-    assert_eq!(events(&document.stdout)[1]["status"], "failed");
+    let records = events(&document.stdout);
+    assert_eq!(records[1]["outcome"], "failed");
+    assert_eq!(records[1]["error"]["code"], "READ_FAILED");
+    assert_eq!(records[1]["error"]["phase"], "admission");
+    assert_eq!(records[1].get("edit"), Some(&serde_json::Value::Null));
     let help = invoke(base, &["/?"], None);
     assert!(help.status.success() && String::from_utf8_lossy(&help.stdout).contains("Usage:"));
     let malformed = invoke(base, &["--output-dir", "folder\" source.eml"], None);
@@ -197,14 +201,10 @@ fn windows_download_marks_are_preserved_or_refused_before_publication() {
     fs::write(&oversize_stream, &oversize).unwrap();
     let original = base.join("oversize.eml");
     let modified = fs::metadata(&original).unwrap().modified().unwrap();
-    let check = invoke(
-        base,
-        &["--format", "json", "--dry-run", "oversize.eml"],
-        None,
-    );
+    let check = invoke(base, &["--format", "json", "--check", "oversize.eml"], None);
     assert!(check.status.success());
     let checked = events(&check.stdout);
-    assert_eq!(checked[1]["status"], "planned");
+    assert_eq!(checked[1]["outcome"], "planned");
     assert_eq!(fs::read(&original).unwrap(), INPUT);
     assert_eq!(fs::read(&oversize_stream).unwrap(), oversize);
     assert_eq!(
@@ -220,12 +220,15 @@ fn windows_download_marks_are_preserved_or_refused_before_publication() {
         String::from_utf8_lossy(&output.stdout)
     );
     let records = events(&output.stdout);
-    assert_eq!(records[1]["status"], "created", "{:?}", records[1]);
+    assert_eq!(records[1]["outcome"], "created", "{:?}", records[1]);
     assert_eq!(
         records[2]["error"]["code"], "DOWNLOAD_MARK_TOO_LARGE",
         "{:?}",
         records[2]
     );
+    assert_eq!(records[2]["outcome"], "refused");
+    assert_eq!(records[2]["edit"]["note"]["entries"], 1);
+    assert!(records[2].get("copy_bytes").is_none());
     assert_eq!(records[2]["publication"]["state"], "not_published");
     assert_eq!(
         records[2]["publication"]["file_sync"]["state"],
@@ -251,7 +254,7 @@ fn windows_download_marks_are_preserved_or_refused_before_publication() {
         modified
     );
     assert_eq!(fs::read(&oversize_stream).unwrap(), oversize);
-    assert_eq!(records[3]["status"], "created", "{:?}", records[3]);
+    assert_eq!(records[3]["outcome"], "created", "{:?}", records[3]);
     for name in ["marked", "unmarked"] {
         assert_eq!(fs::read(base.join(format!("{name}.eml"))).unwrap(), INPUT);
         assert_eq!(
@@ -300,7 +303,7 @@ fn create_removes_attachments_with_unusual_filenames_and_preserves_survivors() {
         let output = invoke(temp.path(), &["--format", "json", "--", "a.eml"], None);
         assert_eq!(output.status.code(), Some(0));
         let records = events(&output.stdout);
-        assert_eq!(records[1]["status"], "created");
+        assert_eq!(records[1]["outcome"], "created");
         assert_eq!(records[1]["removed"][0]["section"], "2");
         assert_eq!(fs::read(&source).unwrap(), input);
         assert_eq!(fs::read(&target).unwrap(), golden);
@@ -323,7 +326,7 @@ fn create_removes_attachments_with_unusual_filenames_and_preserves_survivors() {
 }
 
 #[test]
-fn over_default_detail_budget_still_creates_and_full_detail_streams_the_omitted_records() {
+fn detail_budget_caps_both_inline_and_streamed_prefixes_without_losing_totals() {
     use std::fmt::Write as _;
     let temp = root();
     let source = temp.path().join("a.eml");
@@ -342,15 +345,25 @@ fn over_default_detail_budget_still_creates_and_full_detail_streams_the_omitted_
     let output = invoke(temp.path(), &["--format", "json", "--", "a.eml"], None);
     assert_eq!(output.status.code(), Some(0));
     let records = events(&output.stdout);
-    assert_eq!(records[1]["status"], "created");
+    assert_eq!(records[1]["outcome"], "created");
     assert_eq!(records[1]["removal_count"], 60);
-    assert_eq!(records[1]["omitted_removals"], 2);
-    assert_eq!(records[1]["removed"].as_array().unwrap().len(), 58);
+    // A detail is charged for its 108,000-byte filename at the worst-case
+    // UTF-8 replacement width. 19 fit the 6 MiB budget and 20 cannot fit.
+    let included = 19;
+    assert_eq!(records[1]["omitted_removals"], 60 - included);
+    let inline = records[1]["removed"].as_array().unwrap();
+    assert_eq!(inline.len(), included);
     assert_eq!(fs::read_to_string(source).unwrap(), input);
-    let golden = b"Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\n\r\nbody\r\n--B--\r\n";
+    let candidate = fs::read(temp.path().join("a.attachments-removed.eml")).unwrap();
+    let prefix = b"Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\n\r\nbody\r\n--B\r\n";
+    assert!(candidate.starts_with(prefix));
+    assert!(candidate.ends_with(b"--B--\r\n"));
     assert_eq!(
-        fs::read(temp.path().join("a.attachments-removed.eml")).unwrap(),
-        golden
+        candidate
+            .split(|&byte| byte == b'\n')
+            .filter(|line| line.starts_with(b"- sha256:"))
+            .count(),
+        60
     );
     let full = invoke(
         temp.path(),
@@ -360,17 +373,95 @@ fn over_default_detail_budget_still_creates_and_full_detail_streams_the_omitted_
     assert_eq!(full.status.code(), Some(0));
     let stream = events(&full.stdout);
     assert_eq!(stream[0]["full_detail"], true);
-    assert_eq!(stream[1]["status"], "up_to_date");
+    assert_eq!(stream[1]["outcome"], "verified");
     assert_eq!(stream[1]["removal_count"], 60);
     assert_eq!(stream[1]["removed_bytes"], records[1]["removed_bytes"]);
-    for (offset, record) in stream[2..62].iter().enumerate() {
+    assert_eq!(stream[1]["omitted_removals"], 60 - included);
+    assert_eq!(stream[1]["removed"], serde_json::json!([]));
+    for (offset, record) in stream[2..2 + included].iter().enumerate() {
         assert_eq!(record["type"], "removal_detail");
         assert_eq!(record["index"], 0);
         assert_eq!(record["offset"], offset);
         assert_eq!(record["part"]["section"], (offset + 2).to_string());
+        assert_eq!(record["part"], inline[offset]);
     }
-    assert_eq!(stream.len(), 63);
-    assert_eq!(stream[62]["type"], "summary");
+    assert_eq!(stream.len(), 3 + included);
+    assert_eq!(stream[2 + included]["type"], "summary");
+}
+
+#[test]
+fn kept_inline_and_streamed_details_retain_section_reason_and_totals() {
+    let root = root();
+    let source = root.path().join("related.eml");
+    let input = include_bytes!("../../../tests/contract/mime/inputs/02-outlook-related-image.eml");
+    fs::write(&source, input).unwrap();
+    let expected_part = serde_json::json!({
+        "section": "2", "content_type": "image/png", "filename": "image001.png",
+        "encoded_bytes": 351, "reason": "referenced"
+    });
+    for streamed in [false, true] {
+        let mut args = vec!["--format", "json", "--check"];
+        if streamed {
+            args.push("--full-detail");
+        }
+        args.extend(["--", "related.eml"]);
+        let output = invoke(root.path(), &args, None);
+        assert!(output.status.success());
+        let stream = events(&output.stdout);
+        let item = &stream[1];
+        assert_eq!(item["outcome"], "no_change");
+        assert_eq!(item["kept_count"], 1);
+        assert_eq!(item["omitted_kept"], 0);
+        assert_eq!(item["attachments_kept"], false);
+        assert!(item.get("note").is_none());
+        if streamed {
+            assert_eq!(item["kept"], serde_json::json!([]));
+            assert_eq!(
+                stream[2],
+                serde_json::json!({"type":"kept_detail","index":0,"offset":0,"part":expected_part})
+            );
+        } else {
+            assert_eq!(item["kept"], serde_json::json!([expected_part]));
+        }
+        assert_eq!(stream.last().unwrap()["counts"]["no_change"], 1);
+    }
+    assert_eq!(fs::read(&source).unwrap(), input);
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn one_residue_record_preserves_existing_temporary_files_without_inflating_item_counts() {
+    let root = root();
+    let out = root.path().join("copies");
+    fs::create_dir(&out).unwrap();
+    let temporary = ".emlattachmentremover-0123456789abcdef0123456789abcdef.tmp";
+    fs::write(out.join(temporary), b"interrupted").unwrap();
+    for name in ["a.eml", "b.eml"] {
+        fs::write(root.path().join(name), INPUT).unwrap();
+    }
+    let args = [
+        "--check",
+        "--format",
+        "json",
+        "--output-dir",
+        "copies",
+        "a.eml",
+        "b.eml",
+    ];
+    let output = invoke(root.path(), &args, None);
+    assert!(output.status.success());
+    let stream = events(&output.stdout);
+    assert_eq!(stream.len(), 5);
+    assert!(stream[1..3].iter().all(|item| item["outcome"] == "planned"));
+    let residue = &stream[3];
+    assert_eq!(residue["type"], "residue");
+    assert_eq!(residue["count"], 1);
+    assert_eq!(residue["paths"][0]["bytes"], 11);
+    let display = residue["paths"][0]["path"]["display"].as_str().unwrap();
+    assert_eq!(Path::new(display).file_name().unwrap(), temporary);
+    assert_eq!(stream[4]["counts"]["planned"], 2);
+    assert_eq!(fs::read(out.join(temporary)).unwrap(), b"interrupted");
+    assert_eq!(fs::read_dir(out).unwrap().count(), 1);
 }
 
 #[cfg(windows)]
@@ -383,7 +474,7 @@ fn literal_and_ordinary_device_names_have_distinct_streams_and_effects() {
     fs::write(source.join("CON.eml"), INPUT).unwrap();
     fs::write(source.join("last.eml"), INPUT).unwrap();
     let target = source.join("_CON.attachments-removed.eml");
-    let check = invoke(&cwd, &["--dry-run", "--format", "json", "--", "mail"], None);
+    let check = invoke(&cwd, &["--check", "--format", "json", "--", "mail"], None);
     assert!(check.status.success());
     assert_eq!(
         events(&check.stdout).last().unwrap()["counts"]["planned"],
@@ -397,7 +488,7 @@ fn literal_and_ordinary_device_names_have_distinct_streams_and_effects() {
     assert_eq!(records[3]["counts"]["created"], 2);
     assert_eq!(fs::read(target).unwrap(), GOLDEN);
     assert_eq!(fs::read(source.join("CON.eml")).unwrap(), INPUT);
-    let ordinary = invoke(&cwd, &["--dry-run", "--", "mail\\CON.eml"], None);
+    let ordinary = invoke(&cwd, &["--check", "--", "mail\\CON.eml"], None);
     assert_eq!(ordinary.status.code(), Some(1));
     let diagnostic = String::from_utf8(ordinary.stdout).unwrap();
     assert!(
@@ -521,10 +612,11 @@ fn request_bytes(path: &Path, dry: bool) -> Vec<u8> {
             .collect::<Vec<_>>(),
         "windows-utf16le",
     );
-    serde_json::to_vec(&serde_json::json!({"protocol":4,"paths":[{"encoding":encoding,"base64":STANDARD.encode(native)}],"output_directory":null,"dry_run":dry})).unwrap()
+    serde_json::to_vec(&serde_json::json!({"protocol":3,"paths":[{"encoding":encoding,"base64":STANDARD.encode(native)}],"output_directory":null,"check":dry})).unwrap()
 }
 fn events(bytes: &[u8]) -> Vec<serde_json::Value> {
-    assert_eq!(bytes.last(), Some(&b'\n'));
+    assert!(bytes.is_ascii(), "non-ASCII protocol output");
+    eml_protocol::records::validate_run(bytes).expect("CLI emitted a complete protocol 3 run");
     bytes
         .split(|byte| *byte == b'\n')
         .filter(|line| !line.is_empty())
@@ -559,7 +651,7 @@ fn dry_run_and_create_refuse_an_unusable_output_before_streaming() {
     for folder in ["missing", "existing-file"] {
         let args = ["--output-dir", folder, "--", "message.eml"];
         let create = invoke(root.path(), &args, None);
-        let mut dry_args = vec!["--dry-run"];
+        let mut dry_args = vec!["--check"];
         dry_args.extend(args);
         let check = invoke(root.path(), &dry_args, None);
         assert_eq!(check.status.code(), Some(2));
@@ -592,7 +684,7 @@ fn actual_binary_version_help_and_argument_conflicts_have_checked_channel_contra
     );
     for args in [
         vec!["--request", "-", "a.eml"],
-        vec!["--request", "-", "--dry-run"],
+        vec!["--request", "-", "--check"],
         vec!["--request", "-", "--output-dir", "out"],
         vec!["--format", "bogus"],
     ] {
@@ -608,7 +700,7 @@ fn actual_binary_version_help_and_argument_conflicts_have_checked_channel_contra
 fn actual_binary_positional_create_and_rerun_match_independent_bytes_and_exit() {
     let root = root();
     fs::write(root.path().join("a.eml"), INPUT).unwrap();
-    for status in ["created", "up_to_date"] {
+    for status in ["created", "verified"] {
         let output = invoke(root.path(), &["--format", "json", "--", "a.eml"], None);
         assert_eq!(
             output.status.code(),
@@ -619,7 +711,7 @@ fn actual_binary_positional_create_and_rerun_match_independent_bytes_and_exit() 
         assert!(output.stderr.is_empty());
         let values = events(&output.stdout);
         assert_eq!(values.len(), 3);
-        assert_eq!(values[1]["status"], status);
+        assert_eq!(values[1]["outcome"], status);
         assert_eq!(values[2]["result"], "success");
         assert_eq!(
             fs::read(root.path().join("a.attachments-removed.eml")).unwrap(),
@@ -697,9 +789,10 @@ fn missing_source_fails_alone_while_invalid_output_is_exit_two() {
     let values = events(&output.stdout);
     let failed = values[1..3]
         .iter()
-        .find(|item| item["status"] == "failed")
+        .find(|item| item["outcome"] == "failed")
         .unwrap();
     assert_eq!(failed["error"]["code"], "READ_FAILED");
+    assert_eq!(failed.get("edit"), Some(&serde_json::Value::Null));
     let display = Path::new(failed["source"]["display"].as_str().unwrap());
     assert_eq!(display.file_name().unwrap(), "missing.eml");
     assert_eq!(values[3]["counts"]["created"], 1);
@@ -722,7 +815,7 @@ fn missing_source_fails_alone_while_invalid_output_is_exit_two() {
 }
 #[cfg(unix)]
 #[test]
-fn an_unresolvable_source_still_stops_other_selected_emails() {
+fn a_symlink_loop_is_refused_without_blocking_a_valid_source() {
     let dir = root();
     fs::write(dir.path().join("good.eml"), INPUT).unwrap();
     std::os::unix::fs::symlink("loop", dir.path().join("loop")).unwrap();
@@ -734,14 +827,27 @@ fn an_unresolvable_source_still_stops_other_selected_emails() {
     assert_eq!(output.status.code(), Some(1));
     let records = events(&output.stdout);
     let summary = records.last().unwrap();
-    assert_eq!(summary["run_error"]["code"], "INPUT_ADMISSION_FAILED");
-    assert_eq!(summary["collection_complete"], false);
-    assert_eq!(summary["counts"]["not_processed"], 1);
-    assert!(!dir.path().join("good.attachments-removed.eml").exists());
+    assert!(summary["run_error"].is_null());
+    assert_eq!(summary["collection_complete"], true);
+    assert_eq!(summary["counts"]["not_processed"], 0);
+    assert_eq!(summary["counts"]["failed"], 1);
+    assert_eq!(summary["counts"]["created"], 1);
+    let item = records
+        .iter()
+        .find(|line| line["outcome"] == "failed")
+        .unwrap();
+    assert_eq!(item["source"]["display"], "loop");
+    assert_eq!(item["error"]["code"], "READ_FAILED");
+    assert_eq!(item["error"]["phase"], "admission");
+    let copy = dir.path().join("good.attachments-removed.eml");
+    assert_eq!(fs::read(&copy).unwrap(), GOLDEN);
+    assert_eq!(fs::read(dir.path().join("good.eml")).unwrap(), INPUT);
 
-    let human = invoke(dir.path(), &["--", "loop", "good.eml"], None);
+    let human = invoke(dir.path(), &["--check", "--", "loop", "good.eml"], None);
     assert_eq!(human.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&human.stdout).contains("The total is incomplete"));
+    let text = String::from_utf8_lossy(&human.stdout);
+    assert!(text.contains("too many symbolic links"), "{text}");
+    assert!(!text.contains("The total is incomplete"), "{text}");
 }
 
 #[test]
@@ -774,7 +880,7 @@ fn request_pipe_requires_eof_before_any_stream_or_copy() {
     drop(input);
     assert_eq!(wait(&mut child.0).code(), Some(0));
     let values = events(&stdout.join().unwrap());
-    assert_eq!(values[1]["status"], "created");
+    assert_eq!(values[1]["outcome"], "created");
     assert!(stderr.join().unwrap().is_empty());
     assert_eq!(
         fs::read(root.path().join("a.attachments-removed.eml")).unwrap(),
@@ -908,13 +1014,13 @@ fn first_stop_interrupts_unfinished_request_fifo_after_real_reader_handshake() {
 #[test]
 fn empty_selection_is_an_invocation_error_at_both_entry_points() {
     let root = root();
-    for args in [vec![], vec!["--dry-run"], vec!["--format", "json"]] {
+    for args in [vec![], vec!["--check"], vec!["--format", "json"]] {
         let output = invoke(root.path(), &args, None);
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
         assert!(!output.stderr.is_empty());
     }
-    let empty = br#"{"protocol":4,"paths":[],"output_directory":null,"dry_run":false}"#;
+    let empty = br#"{"protocol":3,"paths":[],"output_directory":null,"check":false}"#;
     let output = invoke(
         root.path(),
         &["--request", "-", "--format", "json"],
@@ -1035,7 +1141,10 @@ fn distinct_termination_requests_force_owned_process_after_observed_partial_repo
     stdout.read_to_end(&mut partial).unwrap();
     assert!(!partial.is_empty());
     assert!(!String::from_utf8_lossy(&partial).contains("\"type\":\"summary\""));
-    assert!(stderr.join().unwrap().is_empty());
+    assert_eq!(
+        stderr.join().unwrap(),
+        b"Stopped immediately after a second termination request.\n"
+    );
     assert_eq!(fs::read(&copy).unwrap(), golden);
     assert_eq!(fs::read(root.path().join("a.eml")).unwrap(), input);
     root.close().unwrap();
@@ -1115,7 +1224,7 @@ fn root_admission_agrees_across_create_check_and_request_without_touching_existi
                     args.extend(["--request", "-"]);
                 } else {
                     if dry {
-                        args.push("--dry-run");
+                        args.push("--check");
                     }
                     args.extend(["--", "a.eml"]);
                 }
@@ -1124,21 +1233,24 @@ fn root_admission_agrees_across_create_check_and_request_without_touching_existi
                 assert_eq!(output.status.code(), Some(i32::from(!admitted)));
                 let values = events(&output.stdout);
                 let item = &values[1];
-                let expected_status = if admitted { "no_change" } else { "failed" };
-                assert_eq!(item["status"], expected_status);
+                let expected_status = if admitted { "no_change" } else { "refused" };
+                assert_eq!(item["outcome"], expected_status);
                 if admitted {
                     assert_eq!(item["source_bytes"], source.len());
-                    assert!(item["destination"].is_null());
+                    assert!(item.get("destination").is_none());
+                    assert!(item.get("publication").is_none());
+                    assert!(item.get("error").is_none());
                 } else {
                     assert_eq!(item["error"]["code"], "MALFORMED");
                     assert_eq!(item["error"]["phase"], "prepare");
+                    assert_eq!(item["publication"]["state"], "not_published");
+                    assert_eq!(item.get("edit"), Some(&serde_json::Value::Null));
                 }
-                assert_eq!(item["publication"]["state"], "not_published");
                 let target = root.path().join("a.attachments-removed.eml");
                 assert!(!target.exists());
                 fs::write(&target, b"existing target").unwrap();
                 let retry = invoke(root.path(), &args, request.then_some(input.as_slice()));
-                assert_eq!(events(&retry.stdout)[1]["status"], expected_status);
+                assert_eq!(events(&retry.stdout)[1]["outcome"], expected_status);
                 assert_eq!(fs::read(target).unwrap(), b"existing target");
                 assert_eq!(fs::read(root.path().join("a.eml")).unwrap(), source);
                 assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
@@ -1162,14 +1274,14 @@ fn plain_outcomes_and_diagnostics_preserve_process_exit_contract() {
     let mut observed = String::new();
     for (args, code, labels) in [
         (
-            vec!["--dry-run", "--", "one.eml", "plain.eml"],
+            vec!["--check", "--", "one.eml", "plain.eml"],
             0,
-            vec!["Ready", "No removable attachments"],
+            vec!["Ready", "Nothing to remove"],
         ),
         (
             vec!["--", "one.eml", "plain.eml"],
             0,
-            vec!["Copy saved", "No removable attachments"],
+            vec!["Copy saved", "Nothing to remove"],
         ),
         (
             vec!["--", "one.eml", "plain.eml"],
@@ -1177,7 +1289,7 @@ fn plain_outcomes_and_diagnostics_preserve_process_exit_contract() {
             vec!["Copy already exists"],
         ),
         (
-            vec!["--dry-run", "--", "empty.eml", "garbage.eml", "notes.txt"],
+            vec!["--check", "--", "empty.eml", "garbage.eml", "notes.txt"],
             1,
             vec!["Not an email"],
         ),
@@ -1251,14 +1363,15 @@ fn human_preview_reports_only_observed_resource_conflicts() {
     let input =
         include_bytes!("../../../tests/contract/mime/inputs/39-mixed-resource-conflict.eml");
     fs::write(dir.path().join("one.eml"), input).unwrap();
-    let result = invoke(dir.path(), &["--dry-run", "--", "one.eml"], None);
+    let result = invoke(dir.path(), &["--check", "--", "one.eml"], None);
     assert_eq!(result.status.code(), Some(0));
     let text = String::from_utf8(result.stdout).unwrap();
     assert!(
-        text.contains("Possible embedded resources were kept"),
+        text.contains("Kept: conflict.png (shown in the message)")
+            && text.contains("Kept: resource.png (shown in the message)"),
         "{text}"
     );
-    assert!(!text.contains("Net size reduction"), "{text}");
+    assert!(!text.contains("saved."), "{text}");
     assert!(!dir.path().join("one.attachments-removed.eml").exists());
 }
 
@@ -1307,7 +1420,7 @@ fn incomplete_collection_does_not_invent_a_read_failure() {
     assert_eq!(prefix.status.code(), Some(1));
     assert!(!text.contains("1 not processed"), "{text}");
 
-    let empty = invoke(root.path(), &["--dry-run", "--", "copies"], None);
+    let empty = invoke(root.path(), &["--check", "--", "copies"], None);
     let text = String::from_utf8(empty.stdout).unwrap();
     assert_eq!(empty.status.code(), Some(1));
     assert!(!text.contains(" · ."), "{text}");
@@ -1318,7 +1431,7 @@ fn absolute_requests_emit_paths_compatible_with_native_worker_navigation() {
     let root = root();
     let source = root.path().join("one.eml");
     fs::write(&source, INPUT).unwrap();
-    let request = serde_json::json!({"protocol":4,"paths":[eml_protocol::NativePathValue::new(&source)],"output_directory":null,"dry_run":true});
+    let request = serde_json::json!({"protocol":3,"paths":[eml_protocol::NativePathValue::new(&source)],"output_directory":null,"check":true});
     let encoded = serde_json::to_vec(&request).unwrap();
     let result = invoke(
         root.path(),
@@ -1327,7 +1440,7 @@ fn absolute_requests_emit_paths_compatible_with_native_worker_navigation() {
     );
     assert_eq!(result.status.code(), Some(0));
     let records = events(&result.stdout);
-    assert_eq!(records[1]["status"], "planned");
+    assert_eq!(records[1]["outcome"], "planned");
     for field in ["source", "destination"] {
         let path: eml_protocol::records::ReportPathRecord =
             serde_json::from_value(records[1][field].clone()).unwrap();
@@ -1347,11 +1460,11 @@ fn cli_omits_empty_attachment_counts_and_indents_item_details() {
     .unwrap();
     let output = invoke(
         root.path(),
-        &["--dry-run", "--", "empty.eml", "plain.eml"],
+        &["--check", "--", "empty.eml", "plain.eml"],
         None,
     );
     let text = String::from_utf8(output.stdout).unwrap();
-    for label in ["Not an email", "No removable attachments"] {
+    for label in ["Not an email", "Nothing to remove"] {
         let line = text
             .lines()
             .find(|line| line.starts_with(label))
@@ -1370,7 +1483,7 @@ fn cli_omits_empty_attachment_counts_and_indents_item_details() {
 
 #[test]
 fn cli_final_line_uses_shared_verdict_and_parts() {
-    use eml_core::vocabulary::{BatchTotals, HeadlineMode, Outcome};
+    use eml_core::catalog::{BatchTotals, HeadlineMode, Outcome};
     let root = root();
     fs::write(root.path().join("one.eml"), INPUT).unwrap();
     fs::write(
@@ -1381,7 +1494,7 @@ fn cli_final_line_uses_shared_verdict_and_parts() {
     fs::write(root.path().join("bad.eml"), b"").unwrap();
     for dry in [true, false] {
         let args = if dry {
-            vec!["--dry-run", "--", "one.eml", "plain.eml", "bad.eml"]
+            vec!["--check", "--", "one.eml", "plain.eml", "bad.eml"]
         } else {
             vec!["--", "one.eml", "plain.eml", "bad.eml"]
         };
@@ -1394,7 +1507,7 @@ fn cli_final_line_uses_shared_verdict_and_parts() {
                     } else {
                         Outcome::CopySaved
                     }),
-                    eml_core::vocabulary::Removals { attachments: 1 },
+                    eml_core::catalog::Removals { attachments: 1 },
                 ),
                 (Some(Outcome::NoChange), Default::default()),
                 (
@@ -1424,13 +1537,17 @@ fn cli_final_line_uses_shared_verdict_and_parts() {
 fn help_and_usage_are_exact_prose() {
     let root = root();
     let help = invoke(root.path(), &["--help"], None);
-    assert_eq!(help.stdout, include_bytes!("support/field-help.txt"));
+    #[cfg(not(windows))]
+    let expected_help = include_bytes!("support/field-help.txt").as_slice();
+    #[cfg(windows)]
+    let expected_help = include_bytes!("support/field-help-windows.txt").as_slice();
+    assert_eq!(help.stdout, expected_help);
     assert!(help.stderr.is_empty());
     let usage = invoke(root.path(), &["--format", "bogus"], None);
     assert_eq!(usage.stderr, include_bytes!("support/field-usage.txt"));
 }
 #[test]
-fn mailbox_and_outer_trailing_content_are_refused_without_a_copy() {
+fn mailbox_and_incomplete_multipart_are_refused_without_a_copy() {
     let root = root();
     for (name, wire, code) in [
         (
@@ -1439,9 +1556,9 @@ fn mailbox_and_outer_trailing_content_are_refused_without_a_copy() {
             "MAILBOX_FILE",
         ),
         (
-            "epilogue",
-            include_bytes!("../../../tests/contract/mime/inputs/16-content-after-end.eml"),
-            "TRAILING_CONTENT",
+            "malformed",
+            include_bytes!("../../../tests/contract/mime/inputs/18-incomplete-multipart.eml"),
+            "MALFORMED",
         ),
     ] {
         let source = format!("{name}.eml");
@@ -1451,7 +1568,7 @@ fn mailbox_and_outer_trailing_content_are_refused_without_a_copy() {
         assert!(output.stderr.is_empty());
         let line = output.stdout.split(|&byte| byte == b'\n').nth(1).unwrap();
         let item: serde_json::Value = serde_json::from_slice(line).unwrap();
-        assert_eq!(item["status"], "failed");
+        assert_eq!(item["outcome"], "refused");
         assert_eq!(item["error"]["code"], code);
         assert!(
             !root
@@ -1502,7 +1619,7 @@ fn damaged_mail_has_different_guidance_from_non_mail() {
     fs::write(root.path().join("large.eml"), over_limit).unwrap();
     let output = invoke(root.path(), &["--", "large.eml"], None);
     let text = String::from_utf8(output.stdout).unwrap();
-    assert!(text.contains("inspected MIME part or header"), "{text}");
+    assert!(text.contains("10,000 inspected parts"), "{text}");
     assert!(!text.contains("256 MiB"), "{text}");
 }
 
@@ -1511,15 +1628,15 @@ fn request_document_names_the_reason_once() {
     let root = root();
     for (wire, reason) in [
         (
-            r#"{"protocol":4,"paths":[],"output_directory":null,"dry_run":true,"colour":"red"}"#,
+            r#"{"protocol":3,"paths":[],"output_directory":null,"check":true,"colour":"red"}"#,
             "unknown field `colour`",
         ),
         (
-            r#"{"protocol":4,"protocol":4,"paths":[],"output_directory":null,"dry_run":true}"#,
+            r#"{"protocol":3,"protocol":3,"paths":[],"output_directory":null,"check":true}"#,
             "duplicate field `protocol`",
         ),
         (
-            r#"{"protocol":4,"paths":[],"output_directory":null,"dry_run":true} trailing"#,
+            r#"{"protocol":3,"paths":[],"output_directory":null,"check":true} trailing"#,
             "trailing characters",
         ),
     ] {
@@ -1545,7 +1662,7 @@ fn cli_failure_labels_and_file_destination_are_truthful() {
     .unwrap();
     let output = invoke(
         root.path(),
-        &["--dry-run", "--", "empty.eml", "damaged.eml"],
+        &["--check", "--", "empty.eml", "damaged.eml"],
         None,
     );
     let text = String::from_utf8(output.stdout).unwrap();
@@ -1606,14 +1723,14 @@ fn mixed_protocol_results_keep_successful_copies_and_failure_status() {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     assert_eq!(records.len(), 4);
-    assert_eq!(records[0]["protocol"], 4);
+    assert_eq!(records[0]["protocol"], 3);
     assert_eq!(records[1]["publication"]["state"], "published");
-    assert_eq!(records[2]["status"], "failed");
+    assert_eq!(records[2]["outcome"], "refused");
     assert_eq!(
         records[3],
         serde_json::json!({
             "type": "summary",
-            "counts": {"no_change": 0, "created": 1, "up_to_date": 0, "planned": 0, "failed": 1, "canceled": 0, "uncertain": 0, "not_processed": 0},
+            "counts": {"no_change": 0, "created": 1, "verified": 0, "planned": 0, "failed": 1, "stopped": 0, "uncertain": 0, "not_processed": 0},
             "interrupted": false,
             "collection_complete": true,
             "run_error": null,
@@ -1624,16 +1741,20 @@ fn mixed_protocol_results_keep_successful_copies_and_failure_status() {
 }
 
 #[test]
-fn protocol_two_request_exits_before_opening_a_stream() {
+fn requests_for_other_protocols_exit_before_opening_a_stream() {
     let root = root();
-    let output = invoke(
-        root.path(),
-        &["--format", "json", "--request", "-"],
-        Some(br#"{"protocol":2,"paths":[],"output_directory":null,"dry_run":true}"#),
-    );
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("Request must use protocol 4"));
+    for version in [2, 4, 99] {
+        let request =
+            format!(r#"{{"protocol":{version},"paths":[],"output_directory":null,"check":true}}"#);
+        let output = invoke(
+            root.path(),
+            &["--format", "json", "--request", "-"],
+            Some(request.as_bytes()),
+        );
+        assert_eq!(output.status.code(), Some(2), "protocol {version}");
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Request must use protocol 3"));
+    }
 }
 
 #[cfg(unix)]
@@ -1704,13 +1825,13 @@ fn declared_filename_errors_are_distinct_from_literal_replacement_text() {
             "Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\n\r\nBody\r\n--B\r\nContent-Disposition: attachment; {filename}\r\n\r\nfile\r\n--B--\r\n"
         );
         fs::write(root.path().join(&name), source).unwrap();
-        let result = invoke(root.path(), &["--dry-run", "--", &name], None);
+        let result = invoke(root.path(), &["--check", "--", &name], None);
         assert!(result.status.success());
         let human_output = String::from_utf8(result.stdout).unwrap();
         assert!(human_output.contains(human), "{human_output}");
         let result = invoke(
             root.path(),
-            &["--dry-run", "--format", "json", "--", &name],
+            &["--check", "--format", "json", "--", &name],
             None,
         );
         let rows = events(&result.stdout);
@@ -1719,19 +1840,17 @@ fn declared_filename_errors_are_distinct_from_literal_replacement_text() {
 }
 
 #[test]
-fn direct_header_refusals_report_the_failing_section_and_forwarded_payload_is_opaque() {
+fn malformed_headers_report_the_failing_direct_or_forwarded_section() {
     let dir = root();
     let outer = "Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\n\r\nbody\r\n--B\r\n";
-    for (name, child, status) in [
+    for (name, child) in [
         (
             "direct.eml",
             "Content-Type: text/plain\r\ninvalid header\r\n\r\nbody",
-            "failed",
         ),
         (
             "forward.eml",
             "Content-Type: message/rfc822\r\n\r\nSubject: inner\r\ninvalid header",
-            "no_change",
         ),
     ] {
         let wire = format!("{outer}{child}\r\n--B--\r\n");
@@ -1739,16 +1858,10 @@ fn direct_header_refusals_report_the_failing_section_and_forwarded_payload_is_op
         let result = invoke(dir.path(), &["--format", "json", "--", name], None);
         let wire_events = events(&result.stdout);
         let item = &wire_events[1];
-        assert_eq!(item["status"], status);
-        if status == "failed" {
-            assert_eq!(result.status.code(), Some(1));
-            assert_eq!(item["error"]["code"], "MALFORMED");
-            assert_eq!(item["error"]["section"], "2");
-        } else {
-            assert_eq!(result.status.code(), Some(0));
-            assert_eq!(item["retention"]["opaque_compounds"], 1);
-            assert!(item["destination"].is_null());
-        }
+        assert_eq!(item["outcome"], "refused");
+        assert_eq!(result.status.code(), Some(1));
+        assert_eq!(item["error"]["code"], "MALFORMED");
+        assert_eq!(item["error"]["section"], "2");
         assert_eq!(fs::read(dir.path().join(name)).unwrap(), wire.as_bytes());
     }
 }
@@ -1767,6 +1880,18 @@ fn directory_at_copy_name_is_described_as_an_existing_entry() {
         "{output}"
     );
     assert!(!output.contains("different file"), "{output}");
+
+    let result = invoke(root.path(), &["--format", "json", "--", "mail.eml"], None);
+    assert_eq!(result.status.code(), Some(1));
+    let records = events(&result.stdout);
+    let item = &records[1];
+    assert_eq!(item["outcome"], "refused");
+    assert_eq!(item["error"]["code"], "DESTINATION_EXISTS");
+    assert_eq!(item["publication"]["state"], "not_published");
+    assert_eq!(item["edit"]["copy_bytes"], GOLDEN.len());
+    assert_eq!(item["edit"]["note"]["entries"], 1);
+    assert!(item.get("copy_bytes").is_none());
+    assert!(root.path().join("mail.attachments-removed.eml").is_dir());
 }
 
 #[test]
@@ -1776,7 +1901,7 @@ fn depth_refusal_states_the_limit_once_and_keeps_the_remedy_before_exit() {
         (0..=eml_core::MAX_WALK_DEPTH).fold(root.path().join("deep"), |path, _| path.join("a"));
     fs::create_dir_all(&deep).unwrap();
     fs::write(deep.join("mail.eml"), INPUT).unwrap();
-    let result = invoke(root.path(), &["--dry-run", "--", "deep"], None);
+    let result = invoke(root.path(), &["--check", "--", "deep"], None);
     assert_eq!(result.status.code(), Some(1));
     let output = String::from_utf8(result.stdout).unwrap();
     assert_eq!(
@@ -1825,7 +1950,7 @@ fn explicit_save_root_overlap_is_directional_in_check_and_create() {
                 "Tree",
             ];
             if checking {
-                args.insert(0, "--dry-run");
+                args.insert(0, "--check");
             }
             let result = invoke(base, &args, None);
             let records = events(&result.stdout);
@@ -1841,7 +1966,7 @@ fn explicit_save_root_overlap_is_directional_in_check_and_create() {
                 assert_eq!(
                     items
                         .iter()
-                        .map(|item| item["status"].as_str().unwrap())
+                        .map(|item| item["outcome"].as_str().unwrap())
                         .collect::<Vec<_>>(),
                     [if checking { "planned" } else { "created" }; 2]
                 );

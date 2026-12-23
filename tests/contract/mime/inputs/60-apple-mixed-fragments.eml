@@ -1,0 +1,73 @@
+From: Anna Berzina <anna.berzina@example.com>
+Subject: Q4 report
+Date: Mon, 21 Dec 2026 10:14:22 +0200
+Message-Id: <ebcaecd2aa30eb24fb11c037@example.com>
+To: Janis Ozols <janis@example.net>
+X-Mailer: Apple Mail (2.3826.300.87.4.3)
+Mime-Version: 1.0 (Mac OS X Mail 16.0 \(3826.300.87.4.3\))
+Content-Type: multipart/alternative;
+	boundary="Apple-Mail=_625D1ED9-2217-E60A-F369-2C6B28573559"
+
+--Apple-Mail=_625D1ED9-2217-E60A-F369-2C6B28573559
+Content-Transfer-Encoding: 7bit
+Content-Type: text/plain;
+	charset=us-ascii
+
+Hello,
+
+Attached the report:
+
+and the raw data:
+
+Regards,
+Anna
+--Apple-Mail=_625D1ED9-2217-E60A-F369-2C6B28573559
+Content-Type: multipart/mixed;
+	boundary="Apple-Mail=_BE0A4F06-3F9C-8B45-C1EC-13A0A11B569F"
+
+--Apple-Mail=_BE0A4F06-3F9C-8B45-C1EC-13A0A11B569F
+Content-Transfer-Encoding: 7bit
+Content-Type: text/html;
+	charset=us-ascii
+
+<html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8"></head><body><div>Hello,</div><div><br></div><div>Attached the report:</div><div></div></body></html>
+--Apple-Mail=_BE0A4F06-3F9C-8B45-C1EC-13A0A11B569F
+Content-Disposition: inline;
+	filename=Q4-report.pdf
+Content-Type: application/pdf;
+	x-unix-mode=0644;
+	name="Q4-report.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjcKJeLjz9MK8oF2lDoqjjSIoO49FZNVMld6oURTTUC1PRDdkW9JOvXHDy5Hek6oxPOA
+2o4ZmTVO8DzQtiyBpctMfdkiMtvbVV6CIcSXTXQ85csDnnVapzk/LzUWdWNOiGMvieQeATTbRoEt
+82MUMHZF8kkV9DSij7kgFOh/zS8/7mQz66Y9KrwWQntD+WB8w3C5SjKuTN4N3u56MR3rd8wnbBHv
+xUcf79HKDVc+S+Yx3oqYjoG/banPpQtqX5oGkbz920GCMApKSLjdEvWx0NggpO7yQWgdlzwMd83H
+U09h10Fo4T0NZvuviJQbILJkPqKE/0NblzzctA==
+--Apple-Mail=_BE0A4F06-3F9C-8B45-C1EC-13A0A11B569F
+Content-Transfer-Encoding: 7bit
+Content-Type: text/html;
+	charset=us-ascii
+
+<html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8"></head><body><div></div><div>and the raw data:</div><div></div></body></html>
+--Apple-Mail=_BE0A4F06-3F9C-8B45-C1EC-13A0A11B569F
+Content-Disposition: attachment;
+	filename=raw-data.zip
+Content-Type: application/zip;
+	x-unix-mode=0644;
+	name="raw-data.zip"
+Content-Transfer-Encoding: base64
+
+UEsDBBQABgBucYMNozHLJsF/17ecmqxI1gSI0JNmLaeGRShL7/sOnqoCzPFKCwKXta9/62UhheH3
+S8N6ET6CSSjchFB/vgjtJqfgiCmsr2OH/I+HJg50K9SRfl4ykL/j+suFbt9fQvkuNBx+UvrjBlJ2
+JSvKUP38IhqIFa/3C5vC+t97TAJpO4TdTYRWiC9w4OWb988P2MlBUt8ULIj9encz2gMFqbzUM7L4
+9D8UBdKpmacXhxB836Z2kshqWEUogtZv2WvCwuH/zrcF6PtsdI9H2pT6iD6xIHhK3Xb0GuFNjDV+
+7P8zwMxrAj6eFDyl2V4szVPCxKynJ+uioYu4YA==
+--Apple-Mail=_BE0A4F06-3F9C-8B45-C1EC-13A0A11B569F
+Content-Transfer-Encoding: 7bit
+Content-Type: text/html;
+	charset=us-ascii
+
+<html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8"></head><body><div></div><div><br></div><div>Regards,<br>Anna</div></body></html>
+--Apple-Mail=_BE0A4F06-3F9C-8B45-C1EC-13A0A11B569F--
+--Apple-Mail=_625D1ED9-2217-E60A-F369-2C6B28573559--

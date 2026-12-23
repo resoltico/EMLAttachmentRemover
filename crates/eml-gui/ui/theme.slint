@@ -48,11 +48,13 @@ export global Theme {
     out property <length> empty-padding: 32px;
 
     out property <length> diagnostic-height: 100px;
+    out property <length> batch-diagnostic-height: 48px;
     out property <color> clear: transparent;
     out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
     out property <color> surface: dark ? #1e1e21 : #ffffff;
     out property <color> raised: dark ? #2c2c30 : #f6f6f7;
     out property <color> border: dark ? #505058 : #c0c0c8;
+    out property <color> control-border: dark ? #8b8b98 : #73737e;
     out property <color> text: dark ? #f2f2f4 : #202024;
     out property <color> muted: dark ? #b0b0b8 : #60606a;
     out property <color> accent: dark ? #90b8ff : #155ac9;

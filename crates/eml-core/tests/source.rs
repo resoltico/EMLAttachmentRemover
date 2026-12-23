@@ -158,7 +158,7 @@ fn actual_eof_at_raw_limit_is_admitted_but_one_byte_more_is_refused() {
                 panic!("expected no change")
             };
             assert_eq!(facts.source_bytes, MAX_MESSAGE_BYTES as u64);
-            assert!(facts.retention.opaque_root);
+            assert_eq!(facts.retention, eml_core::Retention::default());
         } else {
             let error = failure(result);
             assert_eq!(error.code(), ErrorCode::LimitExceeded);

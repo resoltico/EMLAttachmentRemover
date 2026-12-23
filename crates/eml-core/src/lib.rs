@@ -1,38 +1,46 @@
 //! Reusable native EML collection, preparation, execution and outcome policy.
 #![deny(unsafe_code)]
 
+/// Pure selection, batch transitions, and run observations.
 #[cfg(any(unix, windows))]
-mod binding;
+pub mod batch;
 #[cfg(any(unix, windows))]
 mod collection;
 #[cfg(any(unix, windows))]
 mod destination;
 #[cfg(any(unix, windows))]
-mod existing;
+mod existing_copy;
+#[cfg(any(unix, windows))]
+mod item_record;
 #[cfg(any(unix, windows))]
 mod outcome;
 #[cfg(any(unix, windows))]
-mod settled;
+mod save_folder;
 #[cfg(any(unix, windows))]
-pub use settled::{CopyAvailability, CopyPreview, SettledItem, save_folder_unavailable};
+pub use item_record::{CopyAvailability, CopyPreview, SettledItem, save_folder_unavailable};
 #[cfg(any(unix, windows))]
 mod run;
 #[cfg(any(unix, windows))]
-pub use existing::{
+mod session;
+#[cfg(any(unix, windows))]
+pub use existing_copy::{
     ComparedExisting, ExistingComparisonError, ExistingComparisonFailure, compare_existing,
 };
 #[cfg(any(unix, windows))]
 pub use outcome::{
     AddressState, Counts, CreatedCopy, DeliveryFailure, DeliveryPhase, Event, EventSink,
-    ExistingCopy, ExistingObservation, FailureEffect, ItemEvent, ItemFailure, ItemResult,
+    ExistingCopy, ExistingObservation, FailureEffect, ItemEvent, ItemFailure, ItemOutcome,
     KnownSource, MAX_NAMESPACE_EDGES, MessageMetadata, NamespaceObservation, NoChange, PlanAction,
-    PlannedCopy, PublishedCopy, ReportPath, RunOutcome, RunResult, RunStart, UnknownPublication,
+    PlannedCopy, ProblemClass, PublishedCopy, ReportPath, RunOutcome, RunResult, RunStart,
+    UnknownPublication,
 };
 #[cfg(any(unix, windows))]
 pub use run::{
-    GuardedRun, MAX_REMOVAL_ENTRIES, MAX_REMOVAL_METADATA_BYTES, ReviewedPlan, check_review,
-    dry_run, preview, run, run_reviewed,
+    GuardedRun, MAX_REMOVAL_ENTRIES, MAX_REMOVAL_METADATA_BYTES, ReviewedPlan, check, check_review,
+    preview, run, run_reviewed,
 };
+#[cfg(any(unix, windows))]
+pub use session::{Session, SessionRequest, SessionResult};
 #[cfg(any(unix, windows))]
 mod failure;
 #[cfg(any(unix, windows))]
@@ -40,7 +48,7 @@ pub use crate::fs::{CleanupReceipt, CleanupState, Identity, SyncMethod, SyncRece
 #[cfg(any(unix, windows))]
 pub use destination::{
     DestinationInfo, DestinationObservation, DestinationPlan, DestinationPlanState,
-    DestinationRecord, plan_destinations,
+    DestinationRecord, ResidualFile, Residue, plan_destinations,
 };
 #[cfg(any(unix, windows))]
 pub use failure::{NativeDiagnostic, OperationFailure, report_cleanup_failure};
@@ -73,14 +81,15 @@ pub use request::{
 #[cfg(any(unix, windows))]
 pub use source::{PreparedSource, SourcePreparation, SourcePreparationError, prepare_source};
 
+pub mod catalog;
 pub mod display;
 pub mod product;
 /// Pure domain qualification shared by execution and report consumers.
 pub mod qualification;
-pub mod vocabulary;
 pub use eml_message::{
-    Filename, MAX_MESSAGE_BYTES, MAX_MESSAGE_PARTS, Preparation, PreparationError, PreparedMessage,
-    Refusal, RemovalReason, RemovedPart, Retention, RunControl, prepare_message,
+    Filename, KeepReason, KeptPart, MAX_MESSAGE_BYTES, MAX_MESSAGE_PARTS, NoteFacts, Preparation,
+    PreparationError, PreparedMessage, Refusal, RemovalReason, RemovedPart, Retention, RunControl,
+    prepare_message,
 };
 pub(crate) fn error(kind: Refusal, detail: &'static str) -> PreparationError {
     PreparationError::Refused {

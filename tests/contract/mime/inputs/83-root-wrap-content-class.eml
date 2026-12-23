@@ -1,0 +1,35 @@
+From: a@example.test
+Subject: Meeting
+Content-Class: urn:content-classes:calendarmessage
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="R"
+
+--R
+Content-Type: multipart/alternative; boundary="A"
+
+--A
+Content-Type: text/plain
+
+meet
+--A
+Content-Type: text/html
+
+<p>meet</p>
+--A
+Content-Type: text/calendar; method=REQUEST
+
+BEGIN:VCALENDAR
+METHOD:REQUEST
+BEGIN:VEVENT
+UID:p@x
+END:VEVENT
+END:VCALENDAR
+--A--
+
+--R
+Content-Type: application/pdf; name="agenda.pdf"
+Content-Disposition: attachment; filename="agenda.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJVBERi0xLjQgcHJvYmUgJQ==
+--R--

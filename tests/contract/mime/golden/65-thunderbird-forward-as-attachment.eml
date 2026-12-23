@@ -1,0 +1,52 @@
+Content-Type: multipart/mixed; boundary="------------zUsi5LZECNwu4Dibh2u7AkWm"
+Message-ID: <0cd47fb520f04426c629223b@example.org>
+Date: Mon, 21 Dec 2026 12:01:33 +0200
+MIME-Version: 1.0
+User-Agent: Mozilla Thunderbird
+Content-Language: en-US
+To: Janis Ozols <janis@example.net>
+From: Karlis Berzins <karlis@example.org>
+Subject: Fwd: Invoice and photo
+
+This is a multi-part message in MIME format.
+--------------zUsi5LZECNwu4Dibh2u7AkWm
+Content-Type: text/plain; charset=UTF-8; format=flowed
+Content-Transfer-Encoding: 7bit
+
+Forwarding the original with its attachments.
+--------------zUsi5LZECNwu4Dibh2u7AkWm
+Content-Type: message/rfc822; charset=UTF-8; name="Invoice and photo.eml"
+Content-Disposition: attachment; filename="Invoice and photo.eml"
+
+MIME-Version: 1.0
+From: Liga Kalnina <liga.kalnina@gmail.com>
+Date: Mon, 21 Dec 2026 11:20:05 +0200
+Message-ID: <CAJ14739264cdd13f39ac3fe18ae7a7b2@mail.gmail.com>
+Subject: Invoice and photo
+To: Janis Ozols <janis@example.net>
+Content-Type: multipart/mixed; boundary="0000000000000ad90b0b864d6f07"
+
+--0000000000000ad90b0b864d6f07
+Content-Type: multipart/alternative; boundary="000000000000d78b87ea50596eca"
+
+--000000000000d78b87ea50596eca
+Content-Type: text/plain; charset="UTF-8"
+
+Original text with the details.
+--000000000000d78b87ea50596eca
+Content-Type: text/html; charset="UTF-8"
+
+<div dir="ltr">Original text with the details.</div>
+--000000000000d78b87ea50596eca--
+--0000000000000ad90b0b864d6f07--
+--------------zUsi5LZECNwu4Dibh2u7AkWm
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:a458931483316645a505b988e5035d2e2fcee6ab9ab8c536f39eeb119b864079  256  application/pdf  inner-invoice.pdf
+- sha256:c7bf6e2040bdd6e3bf52eeba1a12f2db4c3cab06272be087db6b8f11bd078250  256  image/jpeg  inner-photo.jpg
+--------------zUsi5LZECNwu4Dibh2u7AkWm--

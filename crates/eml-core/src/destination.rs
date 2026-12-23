@@ -1,4 +1,5 @@
 //! Frozen read-only destination layout, naming and reservations. No MIME or writes.
+mod residue;
 use crate::fs::{BoundDirectory, EntryKind, EntryObservation, Identity};
 use crate::{
     CollectedObservation, CollectedSources, CollectionState, ErrorCode, ErrorPhase,
@@ -8,12 +9,15 @@ use crate::{
     request::{native_bytes, validate_native_path},
     selection::{SelectionError, WorkingContext, append},
 };
+use residue::ResidueScan;
+pub use residue::{ResidualFile, Residue};
 use std::{
     collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
     io,
     path::{Component, Path, PathBuf},
 };
+use unicode_normalization::UnicodeNormalization;
 
 /// Structural planning outcome, separate from discovery and terminal item results.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +122,9 @@ pub struct DestinationPlan<'a> {
     path_bytes: usize,
     error: Option<OperationFailure>,
     labels: HashMap<usize, Option<OsString>>,
+    residue: Vec<Residue>,
+    mirrors_into_source_tree: bool,
+    possible_copy_aliases: bool,
 }
 impl DestinationPlan<'_> {
     /// Original collection state/completeness/errors, preserved through planning.
@@ -137,6 +144,19 @@ impl DestinationPlan<'_> {
             &info.route,
             info.basename(),
         ))
+    }
+    /// Temporary files found by the read-only scan of planned copy folders.
+    pub fn residue(&self) -> &[Residue] {
+        &self.residue
+    }
+    /// An ancestor save folder places some planned copies inside the selection.
+    pub fn mirrors_into_source_tree(&self) -> bool {
+        self.mirrors_into_source_tree
+    }
+    /// Distinct planned names share a portable case-folded NFC spelling.
+    /// A preview notice, without authority over native publication.
+    pub fn possible_copy_aliases(&self) -> bool {
+        self.possible_copy_aliases
     }
     /// Authoritative structural outcome; Complete still is not MIME verification.
     pub fn state(&self) -> DestinationPlanState {
@@ -161,6 +181,8 @@ enum Parent {
 struct Reservations {
     edges: HashMap<(Parent, OsString), usize>,
     claims: Vec<Claims>,
+    notice_spellings: HashMap<(Parent, OsString), OsString>,
+    possible_copy_aliases: bool,
 }
 #[derive(Default)]
 struct Claims {
@@ -172,7 +194,7 @@ struct Claims {
 impl Reservations {
     // Intern each missing edge once. A mirror shared by many rows must not
     // cause repeated scans of that group for each descendant.
-    fn reserve(&mut self, index: usize, info: &DestinationInfo) {
+    fn reserve(&mut self, index: usize, info: &DestinationInfo, check: bool) {
         let mut parent = info
             .existing_prefix
             .first()
@@ -191,6 +213,17 @@ impl Reservations {
             claims.merged |= claims.owner.get_or_insert(*owner) != owner;
             parent = next.map_or(Parent::Missing(edge), Parent::Bound);
         }
+        if check && !self.possible_copy_aliases {
+            let name = info.basename();
+            let spellings = (parent, notice_key(name));
+            let previous = self
+                .notice_spellings
+                .entry(spellings)
+                .or_insert_with(|| name.to_owned());
+            self.possible_copy_aliases = previous.as_os_str() != name;
+        }
+        // The folded edge only detects clashes between a file and an output
+        // mirror. File-versus-file publication is decided by the native edge.
         let edge = match info.observation {
             DestinationObservation::Present(entry) => {
                 self.edge((Parent::Bound(entry.identity), OsString::new()))
@@ -206,14 +239,30 @@ impl Reservations {
         })
     }
 }
+fn notice_key(name: &OsStr) -> OsString {
+    name.to_str().map_or_else(
+        || name.to_ascii_lowercase(),
+        |name| {
+            name.nfc()
+                .map(|character| {
+                    unicode_case_mapping::case_folded(character)
+                        .and_then(|folded| char::from_u32(folded.get()))
+                        .unwrap_or(character)
+                })
+                .nfc()
+                .collect::<String>()
+                .into()
+        },
+    )
+}
 struct PlanningFailure {
-    error: OperationFailure,
+    error: Box<OperationFailure>,
     blocker: Option<Identity>,
 }
 impl From<OperationFailure> for PlanningFailure {
     fn from(error: OperationFailure) -> Self {
         Self {
-            error,
+            error: Box::new(error),
             blocker: None,
         }
     }
@@ -266,6 +315,9 @@ pub(super) fn plan_edits<'a>(
         path_bytes,
         error: None,
         labels: HashMap::new(),
+        residue: Vec::new(),
+        mirrors_into_source_tree: false,
+        possible_copy_aliases: false,
     };
     if control.is_stopped() {
         result.state = DestinationPlanState::Interrupted;
@@ -277,6 +329,7 @@ pub(super) fn plan_edits<'a>(
     }
     let source_entries = SourceReservations::new(&result.sources);
     let mut reservations = Reservations::default();
+    let mut residue_scan = ResidueScan::default();
     let mut blocked: HashMap<Identity, Vec<usize>> = HashMap::new();
     for index in 0..result.records.len() {
         if control.is_stopped() {
@@ -296,6 +349,7 @@ pub(super) fn plan_edits<'a>(
                 control,
                 &mut result.labels,
                 observe_leaf,
+                &mut residue_scan,
             )
         };
         match planned {
@@ -318,7 +372,7 @@ pub(super) fn plan_edits<'a>(
                 if let Some(identity) = error.blocker {
                     blocked.entry(identity).or_default().push(index);
                 }
-                result.records[index] = DestinationRecord(Row::Failed(error.error));
+                result.records[index] = DestinationRecord(Row::Failed(*error.error));
             }
         }
     }
@@ -344,10 +398,7 @@ pub(super) fn plan_edits<'a>(
     }
     let mut shared_mirrors = HashSet::new();
     for claims in reservations.claims {
-        if claims.merged
-            || claims.files.len() > 1
-            || (!claims.files.is_empty() && !claims.mirrors.is_empty())
-        {
+        if claims.merged || (!claims.files.is_empty() && !claims.mirrors.is_empty()) {
             conflicts.extend(claims.files);
             if claims.merged {
                 shared_mirrors.extend(claims.mirrors.iter().copied());
@@ -373,6 +424,8 @@ pub(super) fn plan_edits<'a>(
     if control.is_stopped() {
         result.state = DestinationPlanState::Interrupted;
     }
+    result.residue = residue_scan.take_records();
+    result.possible_copy_aliases = reservations.possible_copy_aliases;
     result
 }
 impl DestinationPlan<'_> {
@@ -419,7 +472,17 @@ impl DestinationPlan<'_> {
         }
         // Keep valid keys even if inspection/binding rejected the item.
         // All contenders become collisions in a separate complete pass.
-        reservations.reserve(index, &info);
+        if matches!(self.sources.request.output, OutputLocation::Directory(_)) {
+            self.mirrors_into_source_tree |= info
+                .existing_prefix
+                .iter()
+                .any(|id| self.sources.observed_directories.contains(id));
+        }
+        reservations.reserve(
+            index,
+            &info,
+            self.sources.request.mode == crate::RunMode::Check,
+        );
         // Presence is an observation, never inferred from failure=None.
         if let DestinationObservation::Present(observed) = info.observation
             && observed.kind != EntryKind::File
@@ -731,11 +794,21 @@ fn mirror_name(name: &OsStr) -> Result<OsString, OperationFailure> {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
-        if crate::fs::reserved(&name.encode_wide().collect::<Vec<_>>()).map_err(|e| {
+        let units = name.encode_wide().collect::<Vec<_>>();
+        let device = crate::fs::reserved(&units).map_err(|e| {
             native_failure(ErrorPhase::Admission, "Mirror name could not be checked", e)
-        })? {
-            let mut escaped = OsString::from("_");
+        })?;
+        let terminal = units.last().is_some_and(|unit| matches!(*unit, 32 | 46));
+        if device || terminal {
+            let mut escaped = if device {
+                OsString::from("_")
+            } else {
+                OsString::new()
+            };
             escaped.push(name);
+            if terminal {
+                escaped.push("_");
+            }
             return Ok(escaped);
         }
     }
@@ -773,10 +846,7 @@ fn plan_unavailable(
     let route = mirrored_route(sources, index, labels)?;
     validate_mirrors(&route, 255)?;
     let basename = copy_basename(
-        source
-            .native_path()
-            .file_name()
-            .expect("collected filename"),
+        sources.source_basename(index).expect("collected filename"),
         255,
     )
     .map_err(|e| {
@@ -809,6 +879,7 @@ fn plan_one(
     control: &RunControl,
     labels: &mut HashMap<usize, Option<OsString>>,
     observe_leaf: bool,
+    residue: &mut ResidueScan,
 ) -> Result<(DestinationInfo, PathBuf, Option<OperationFailure>), PlanningFailure> {
     checkpoint(control)?;
     let item = &sources.items()[index];
@@ -848,6 +919,9 @@ fn plan_one(
         inspect_mirrored_route(base, &components, control, BoundDirectory::open_child)?;
     let mut failure = None;
     let directory = current.as_ref().unwrap_or(base);
+    if prefix.len() == components.len() + 1 {
+        residue.inspect(directory, control);
+    }
     let limit = directory.name_limit().map_err(|error| {
         native_failure(
             ErrorPhase::Admission,
@@ -856,7 +930,7 @@ fn plan_one(
         )
     })?;
     let basename = copy_basename(
-        item.native_path().file_name().ok_or_else(|| {
+        sources.source_basename(index).ok_or_else(|| {
             native_failure(
                 ErrorPhase::Admission,
                 "Source has no filename component",
@@ -1006,10 +1080,16 @@ fn inspect_mirrored_route(
             Ok(Some(observed)) => {
                 return Err(PlanningFailure {
                     blocker: Some(observed.identity),
-                    error: OperationFailure::new(
-                        ErrorCode::DestinationExists,
-                        ErrorPhase::Admission,
-                        "Mirrored parent is not an ordinary directory",
+                    error: Box::new(
+                        OperationFailure::new(
+                            ErrorCode::DestinationExists,
+                            ErrorPhase::Admission,
+                            "Mirrored parent is not an ordinary directory",
+                        )
+                        .for_blocked_mirror(
+                            directory.requested_path().join(name),
+                            matches!(observed.kind, EntryKind::Symlink | EntryKind::Reparse),
+                        ),
                     ),
                 });
             }
@@ -1209,6 +1289,17 @@ impl DestinationPlan<'_> {
             )
             .for_lost_save_folder(root.clone()));
         }
+        let ancestors = directory.ancestry(|| Ok(())).map_err(|error| {
+            crate::collection::output_separation_error(&self.sources.request.output, error)
+        })?;
+        if ancestors
+            .iter()
+            .any(|id| self.sources.observed_directories.contains(id))
+        {
+            return Err(crate::collection::output_overlap(
+                &self.sources.request.output,
+            ));
+        }
         Ok(directory)
     }
 
@@ -1301,6 +1392,7 @@ fn check_parent_assumption(
     info: &DestinationInfo,
 ) -> Result<(), OperationFailure> {
     if info.closest_parent() == Some(current.identity())
+        && !info.route.as_os_str().is_empty()
         && current.name_comparison() != info.name_comparison
     {
         return Err(OperationFailure::new(
@@ -1345,7 +1437,7 @@ mod execution_tests {
         let request = crate::RunRequest::from_absolute(
             vec![inbox, explicit],
             OutputLocation::Directory(out.clone()),
-            crate::RunMode::DryRun,
+            crate::RunMode::Check,
         )
         .unwrap();
         let control = RunControl::default();
@@ -1388,7 +1480,7 @@ mod execution_tests {
             let request = crate::RunRequest::from_absolute(
                 vec![source.clone()],
                 OutputLocation::Directory(destination.clone()),
-                crate::RunMode::DryRun,
+                crate::RunMode::Check,
             )
             .unwrap();
             let plan = plan_destinations(
@@ -1554,12 +1646,12 @@ mod execution_tests {
         assert!(inspected.complete);
         let moved = root.path().join("previous-mirror");
         std::fs::rename(&mirror, &moved).unwrap();
-        let failure = crate::binding::DestinationBinding::acquire(
+        let failure = crate::save_folder::DestinationBinding::acquire(
             &plan,
             0,
             &inspected,
             &control,
-            &mut crate::binding::PublicationDirectories::default(),
+            &mut crate::save_folder::PublicationDirectories::default(),
         )
         .err()
         .expect("A frozen mirror cannot be recreated");
@@ -1671,7 +1763,7 @@ mod reservation_tests {
         let request = crate::RunRequest::from_absolute(
             vec![source],
             OutputLocation::BesideSource,
-            crate::RunMode::DryRun,
+            crate::RunMode::Check,
         )
         .unwrap();
         let control = RunControl::default();
@@ -1679,8 +1771,15 @@ mod reservation_tests {
             let sources = crate::collect_sources(&request, &control).unwrap();
             let source_entries = SourceReservations::new(&sources);
             let mut plan = plan_with_leaf_observation(sources, &control, false);
-            let proposed = plan_one(plan.sources(), 0, &control, &mut HashMap::new(), false)
-                .unwrap_or_else(|_| panic!("Expected a reserved destination"));
+            let proposed = plan_one(
+                plan.sources(),
+                0,
+                &control,
+                &mut HashMap::new(),
+                false,
+                &mut ResidueScan::default(),
+            )
+            .unwrap_or_else(|_| panic!("Expected a reserved destination"));
             let charge = native_bytes(&proposed.0.native).max(native_bytes(&proposed.1));
             let bound = crate::MAX_COLLECTED_PATH_BYTES;
             plan.path_bytes = bound - charge + extra;
@@ -1714,7 +1813,7 @@ mod reservation_tests {
         let request = crate::RunRequest::from_absolute(
             vec![source],
             OutputLocation::BesideSource,
-            crate::RunMode::DryRun,
+            crate::RunMode::Check,
         )
         .unwrap();
         let control = RunControl::default();
@@ -1728,7 +1827,7 @@ mod reservation_tests {
             panic!("expected existing output");
         };
         let mut claims = Reservations::default();
-        claims.reserve(0, info);
+        claims.reserve(0, info, false);
         assert!(
             claims
                 .edges

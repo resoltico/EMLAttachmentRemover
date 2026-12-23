@@ -32,6 +32,11 @@ pub(crate) use windows::path::{PathRefusal, reserved};
 // Staging writes and verification use the same work bound between checkpoints.
 const STAGING_BLOCK_BYTES: usize = 64 * 1024;
 
+#[cfg(windows)]
+pub(crate) fn rename_status(error: &io::Error) -> Option<(i32, u32)> {
+    backend::rename_status(error)
+}
+
 /// A signature failure after qualification cannot hide a directory edge.
 pub(crate) enum InspectionFailure {
     Unknown(io::Error),
@@ -273,6 +278,26 @@ impl BoundDirectory {
     pub fn requested_path(&self) -> &Path {
         &self.path
     }
+    pub(crate) fn ancestry(
+        &self,
+        mut checkpoint: impl FnMut() -> io::Result<()>,
+    ) -> io::Result<Vec<Identity>> {
+        let mut identities = vec![self.identity];
+        let mut current = None;
+        for _ in 0..crate::MAX_PATH_UNITS {
+            checkpoint()?;
+            let Some(parent) = backend::parent_directory(current.as_ref().unwrap_or(&self.inner))?
+            else {
+                return Ok(identities);
+            };
+            identities.push(backend::directory_identity(&parent)?);
+            current = Some(parent);
+        }
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Directory ancestry exceeds the native path bound",
+        ))
+    }
     /// Check the held object's type and identity before mutation.
     pub fn check_binding(&self) -> io::Result<()> {
         if backend::directory_identity(&self.inner)? == self.identity {
@@ -478,6 +503,12 @@ impl BoundDirectory {
             let result = file.sync_all();
             sync = Some(sync_receipt(&result, false));
             result?;
+            #[cfg(target_os = "macos")]
+            {
+                let (receipt, result) = backend::strong_file_sync(&file);
+                sync = Some(receipt);
+                result?;
+            }
             Ok(())
         })();
         if let Err(error) = result {
@@ -623,6 +654,10 @@ impl BoundFile {
     /// Captured source/existing-file signature.
     pub fn initial_signature(&self) -> FileSignature {
         self.initial
+    }
+    #[cfg(windows)]
+    pub(crate) fn native_entry_name(&self) -> io::Result<OsString> {
+        backend::native_entry_name(&self.file)
     }
     /// Current held-file signature.
     pub fn current_signature(&self) -> Result<FileSignature, BoundFileError> {
@@ -908,15 +943,28 @@ fn identity_gets_the_volume_from_both_platforms() {
         FilesystemIdentity::Windows(74)
     );
 }
+const STAGING_PREFIX: &str = ".emlattachmentremover-";
+const STAGING_SUFFIX: &str = ".tmp";
+const STAGING_NONCE_BYTES: usize = 16;
+
+pub(crate) fn staging_name(name: &OsStr) -> bool {
+    name.as_encoded_bytes()
+        .strip_prefix(STAGING_PREFIX.as_bytes())
+        .and_then(|tail| tail.strip_suffix(STAGING_SUFFIX.as_bytes()))
+        .is_some_and(|id| {
+            id.len() == 2 * STAGING_NONCE_BYTES && id.iter().all(u8::is_ascii_hexdigit)
+        })
+}
+
 fn random_name() -> io::Result<OsString> {
     use std::fmt::Write;
-    let mut random = [0; 16];
+    let mut random = [0; STAGING_NONCE_BYTES];
     getrandom::fill(&mut random).map_err(io::Error::other)?;
-    let mut name = String::from(".emlattachmentremover-");
+    let mut name = String::from(STAGING_PREFIX);
     for byte in random {
         write!(name, "{byte:02x}").expect("String write");
     }
-    name.push_str(".tmp");
+    name.push_str(STAGING_SUFFIX);
     Ok(name.into())
 }
 fn sync_receipt(result: &io::Result<()>, namespace: bool) -> SyncReceipt {

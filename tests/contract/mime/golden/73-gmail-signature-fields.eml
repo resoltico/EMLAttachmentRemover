@@ -1,0 +1,35 @@
+Delivered-To: janis@example.net
+Received: by 2002:a05:6a10:9e4c:b0:5c1:2b3a:1f4e with SMTP id x12csp1234567pxb;
+        Mon, 21 Dec 2026 01:20:07 -0800 (PST)
+MIME-Version: 1.0
+From: Liga Kalnina <liga.kalnina@gmail.com>
+Date: Mon, 21 Dec 2026 11:20:05 +0200
+Message-ID: <CAJa22f94192cf6eeaa4476784114e6d0@mail.gmail.com>
+Subject: Sign-off
+To: Janis Ozols <janis@example.net>
+Content-Type: multipart/mixed; boundary="0000000000004b22dff28737456f"
+
+--0000000000004b22dff28737456f
+Content-Type: multipart/alternative; boundary="0000000000007f15538e7f0ba4a2"
+
+--0000000000007f15538e7f0ba4a2
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Signed off.
+--0000000000007f15538e7f0ba4a2
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<div dir=3D"ltr">Signed off.</div>
+--0000000000007f15538e7f0ba4a2--
+--0000000000004b22dff28737456f
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:a35e5383e75069d78f239c4fc030173e8df13a2969985c1841efd2c20e5731d6  256  application/pdf  signoff.pdf
+--0000000000004b22dff28737456f--

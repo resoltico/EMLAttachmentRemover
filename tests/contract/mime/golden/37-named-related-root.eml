@@ -1,0 +1,23 @@
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="eml-ar-a01888cb2b01599457ca7460aef5ea0b"
+
+--eml-ar-a01888cb2b01599457ca7460aef5ea0b
+Content-Type: multipart/related; boundary=R; start="<root>"
+
+--R
+Content-Type: text/html; name="root.html"
+Content-ID: <root>
+
+<p>related root</p>
+--R--
+
+--eml-ar-a01888cb2b01599457ca7460aef5ea0b
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:44cdf76571046b5662501d9a2779cc73055d4c5f2f29dc01981d58c2d29710ae  16  text/plain  resource.txt
+--eml-ar-a01888cb2b01599457ca7460aef5ea0b--

@@ -55,26 +55,26 @@ counting its entries again against the directory walk limit.
   disjoint save folder to keep copies outside the selection. Choosing an
   ancestor can mirror copies back into the selected tree.
 
-A copy uses `<stem>.attachments-removed.eml`. The tool shortens the stem as
-needed for the filesystem’s filename limit. Conflicts are refused without
-choosing alternate names. Identical existing copies are verified read-only,
-and differing files are left intact. The tool refuses aliases
-to source files.
+A copy uses `<stem>.attachments-removed.eml`. When the stem exceeds the
+filesystem’s filename limit, the shortened stem ends in `~` and eight
+hexadecimal digits from the SHA-256 of the full stem. Identical existing
+copies are verified read-only. Copies with different bytes and destinations
+that alias an original are refused.
 
-Check and Create refuse all contenders for the same planned copy or mirror
-name. Missing folders use the naming rule of their closest existing parent.
-Windows compares names without regard to case unless the folder reports that
-it is case-sensitive. On case-insensitive APFS, the comparison can group
-compatibility spellings such as `alpha.eml` and `ᴬlpha.eml` that could coexist.
-Existing entries are compared by native identity.
+Check displays the exact planned spelling and can report possible aliases
+when two names differ only by Unicode simple case folding or canonical
+normalization. During Create, the filesystem decides whether those names can
+coexist. For an unoccupied destination, the first contender in run order can
+save its copy. A later contender that reaches that published copy is refused
+with its name. Existing outputs and originals remain intact.
 
-Where the naming rule is unknown, Check compares exact spellings and can
-miss a clash. If two routes reach the same entry during Create, the first
-copy can be saved and the second is refused. No existing copy is overwritten,
-and two selected source folders cannot merge into one mirror during the run.
-In case-folding directories on Linux, Check groups ASCII case variants.
-It can miss Unicode case aliases for names that do not exist yet. Create
-catches those clashes when the names resolve to the same entry.
+Two selected source folders cannot share a mirror in one run. Missing mirror
+folders use their closest existing parent’s naming comparison. Existing mirror
+folders and conflicting existing outputs are checked by native identity.
+
+On macOS, FAT32 and exFAT cannot serve as Create destinations because they lack
+the no-replace rename primitive. They can still hold the originals when the save
+folder is on a supported filesystem.
 
 ## Limits
 

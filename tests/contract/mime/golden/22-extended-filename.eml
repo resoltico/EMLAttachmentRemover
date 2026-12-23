@@ -1,0 +1,15 @@
+Content-Type: multipart/mixed; boundary=B
+
+--B
+
+body
+--B
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309  5  text/plain  café.txt
+--B--

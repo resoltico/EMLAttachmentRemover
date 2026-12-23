@@ -34,13 +34,12 @@ fn literal_mirrors_and_copy_names_cannot_merge_with_ordinary_names() {
     assert_eq!(plan.records().len(), 5);
     for row in plan.records() {
         let path = row.destination().unwrap().native_path();
-        if path.ends_with("good.attachments-removed.eml") {
+        if path.ends_with("good.attachments-removed.eml")
+            || path.ends_with("_CON.attachments-removed.eml")
+        {
             assert!(row.failure().is_none());
         } else {
-            assert!(
-                path.ends_with("_CON.attachments-removed.eml")
-                    || path.parent().unwrap().ends_with("_AUX")
-            );
+            assert!(path.parent().unwrap().ends_with("_AUX"));
             assert_eq!(
                 row.failure().unwrap().code(),
                 ErrorCode::DestinationCollision
@@ -56,7 +55,7 @@ fn request(root: &Path, paths: &[&str], output: Option<&str>) -> RunRequest {
         output: output.map_or(OutputLocation::BesideSource, |path| {
             OutputLocation::Directory(PathBuf::from(path))
         }),
-        mode: RunMode::DryRun,
+        mode: RunMode::Check,
     }
 }
 
@@ -237,7 +236,7 @@ fn selected_reserved_names_and_hardlink_identities_protect_sources() {
 }
 
 #[test]
-fn truncated_copy_names_collide_without_counter_or_hash_retries() {
+fn shortened_copy_names_use_their_full_stems_for_distinct_hashes() {
     let root = scratch();
     fs::create_dir(root.path().join("out")).unwrap();
     let a = format!("{}A.eml", "x".repeat(250));
@@ -251,12 +250,13 @@ fn truncated_copy_names_collide_without_counter_or_hash_retries() {
     );
     assert_eq!(plan.state(), DestinationPlanState::Complete);
     for record in plan.records() {
-        assert_eq!(
-            record.failure().unwrap().code(),
-            ErrorCode::DestinationCollision
-        );
+        assert!(record.failure().is_none());
+        let basename = record.destination().unwrap().basename().as_encoded_bytes();
+        assert_eq!(basename.len(), 255);
+        assert_eq!(basename[222], b'~');
+        assert!(basename[223..231].iter().all(u8::is_ascii_hexdigit));
     }
-    assert_eq!(
+    assert_ne!(
         plan.records()[0].destination().unwrap().basename(),
         plan.records()[1].destination().unwrap().basename()
     );
@@ -285,15 +285,15 @@ fn planning_stop_retains_all_sources_and_completed_discovery_without_planning_ro
 }
 
 #[test]
-fn explicit_refusals_and_unknown_roots_keep_their_native_failures_through_planning() {
+fn explicit_path_refusals_keep_their_native_failures_through_planning() {
     let root = scratch();
     fs::write(root.path().join("good.eml"), b"owned source").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink("loop.eml", root.path().join("loop.eml")).unwrap();
-    for (name, complete, native_code) in [
-        ("missing.eml", true, 2),
+    for (name, native_code) in [
+        ("missing.eml", 2),
         #[cfg(unix)]
-        ("loop.eml", false, rustix::io::Errno::LOOP.raw_os_error()),
+        ("loop.eml", rustix::io::Errno::LOOP.raw_os_error()),
     ] {
         let req = request(root.path(), &[name, "good.eml"], None);
         for stopped in [false, true] {
@@ -303,17 +303,14 @@ fn explicit_refusals_and_unknown_roots_keep_their_native_failures_through_planni
                 control.request_stop();
             }
             let plan = plan_destinations(sources, &control);
-            assert_eq!(plan.sources().collection_complete(), complete);
-            assert_eq!(
-                plan.sources().run_error().map(|error| error.code()),
-                (!complete).then_some(ErrorCode::InputAdmissionFailed)
-            );
+            assert!(plan.sources().collection_complete());
+            assert!(plan.sources().run_error().is_none());
             assert_eq!(
                 plan.state(),
-                match (stopped, complete) {
-                    (true, _) => DestinationPlanState::Interrupted,
-                    (false, true) => DestinationPlanState::Complete,
-                    (false, false) => DestinationPlanState::CollectionBlocked,
+                if stopped {
+                    DestinationPlanState::Interrupted
+                } else {
+                    DestinationPlanState::Complete
                 }
             );
             assert_eq!(plan.records().len(), 2);
@@ -327,11 +324,23 @@ fn explicit_refusals_and_unknown_roots_keep_their_native_failures_through_planni
                 Some(native_code)
             );
             let good = &plan.records()[1 - failed_index];
-            assert_eq!(good.destination().is_some(), complete && !stopped);
-            assert_eq!(good.is_unplanned(), !complete || stopped);
+            assert_eq!(good.destination().is_some(), !stopped);
+            assert_eq!(good.is_unplanned(), stopped);
         }
     }
     root.close().unwrap();
+}
+
+#[test]
+fn ancestor_save_folder_reports_mirroring_into_a_selected_tree() {
+    let root = scratch();
+    fs::create_dir(root.path().join("mail")).unwrap();
+    fs::write(root.path().join("mail/a.eml"), b"ordinary source").unwrap();
+    let req = request(root.path(), &["mail"], Some("."));
+    let control = RunControl::default();
+    let plan = plan_destinations(collect_sources(&req, &control).unwrap(), &control);
+    assert_eq!(plan.state(), DestinationPlanState::Complete);
+    assert!(plan.mirrors_into_source_tree());
 }
 
 #[test]
@@ -444,7 +453,7 @@ fn actual_combined_path_budget_retains_all_source_positions_and_only_admitted_de
         paths,
         working_directory: root.path().to_owned(),
         output: OutputLocation::Directory(out.into()),
-        mode: RunMode::DryRun,
+        mode: RunMode::Check,
     };
     assert!(req.validate_path_limits().is_ok());
     let sources = collect_sources(&req, &RunControl::default()).unwrap();
@@ -560,29 +569,30 @@ fn existing_hardlinked_outputs_refuse_all_contenders_without_changing_bytes() {
 }
 
 #[test]
-#[cfg(windows)]
-fn missing_case_variants_use_the_output_directory_not_the_input_directories() {
-    let root = scratch();
-    for dir in ["left", "right", "out"] {
-        fs::create_dir(root.path().join(dir)).unwrap();
-    }
-    let names = ["left/Letter.eml", "right/letter.eml"];
-    for name in names {
-        fs::write(root.path().join(name), b"source").unwrap();
-    }
-    let probe = root.path().join("out/Case");
-    fs::write(&probe, b"probe").unwrap();
-    let aliases = root.path().join("out/case").exists();
-    fs::remove_file(probe).unwrap();
-    let req = request(root.path(), &names, Some("out"));
-    let control = RunControl::default();
-    let plan = plan_destinations(collect_sources(&req, &control).unwrap(), &control);
-    assert_eq!(plan.records().len(), 2);
-    for record in plan.records() {
-        assert_eq!(
-            record.failure().map(|e| e.code()),
-            aliases.then_some(ErrorCode::DestinationCollision)
+fn portable_alias_notice_leaves_distinct_planned_basename_spellings_intact() {
+    for (first, second) in [("Letter", "letter"), ("Café", "Cafe\u{301}"), ("aΣ", "aς")] {
+        let root = scratch();
+        for dir in ["left", "right", "out"] {
+            fs::create_dir(root.path().join(dir)).unwrap();
+        }
+        let names = [format!("left/{first}.eml"), format!("right/{second}.eml")];
+        for name in &names {
+            fs::write(root.path().join(name), b"source").unwrap();
+        }
+        let req = request(root.path(), &[&names[0], &names[1]], Some("out"));
+        let control = RunControl::default();
+        let plan = plan_destinations(collect_sources(&req, &control).unwrap(), &control);
+        assert!(plan.possible_copy_aliases());
+        assert!(
+            plan.records()
+                .iter()
+                .all(|record| record.failure().is_none())
         );
+        assert_ne!(
+            plan.records()[0].destination().unwrap().basename(),
+            plan.records()[1].destination().unwrap().basename()
+        );
+        assert_eq!(fs::read_dir(root.path().join("out")).unwrap().count(), 0);
     }
 }
 
@@ -780,10 +790,10 @@ mod selected_output_links {
         let mut request = RunRequest::from_absolute(
             vec![input.clone()],
             OutputLocation::Directory(alias),
-            RunMode::DryRun,
+            RunMode::Check,
         )
         .unwrap();
-        for mode in [RunMode::DryRun, RunMode::Create] {
+        for mode in [RunMode::Check, RunMode::Create] {
             request.mode = mode;
             let result = eml_core::run(&request, &control, &mut BindingEvents::default()).unwrap();
             assert_eq!(result.result(), eml_core::RunResult::Success);
@@ -817,7 +827,7 @@ mod selected_output_links {
         let request = RunRequest::from_absolute(
             vec![input],
             OutputLocation::Directory(broken),
-            RunMode::DryRun,
+            RunMode::Check,
         )
         .unwrap();
         let mut sink = BindingEvents::default();

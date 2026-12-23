@@ -1,0 +1,29 @@
+protects = "The machine-readable delivery report stays after attachments are removed from the returned original."
+changed_from_v13 = "Outcome changes from no change to edited. Recursive policy changes the removed sections. Adds the deterministic removal note. Records why attachment-like content stays."
+outcome = "edited"
+anchor = "wrap"
+
+[[removed]]
+section = "3.2"
+content_type = "application/pdf"
+filename = "inner-invoice.pdf"
+encoded_bytes = 568
+decoded_bytes = 256
+reason = "attachment"
+
+[[removed]]
+section = "3.3"
+content_type = "image/jpeg"
+filename = "inner-photo.jpg"
+encoded_bytes = 559
+decoded_bytes = 256
+reason = "attachment"
+
+[[kept]]
+section = "2"
+content_type = "message/delivery-status"
+encoded_bytes = 191
+reason = "report"
+
+[warning]
+attachments_kept = false

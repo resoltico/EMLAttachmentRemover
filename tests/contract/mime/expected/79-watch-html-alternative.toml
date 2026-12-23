@@ -1,0 +1,5 @@
+protects = "The watch HTML alternative is retained as readable body text."
+outcome = "no_change"
+
+[warning]
+attachments_kept = false

@@ -1,0 +1,66 @@
+From: MAILER-DAEMON@mx.example.net (Mail Delivery System)
+To: janis@example.net
+Subject: Undelivered Mail Returned to Sender
+Date: Mon, 21 Dec 2026 10:20:00 +0200
+Message-Id: <e1ddb4a1d9262213cde96f2e@mx.example.net>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="eml-ar-2e43b7a7f633aff101d8e44da140d761"
+
+--eml-ar-2e43b7a7f633aff101d8e44da140d761
+Content-Type: multipart/report; report-type=delivery-status;
+	boundary="----=_Part_39983_1741986383.5531301328483"
+
+------=_Part_39983_1741986383.5531301328483
+Content-Description: Notification
+Content-Type: text/plain; charset=us-ascii
+
+This is the mail system at host mx.example.net.
+
+I'm sorry to have to inform you that your message could not be delivered.
+------=_Part_39983_1741986383.5531301328483
+Content-Description: Delivery report
+Content-Type: message/delivery-status
+
+Reporting-MTA: dns; mx.example.net
+
+Final-Recipient: rfc822; nobody@example.net
+Action: failed
+Status: 5.1.1
+------=_Part_39983_1741986383.5531301328483
+Content-Description: Undelivered Message
+Content-Type: message/rfc822
+
+MIME-Version: 1.0
+From: Liga Kalnina <liga.kalnina@gmail.com>
+Date: Mon, 21 Dec 2026 11:20:05 +0200
+Message-ID: <CAJ3d8e2347a87a87dcd2a529eef74866@mail.gmail.com>
+Subject: Original
+To: Janis Ozols <janis@example.net>
+Content-Type: multipart/mixed; boundary="0000000000002edadc93fece9fa0"
+
+--0000000000002edadc93fece9fa0
+Content-Type: multipart/alternative; boundary="0000000000009201e5529ab3309a"
+
+--0000000000009201e5529ab3309a
+Content-Type: text/plain; charset="UTF-8"
+
+Original text with the details.
+--0000000000009201e5529ab3309a
+Content-Type: text/html; charset="UTF-8"
+
+<div dir="ltr">Original text with the details.</div>
+--0000000000009201e5529ab3309a--
+--0000000000002edadc93fece9fa0--
+------=_Part_39983_1741986383.5531301328483--
+
+--eml-ar-2e43b7a7f633aff101d8e44da140d761
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:ea2e284933128383ae3455dc5fb4626c7aaeb90397c8267667bac207d27f1046  256  application/pdf  inner-invoice.pdf
+- sha256:1b60d297d246996d34cdbb6a48f891fb469507b64161643e82a6be250dfd9cfd  256  image/jpeg  inner-photo.jpg
+--eml-ar-2e43b7a7f633aff101d8e44da140d761--

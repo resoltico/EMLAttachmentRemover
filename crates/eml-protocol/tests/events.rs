@@ -57,7 +57,7 @@ fn replaced_destination_mirror_reports_a_wire_address_error_without_a_publicatio
     let request = RunRequest::from_absolute(
         vec![first, source],
         OutputLocation::Directory(output),
-        RunMode::DryRun,
+        RunMode::Check,
     )
     .unwrap();
     let mut sink = ReplaceMirror {
@@ -91,7 +91,7 @@ fn actual_no_change_check_matches_hand_authored_native_path_and_outcome() {
     let input = b"Content-Type: text/plain\r\n\r\nbody\r\n";
     assert_eq!(input.len(), 34);
     fs::write(root.path().join("a.eml"), input).unwrap();
-    let req = request(root.path(), RunMode::DryRun);
+    let req = request(root.path(), RunMode::Check);
     let mut sink = JsonSink::new(Vec::new());
     let outcome = run(&req, &RunControl::default(), &mut sink).unwrap();
     assert_eq!(outcome.result(), RunResult::Success);
@@ -148,7 +148,7 @@ fn actual_check_matches_both_hand_authored_plan_actions() {
     let source = root.path().join("a.eml");
     let copy = root.path().join("a.attachments-removed.eml");
     fs::write(&source, input).unwrap();
-    let req = request(root.path(), RunMode::DryRun);
+    let req = request(root.path(), RunMode::Check);
     for existing in [false, true] {
         if existing {
             fs::write(&copy, golden).unwrap();
@@ -217,14 +217,14 @@ fn actual_created_and_up_to_date_wire_fields_come_from_qualified_core_results() 
     let golden = include_bytes!("../../../tests/contract/mime/golden/01-gmail-attachment.eml");
     fs::write(root.path().join("a.eml"), input).unwrap();
     let req = request(root.path(), RunMode::Create);
-    for status in ["created", "up_to_date"] {
+    for status in ["created", "verified"] {
         let mut sink = JsonSink::new(Vec::new());
         let outcome = run(&req, &RunControl::default(), &mut sink).unwrap();
         assert_eq!(outcome.result(), RunResult::Success);
         let events = values(&sink.into_inner());
         assert_eq!(events.len(), 3);
         let item = &events[1];
-        assert_eq!(item["status"], status);
+        assert_eq!(item["outcome"], status);
         assert!(item["error"].is_null());
         assert!(item["plan"].is_null());
         assert_eq!(item["removed"][0]["reason"], "attachment");
@@ -234,8 +234,7 @@ fn actual_created_and_up_to_date_wire_fields_come_from_qualified_core_results() 
             assert!(item["existing_observation"].is_null());
             &item["publication"]
         } else {
-            assert_eq!(item["publication"]["state"], "not_published");
-            assert_eq!(item["publication"]["file_sync"]["state"], "not_attempted");
+            assert!(item.get("publication").is_none());
             assert_eq!(item["existing_observation"]["bytes_equal"], true);
             &item["existing_observation"]
         };
@@ -294,10 +293,10 @@ fn assert_unix_result_golden(events: &[serde_json::Value], status: &str) {
             assert_eq!(observation[key]["state"], "succeeded");
             assert!(matches!(
                 observation[key]["method"].as_str().unwrap(),
-                "fsync" | "fsync_fullfsync" | "fsync_fullfsync_unsupported"
+                "fsync" | "full_fsync"
             ));
             if !observation[key]["native_code"].is_null() {
-                assert_eq!(observation[key]["method"], "fsync_fullfsync_unsupported");
+                assert_eq!(observation[key]["method"], "fsync");
             }
             // Only native identity and actual OS receipt observations vary.
             observation[key]["method"] = "fsync".into();
@@ -325,7 +324,7 @@ fn actual_json_lines_escape_unicode_separators_inside_strings() {
     let name = "mail\u{85}\u{2028}.eml";
     let input = b"Content-Type: text/plain\r\n\r\nbody\r\n";
     fs::write(root.path().join(name), input).unwrap();
-    let mut req = request(root.path(), RunMode::DryRun);
+    let mut req = request(root.path(), RunMode::Check);
     req.paths = vec![name.into()];
     let mut sink = JsonSink::new(Vec::new());
     let outcome = run(&req, &RunControl::default(), &mut sink).unwrap();
@@ -358,7 +357,7 @@ fn an_explicitly_named_reserved_file_is_admitted_without_a_destination() {
         assert_eq!(outcome.result(), RunResult::Success);
         let wire = values(&sink.into_inner());
         assert_eq!(wire[0]["skipped"]["reserved_name"], 0);
-        assert_eq!(wire[1]["status"], "no_change");
+        assert_eq!(wire[1]["outcome"], "no_change");
         assert_eq!(wire[1]["source_bytes"], input.len());
         assert!(wire[1]["destination"].is_null());
         assert_eq!(wire[2]["counts"]["no_change"], 1);
@@ -398,7 +397,7 @@ fn interrupted_stream_accounts_for_an_already_settled_no_change() {
     assert_eq!(outcome.result(), RunResult::Interrupted);
     let stream = values(&sink.wire.into_inner());
     assert_eq!(stream.len(), 3);
-    assert_eq!(stream[1]["status"], "no_change");
+    assert_eq!(stream[1]["outcome"], "no_change");
     assert_eq!(stream[2]["counts"]["no_change"], 1);
     assert_eq!(stream[2]["counts"]["not_processed"], 1);
     assert_eq!(stream[2]["counts"]["failed"], 0);
@@ -408,7 +407,6 @@ fn interrupted_stream_accounts_for_an_already_settled_no_change() {
 
 #[test]
 fn unavailable_preview_records_deferred_destination_plans() {
-    use eml_protocol::records::{EventRecord, Plan, decode_record};
     let root = root();
     let input = include_bytes!("../../../tests/contract/mime/inputs/01-gmail-attachment.eml");
     let paths = ["notes.eml", "agenda.eml"].map(|name| root.path().join(name));
@@ -419,7 +417,7 @@ fn unavailable_preview_records_deferred_destination_plans() {
     let request = RunRequest::from_absolute(
         paths.into(),
         OutputLocation::Directory(missing.clone()),
-        RunMode::DryRun,
+        RunMode::Check,
     )
     .unwrap();
     let mut sink = JsonSink::capture();
@@ -431,16 +429,14 @@ fn unavailable_preview_records_deferred_destination_plans() {
     );
     let bytes = sink.into_inner().into_bytes();
     let mut items = 0;
-    for line in bytes
-        .strip_suffix(b"\n")
-        .unwrap()
-        .split(|&byte| byte == b'\n')
+    for item in values(&bytes)
+        .into_iter()
+        .filter(|record| record["type"] == "item")
     {
-        if let EventRecord::Item(item) = decode_record(line).unwrap() {
-            assert_eq!(item.plan.value(), Some(&Plan::DeferredDestination));
-            assert_eq!(item.removal_count, 1);
-            items += 1;
-        }
+        assert_eq!(item["outcome"], "planned");
+        assert_eq!(item["plan"], "deferred_destination");
+        assert_eq!(item["removal_count"], 1);
+        items += 1;
     }
     assert_eq!(items, 2);
     assert!(!missing.exists());

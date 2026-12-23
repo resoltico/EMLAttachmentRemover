@@ -1,0 +1,8 @@
+{"type":"batch","protocol":3,"program":"emlattachmentremover","version":"@VERSION@","runs":2}
+{"type":"start","protocol":3,"program":"emlattachmentremover","version":"@VERSION@","run":{"kind":"check","ordinal":1},"check":true,"full_detail":true,"total":1,"collection_complete":true,"skipped":{"hidden":0,"link":0,"reserved_name":0,"other_extension":0}}
+{"type":"item","index":0,"source":{"display":"a.eml","native":{"encoding":"unix-bytes","base64":"YS5lbWw="}},"outcome":"no_change","source_bytes":34,"kept_count":1,"omitted_kept":0,"kept":[],"attachments_kept":false}
+{"type":"kept_detail","index":0,"offset":0,"part":{"section":"1.2","content_type":"image/png","filename":"\u793e\u7ae0.png","encoded_bytes":35,"reason":"referenced"}}
+{"type":"summary","counts":{"no_change":1,"created":0,"verified":0,"planned":0,"failed":0,"stopped":0,"uncertain":0,"not_processed":0},"interrupted":false,"collection_complete":true,"run_error":null,"additional_folder_loss":null,"result":"success"}
+{"type":"start","protocol":3,"program":"emlattachmentremover","version":"@VERSION@","run":{"kind":"continue","ordinal":2},"check":false,"full_detail":true,"total":1,"collection_complete":true,"skipped":{"hidden":0,"link":0,"reserved_name":0,"other_extension":0}}
+{"type":"item","index":0,"source":{"display":"a.eml","native":{"encoding":"unix-bytes","base64":"YS5lbWw="}},"outcome":"not_processed"}
+{"type":"summary","counts":{"no_change":0,"created":0,"verified":0,"planned":0,"failed":0,"stopped":0,"uncertain":0,"not_processed":1},"interrupted":true,"collection_complete":true,"run_error":null,"additional_folder_loss":null,"result":"interrupted"}

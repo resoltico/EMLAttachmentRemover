@@ -1,4 +1,4 @@
-Remove identifiable attachments from EML messages.
+Remove attachments from EML messages.
 Preserve message content and originals.
 
 Usage: emlattachmentremover [OPTIONS] [PATH]...
@@ -8,14 +8,14 @@ Arguments:
 
 Options:
       --output-dir <DIR>  Save copies in an existing folder; mirror selected directory trees
-      --dry-run           Check inputs and planned destinations without writing copies
-      --format <FORMAT>   Choose readable results or protocol-4 JSON lines [default: human] [possible values: human, json]
-      --full-detail       Stream all removal details as separate JSON records
-      --request <FILE|->  Read a protocol-4 JSON request from FILE, or from stdin with '-'
+      --check             Check inputs and planned destinations without writing copies
+      --format <FORMAT>   Choose readable results or JSON lines [default: human] [possible values: human, json]
+      --full-detail       Stream bounded removal and kept-attachment details as separate JSON records
+      --request <FILE|->  Read a JSON request from FILE, or from stdin with '-'
   -h, --help              Print help
   -V, --version           Print version
 
 Examples:
   emlattachmentremover -- message.eml
-  emlattachmentremover --dry-run --output-dir copies -- mail-folder
+  emlattachmentremover --check --output-dir copies -- mail-folder
   emlattachmentremover --format json -- message.eml

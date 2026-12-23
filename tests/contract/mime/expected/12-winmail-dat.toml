@@ -1,0 +1,15 @@
+protects = "Preserves the baseline edited outcome for winmail dat."
+changed_from_v13 = "Adds the deterministic removal note."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "application/ms-tnef"
+filename = "winmail.dat"
+encoded_bytes = 157
+decoded_bytes = 4
+reason = "attachment"
+
+[warning]
+attachments_kept = false

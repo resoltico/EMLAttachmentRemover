@@ -1,0 +1,6 @@
+protects = "Preserves the baseline refused outcome for incomplete multipart."
+outcome = "refused"
+refusal = "MALFORMED"
+
+[warning]
+attachments_kept = false

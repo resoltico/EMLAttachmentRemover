@@ -2,6 +2,13 @@
 use super::*;
 impl DesktopController {
     pub(super) fn bind(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.ui.on_dismiss_notice(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.dismiss_notice();
+            }
+        });
+
         self.bind_text_commands();
         macro_rules! bind {
             ($method:ident,$body:expr) => {{
@@ -20,8 +27,8 @@ impl DesktopController {
         bind!(on_toggle_problems, |c: &Rc<Self>| {
             if c.can_filter() {
                 let mut r = c.runtime.borrow_mut();
-                let enabled = !r.batch.problems_only;
-                r.batch.filter(enabled);
+                let enabled = !r.presentation.problems_only;
+                r.presentation.filter(enabled);
                 drop(r);
                 c.refresh();
             }

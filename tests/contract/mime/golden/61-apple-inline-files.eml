@@ -1,0 +1,39 @@
+From: Anna Berzina <anna.berzina@example.com>
+Subject: Scans
+Date: Mon, 21 Dec 2026 10:14:22 +0200
+Message-Id: <cd060bc7d3ae3f100c8ddf3e@example.com>
+To: Janis Ozols <janis@example.net>
+X-Mailer: Apple Mail (2.3826.300.87.4.3)
+Mime-Version: 1.0 (Mac OS X Mail 16.0 \(3826.300.87.4.3\))
+Content-Type: multipart/mixed;
+	boundary="Apple-Mail=_CB5E9083-5AEF-F02B-510C-F1119BF603F3"
+
+--Apple-Mail=_CB5E9083-5AEF-F02B-510C-F1119BF603F3
+Content-Type: multipart/alternative;
+	boundary="Apple-Mail=_91BA7201-F78D-B071-EA2E-9AD52AA05433"
+
+--Apple-Mail=_91BA7201-F78D-B071-EA2E-9AD52AA05433
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Scans attached.
+--Apple-Mail=_91BA7201-F78D-B071-EA2E-9AD52AA05433
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<html><head><meta http-equiv=3D"Content-Type" content=3D"text/html; charset=
+=3Dutf-8"></head><body style=3D"word-wrap: break-word; -webkit-nbsp-mode: s=
+pace; line-break: after-white-space;"><div>Scans attached.</div></body></ht=
+ml>
+--Apple-Mail=_91BA7201-F78D-B071-EA2E-9AD52AA05433--
+--Apple-Mail=_CB5E9083-5AEF-F02B-510C-F1119BF603F3
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:2016110b351f7e9e3743e5977f6123e3fcd763b1b3cb88ca2dcdb64e6c03da92  256  application/pdf  Scan-001.pdf
+- sha256:97f214299f5b4a386bdcc797f9d85933f6f5a7eab76325f720279bbf00451e31  256  image/png  Scan-002.png
+--Apple-Mail=_CB5E9083-5AEF-F02B-510C-F1119BF603F3--

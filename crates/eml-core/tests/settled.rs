@@ -2,7 +2,7 @@
 use eml_core::{
     Event, EventSink, OutputLocation, RunControl, RunMode, RunOutcome, RunRequest, RunStart,
     SettledItem,
-    vocabulary::{self, Outcome},
+    catalog::{self, Outcome},
 };
 use std::{fs, io};
 #[derive(Default)]
@@ -32,7 +32,7 @@ fn failed_summary_delivery_prevents_complete_inventory_confirmation() {
     let source = fs::canonicalize(root.path()).unwrap().join("mail.eml");
     fs::write(&source, b"Subject: Plain\r\n\r\nBody\r\n").unwrap();
     let request =
-        RunRequest::from_absolute(vec![source], OutputLocation::BesideSource, RunMode::DryRun)
+        RunRequest::from_absolute(vec![source], OutputLocation::BesideSource, RunMode::Check)
             .unwrap();
     let mut capture = Capture {
         reject_summary: true,
@@ -54,15 +54,13 @@ fn threaded_core_retains_native_facts_and_independent_receipt_navigation() {
     let root = tempfile::tempdir().unwrap();
     // Core reports extended native paths on Windows; use the OS-native fixture root.
     let folder = fs::canonicalize(root.path()).unwrap();
-    fs::write(
-        folder.join("one.eml"),
-        include_bytes!("../../../tests/contract/mime/inputs/01-gmail-attachment.eml"),
-    )
-    .unwrap();
+    let input = include_bytes!("../../../tests/contract/mime/inputs/01-gmail-attachment.eml");
+    let golden = include_bytes!("../../../tests/contract/mime/golden/01-gmail-attachment.eml");
+    fs::write(folder.join("one.eml"), input).unwrap();
     fs::write(folder.join("plain.eml"), b"Subject: Plain\r\n\r\nBody\r\n").unwrap();
     fs::write(folder.join("bad.eml"), b"").unwrap();
     let paths = ["one.eml", "plain.eml", "bad.eml"].map(|n| folder.join(n));
-    for mode in [RunMode::DryRun, RunMode::Create, RunMode::Create] {
+    for mode in [RunMode::Check, RunMode::Create, RunMode::Create] {
         let request =
             RunRequest::from_absolute(paths.to_vec(), OutputLocation::BesideSource, mode).unwrap();
         let capture = std::thread::spawn(move || {
@@ -82,11 +80,14 @@ fn threaded_core_retains_native_facts_and_independent_receipt_navigation() {
                 .map(|name| name.as_bytes()),
             Some(b"report.pdf".as_slice())
         );
-        assert_eq!(source.copy_size_reduction(), Some(515));
+        assert_eq!(
+            source.copy_size_reduction(),
+            Some((input.len() - golden.len()) as u64)
+        );
         assert!(source.copy_size_reduction().unwrap() > 0);
         let plain = capture.items.iter().find(|i| i.source == paths[1]).unwrap();
-        assert_eq!(plain.outcome(), eml_core::vocabulary::Outcome::NoChange);
-        if mode == RunMode::DryRun {
+        assert_eq!(plain.outcome(), eml_core::catalog::Outcome::NoChange);
+        if mode == RunMode::Check {
             assert_eq!(source.outcome(), Outcome::Ready);
             assert!(source.reveal_path().is_none());
         } else {
@@ -107,7 +108,7 @@ fn threaded_core_retains_native_facts_and_independent_receipt_navigation() {
         assert_eq!(failure.phase(), eml_core::ErrorPhase::Prepare);
         assert!(capture.summary.as_ref().unwrap().results_cover_inventory());
         assert_eq!(capture.summary.as_ref().unwrap().totals().emails, 3);
-        assert!(vocabulary::can_offer_copy(
+        assert!(catalog::can_offer_copy(
             capture.items.iter().map(SettledItem::outcome),
             None
         ));
@@ -133,7 +134,9 @@ fn incomplete_counts_and_invalid_admission_keep_typed_causes() {
         run_error: None,
         output_unavailable: false,
         total: 3,
-        dry_run: false,
+        selected_paths: 3,
+        email_count: 3,
+        check: false,
         collection_complete: true,
     };
     assert_eq!(start.unreported_item_count(1, None, false), None);
@@ -157,8 +160,8 @@ fn incomplete_counts_and_invalid_admission_keep_typed_causes() {
 
 #[test]
 fn check_counts_only_observed_plan_actions() {
+    use catalog::{BatchTotals, PlanCounts};
     use eml_core::PlanAction::*;
-    use vocabulary::{BatchTotals, PlanCounts};
 
     for (actions, expected, labels) in [
         (
@@ -179,7 +182,7 @@ fn check_counts_only_observed_plan_actions() {
         (
             vec![DeferredDestination],
             (0, 0, 1),
-            vec!["1 edit awaiting save folder"],
+            vec!["1 copy awaiting save folder"],
         ),
         (vec![], (0, 0, 0), vec![]),
     ] {
@@ -205,7 +208,7 @@ fn pending_copy_preview_blocks_on_a_real_empty_run_even_with_output_available() 
     let root = tempfile::tempdir().unwrap();
     let source = fs::canonicalize(root.path()).unwrap();
     let request =
-        RunRequest::from_absolute(vec![source], OutputLocation::BesideSource, RunMode::DryRun)
+        RunRequest::from_absolute(vec![source], OutputLocation::BesideSource, RunMode::Check)
             .unwrap();
     let mut capture = Capture::default();
     eml_core::run(&request, &RunControl::default(), &mut capture).unwrap();
@@ -229,8 +232,10 @@ fn copy_offer_uses_observed_preview_and_save_folder_facts() {
         skipped: Default::default(),
         run_error: None,
         output_unavailable: false,
-        dry_run: true,
+        check: true,
         total: 1,
+        selected_paths: 1,
+        email_count: 1,
         collection_complete: true,
     };
     assert_eq!(

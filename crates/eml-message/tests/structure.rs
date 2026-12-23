@@ -39,10 +39,7 @@ fn message_root_envelopes_require_a_following_field() {
     }
 
     let forward = b"Content-Type: message/rfc822\r\n\r\nFrom owner\r\nnot a header";
-    assert!(matches!(
-        prepare_message(forward, &RunControl::default()),
-        Ok(Preparation::NoChange(_))
-    ));
+    refusal(forward, Refusal::Malformed);
 }
 
 fn refusal(wire: &[u8], expected: Refusal) {

@@ -1,9 +1,13 @@
 //! Pure bounded MIME parsing, removal planning and exact-byte verification.
 #![forbid(unsafe_code)]
+mod edit;
 mod grammar;
 mod message;
-mod plan;
-mod verify;
+mod note;
+mod policy;
+mod references;
+mod transfer;
+mod tree;
 #[cfg(test)]
 mod work_bounds;
 use std::sync::{
@@ -15,7 +19,7 @@ use std::sync::{
 pub const MAX_MESSAGE_BYTES: usize = 256 * 1024 * 1024;
 // Payload scanning, copying and equality comparisons share this work-unit bound.
 pub(crate) const PREPARATION_CHUNK_BYTES: usize = 64 * 1024;
-/// Maximum inspected MIME entities in one message, including the root and direct mixed children.
+/// Maximum inspected MIME entities in one message, including the root.
 pub const MAX_MESSAGE_PARTS: usize = 10_000;
 
 /// Per-run cooperative cancellation; independent of process-global signals.
@@ -57,10 +61,6 @@ pub enum Refusal {
     MessageTooLarge,
     /// An explicit resource admission bound was exceeded.
     LimitExceeded,
-    /// No direct child with absent or inline disposition would survive.
-    NoSafeCopy,
-    /// An otherwise editable outer mixed has non-whitespace trailing content.
-    TrailingContent,
     /// Independent authorization or candidate verification detected a defect.
     Internal,
 }
@@ -108,17 +108,20 @@ pub(crate) fn error(kind: Refusal, detail: &'static str) -> PreparationError {
 /// One independently authorized reason for removing an entity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RemovalReason {
-    /// Explicit direct attachment without Content-ID or Content-Location.
+    /// MIME attachment disposition or an attachment-like named text part.
     Attachment,
+    /// A file whose content is not needed to render the message.
+    UnreferencedFile,
 }
 impl RemovalReason {
     /// Canonical protocol removal reasons.
-    pub const ALL: &'static [Self] = &[Self::Attachment];
+    pub const ALL: &'static [Self] = &[Self::Attachment, Self::UnreferencedFile];
 
     /// Canonical protocol name.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Attachment => "attachment",
+            Self::UnreferencedFile => "unreferenced_file",
         }
     }
 }
@@ -185,8 +188,83 @@ pub struct RemovedPart {
     pub filename: Option<Filename>,
     /// Entity-content bytes, excluding multipart delimiter and framing.
     pub bytes: u64,
+    /// Decoded payload length when the transfer encoding could be interpreted.
+    pub decoded_bytes: Option<u64>,
+    /// SHA-256 of the decoded payload when available.
+    pub sha256_decoded: Option<[u8; 32]>,
     /// Exactly one policy reason.
     pub reason: RemovalReason,
+}
+
+/// Why an attachment-like MIME part stays in the message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeepReason {
+    /// Renderable content referenced by message HTML or CSS.
+    Referenced,
+    /// Within a signed entity that must remain byte-identical.
+    Protected,
+    /// Encrypted content whose interior cannot be inspected.
+    Encrypted,
+    /// Encoded forwarded message preserved as an opaque entity.
+    EncodedForward,
+    /// Retained calendar invitation.
+    Calendar,
+    /// Machine-readable component of a delivery report.
+    Report,
+    /// Nonblank text before a multipart's first delimiter.
+    Preamble,
+    /// Nonblank text after a multipart's closing delimiter.
+    Epilogue,
+}
+impl KeepReason {
+    /// Canonical reason name for machine-readable reports.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Referenced => "referenced",
+            Self::Protected => "protected",
+            Self::Encrypted => "encrypted",
+            Self::EncodedForward => "encoded_forward",
+            Self::Calendar => "calendar",
+            Self::Report => "report",
+            Self::Preamble => "preamble",
+            Self::Epilogue => "epilogue",
+        }
+    }
+}
+
+/// Attachment-like MIME content preserved during preparation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptPart {
+    /// Original source section, empty for root framing or an opaque root.
+    pub section: String,
+    /// Lowercase MIME media type.
+    pub content_type: String,
+    /// Decoded filename when one was present.
+    pub filename: Option<Filename>,
+    /// Length of the encoded source span.
+    pub encoded_bytes: u64,
+    /// Why the content was preserved.
+    pub reason: KeepReason,
+}
+
+/// Placement of the generated removal note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoteAnchor {
+    /// Append to the mixed root.
+    Append,
+    /// Wrap the root in a multipart mixed entity.
+    Wrap,
+    /// Replace a removable root leaf.
+    ReplaceRoot,
+}
+
+/// Size and entry count of the rendered removal note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoteFacts {
+    /// Number of individual entries rendered.
+    pub entries: usize,
+    /// Length of the rendered note entity in bytes.
+    pub bytes: usize,
 }
 /// Complete independently verified bytes. Callers cannot forge this value.
 #[derive(Debug)]
@@ -195,6 +273,10 @@ pub struct PreparedMessage {
     removed: Vec<RemovedPart>,
     stripped_fields: Vec<String>,
     retention: Retention,
+    kept: Vec<KeptPart>,
+    attachments_kept: bool,
+    note: NoteFacts,
+    anchor: NoteAnchor,
 }
 impl PreparedMessage {
     /// Verified copy bytes; retained content is not decoded or regenerated.
@@ -208,6 +290,22 @@ impl PreparedMessage {
     /// Sorted unique stale field names removed from the root.
     pub fn stripped_fields(&self) -> &[String] {
         &self.stripped_fields
+    }
+    /// Attachment-like content preserved in the candidate.
+    pub fn kept(&self) -> &[KeptPart] {
+        &self.kept
+    }
+    /// Whether a protection preserved otherwise removable content.
+    pub fn attachments_kept(&self) -> bool {
+        self.attachments_kept
+    }
+    /// Facts about the generated removal note.
+    pub fn note(&self) -> NoteFacts {
+        self.note
+    }
+    /// Where the removal note was placed.
+    pub fn anchor(&self) -> NoteAnchor {
+        self.anchor
     }
 }
 
@@ -237,38 +335,20 @@ impl PreparedMessage {
 #[derive(Debug)]
 pub enum Preparation {
     /// No supported removal. No copy was built.
-    NoChange(Retention),
+    NoChange(UnchangedMessage),
     /// An independently verified exact-byte edit.
     Edited(PreparedMessage),
 }
 
-struct VerifiedSpans {
-    plan: plan::Plan,
-    authorization: verify::Authorization,
-    removed: Vec<RemovedPart>,
-    retention: Retention,
-}
-impl VerifiedSpans {
-    fn compact(
-        self,
-        mut snapshot: Vec<u8>,
-        control: &RunControl,
-    ) -> Result<Preparation, PreparationError> {
-        verify::compact_candidate(
-            &mut snapshot,
-            &self.plan.edits,
-            &self.authorization,
-            control,
-        )?;
-        verify::verify_framing(&self.authorization, &snapshot, control)?;
-        control.checkpoint()?;
-        Ok(Preparation::Edited(PreparedMessage {
-            bytes: snapshot,
-            removed: self.removed,
-            stripped_fields: self.plan.stripped.into_iter().collect(),
-            retention: self.retention,
-        }))
-    }
+/// Attachment-like content observed in a message that needs no copy.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UnchangedMessage {
+    /// Bounded observations used by the current report adapter.
+    pub retention: Retention,
+    /// Attachment-like entities retained in the original.
+    pub kept: Vec<KeptPart>,
+    /// Whether a protection preserved otherwise removable content.
+    pub attachments_kept: bool,
 }
 
 /// Inspect an immutable message without filesystem access or frontend policy.
@@ -276,36 +356,6 @@ pub fn prepare_message(
     input: &[u8],
     control: &RunControl,
 ) -> Result<Preparation, PreparationError> {
-    match authorize_message(input, control)? {
-        Ok(spans) => {
-            let mut snapshot = Vec::with_capacity(input.len());
-            for block in input.chunks(PREPARATION_CHUNK_BYTES) {
-                control.checkpoint()?;
-                snapshot.extend_from_slice(block);
-            }
-            spans.compact(snapshot, control)
-        }
-        Err(retention) => Ok(Preparation::NoChange(retention)),
-    }
-}
-
-/// Prepare and compact an owned byte snapshot in its original allocation.
-/// The caller owns obtaining a stable read. The candidate is never assembled
-/// from a second read of a mutable source.
-pub fn prepare_snapshot(
-    snapshot: Vec<u8>,
-    control: &RunControl,
-) -> Result<Preparation, PreparationError> {
-    match authorize_message(&snapshot, control)? {
-        Ok(spans) => spans.compact(snapshot, control),
-        Err(retention) => Ok(Preparation::NoChange(retention)),
-    }
-}
-
-fn authorize_message(
-    input: &[u8],
-    control: &RunControl,
-) -> Result<Result<VerifiedSpans, Retention>, PreparationError> {
     control.checkpoint()?;
     if input.len() > MAX_MESSAGE_BYTES {
         return Err(error(
@@ -313,46 +363,61 @@ fn authorize_message(
             "Raw message exceeds the admitted byte limit",
         ));
     }
-    #[cfg(test)]
-    work_bounds::stage(work_bounds::Stage::SourceParse);
-    let source = message::parse(input, control)?;
-    #[cfg(test)]
-    work_bounds::stage(work_bounds::Stage::Planning);
-    let (plan, retention) = plan::build(&source, control)?;
-    let Some(plan) = plan else {
-        return Ok(Err(retention));
-    };
-    #[cfg(test)]
-    work_bounds::stage(work_bounds::Stage::Authorization);
-    let authorization = verify::authorize_deletions(&source, &plan.claims, control)?;
-    if authorization.stripped != plan.stripped {
-        return Err(error(
-            Refusal::Internal,
-            "Stripped-field metadata disagrees with authorization",
-        ));
+    let source = tree::parse(input, control)?;
+    let policy = policy::classify(input, &source, control)?;
+    let retention = retention_summary(&policy.kept);
+    if policy.removed.is_empty() {
+        return Ok(Preparation::NoChange(UnchangedMessage {
+            retention,
+            kept: policy.kept,
+            attachments_kept: policy.attachments_kept,
+        }));
     }
-    let children = &source
-        .mixed
-        .expect("an edit requires an outer mixed")
-        .children;
-    let removed = plan
-        .claims
-        .iter()
-        .map(|&index| {
-            let node = &children[index].node;
-            RemovedPart {
-                section: (index + 1).to_string(),
-                content_type: node.media.clone(),
-                filename: node.filename.clone(),
-                bytes: node.span.len() as u64,
-                reason: RemovalReason::Attachment,
-            }
-        })
-        .collect();
-    Ok(Ok(VerifiedSpans {
-        plan,
-        authorization,
-        removed,
+    let edited = edit::prepare(input, &source, &policy, control)?;
+    Ok(Preparation::Edited(PreparedMessage {
+        bytes: edited.bytes,
+        removed: edited.removed,
+        stripped_fields: edited.stripped_fields,
         retention,
+        kept: policy.kept,
+        attachments_kept: policy.attachments_kept,
+        note: edited.note,
+        anchor: edited.anchor,
     }))
+}
+
+/// Prepare an owned, stable source snapshot.
+pub fn prepare_snapshot(
+    snapshot: Vec<u8>,
+    control: &RunControl,
+) -> Result<Preparation, PreparationError> {
+    prepare_message(&snapshot, control)
+}
+
+fn retention_summary(parts: &[KeptPart]) -> Retention {
+    let mut retention = Retention::default();
+    for part in parts {
+        match part.reason {
+            KeepReason::Referenced => retention.possible_resources += 1,
+            KeepReason::Protected | KeepReason::Encrypted | KeepReason::EncodedForward => {
+                if part.section.is_empty() {
+                    retention.opaque_root = true;
+                } else {
+                    retention.opaque_compounds += 1;
+                }
+            }
+            KeepReason::Calendar
+            | KeepReason::Report
+            | KeepReason::Preamble
+            | KeepReason::Epilogue => {}
+        }
+    }
+    if retention.opaque_root {
+        Retention {
+            opaque_root: true,
+            ..Retention::default()
+        }
+    } else {
+        retention
+    }
 }

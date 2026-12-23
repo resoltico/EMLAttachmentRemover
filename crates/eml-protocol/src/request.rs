@@ -1,5 +1,5 @@
-//! Strict bounded protocol-4 input; JSON never enters the business library.
-use crate::path::NativePath;
+//! Strict bounded protocol input; JSON never enters the business library.
+use crate::records::NativePathRecord;
 use eml_core::{OutputLocation, RequestPath, RequestPathError, RunMode, RunRequest};
 use serde::{Deserialize, Deserializer};
 use std::path::PathBuf;
@@ -19,9 +19,9 @@ pub enum RequestDecodeError {
         /// One-based parser column, or zero when unavailable.
         column: usize,
         /// Structured, payload-free reason owned by core vocabulary.
-        reason: eml_core::vocabulary::RequestDocumentReason,
+        reason: eml_core::catalog::RequestDocumentReason,
     },
-    /// Only protocol 4 is supported.
+    /// Unsupported version for the current protocol.
     UnsupportedProtocol,
     /// Native encoding must match the executing host.
     WrongEncoding {
@@ -49,7 +49,7 @@ impl std::fmt::Display for RequestDecodeError {
                 line,
                 column,
                 reason,
-            } => f.write_str(&eml_core::vocabulary::request_document_error(
+            } => f.write_str(&eml_core::catalog::request_document_error(
                 *line, *column, reason,
             )),
             Self::UnsupportedProtocol => {
@@ -70,17 +70,17 @@ impl std::error::Error for RequestDecodeError {}
 #[serde(deny_unknown_fields)]
 struct RequestDocument {
     protocol: u64,
-    paths: Vec<Object<NativePath>>,
+    paths: Vec<Object<NativePathRecord>>,
     // deserialize_with makes omission an error even though explicit null is
     // supported. A plain Option would silently accept a missing required field.
     #[serde(deserialize_with = "required_output")]
-    output_directory: Option<Object<NativePath>>,
-    dry_run: bool,
+    output_directory: Option<Object<NativePathRecord>>,
+    check: bool,
 }
 
 fn required_output<'de, D: Deserializer<'de>>(
     value: D,
-) -> Result<Option<Object<NativePath>>, D::Error> {
+) -> Result<Option<Object<NativePathRecord>>, D::Error> {
     Option::deserialize(value)
 }
 
@@ -106,10 +106,8 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     }
 }
 
-fn unsupported_unicode_encoding(
-    bytes: &[u8],
-) -> Option<eml_core::vocabulary::RequestDocumentReason> {
-    use eml_core::vocabulary::RequestDocumentReason::{Utf16, Utf32};
+fn unsupported_unicode_encoding(bytes: &[u8]) -> Option<eml_core::catalog::RequestDocumentReason> {
+    use eml_core::catalog::RequestDocumentReason::{Utf16, Utf32};
 
     // UTF-32LE's BOM begins with the entire UTF-16LE BOM.
     if bytes.starts_with(b"\xff\xfe\x00\x00")
@@ -195,8 +193,8 @@ pub fn decode_request(
                 OutputLocation::Directory(path.decode(RequestPath::OutputDirectory)?)
             }
         },
-        mode: if document.dry_run {
-            RunMode::DryRun
+        mode: if document.check {
+            RunMode::Check
         } else {
             RunMode::Create
         },
@@ -221,7 +219,7 @@ fn invalid_document(
 fn schema_field(path: &str) -> Option<&'static str> {
     let field = path.split(['.', '[']).rfind(|part| !part.is_empty())?;
     [
-        "dry_run",
+        "check",
         "protocol",
         "paths",
         "output_directory",
@@ -235,8 +233,8 @@ fn schema_field(path: &str) -> Option<&'static str> {
 fn document_reason(
     error: &serde_json::Error,
     path: Option<&serde_path_to_error::Path>,
-) -> eml_core::vocabulary::RequestDocumentReason {
-    use eml_core::vocabulary::RequestDocumentReason as Reason;
+) -> eml_core::catalog::RequestDocumentReason {
+    use eml_core::catalog::RequestDocumentReason as Reason;
     let text = error.to_string();
     let message = text
         .rsplit_once(" at line ")

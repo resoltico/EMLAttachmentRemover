@@ -218,7 +218,7 @@ fn native_resize_constraints_admit_the_declared_minimum_and_large_windows() {
 }
 
 #[test]
-fn admission_notice_is_visible_in_the_empty_window_and_expires() {
+fn admission_notice_persists_until_dismissed() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let c = controller(root.path(), eml_core::run);
@@ -232,6 +232,8 @@ fn admission_notice_is_visible_in_the_empty_window_and_expires() {
     assert!(labels(&c.window()).iter().any(|label| label == text));
     mock_elapsed_time(Duration::from_secs(6));
     c.tick();
+    assert_eq!(c.window().get_view().notice.as_str(), text);
+    c.window().invoke_dismiss_notice();
     assert!(c.window().get_view().notice.is_empty());
     assert!(!labels(&c.window()).iter().any(|label| label == text));
 }
@@ -254,7 +256,10 @@ fn standard_copy_uses_diagnostic_selection_and_explicit_copy_details_keeps_full_
             .set_clipboard_text(&text, slint::platform::Clipboard::DefaultClipboard);
     });
     let mut view = ui.get_view();
-    view.diagnostics = "diagnostic selection and more".into();
+    view.diagnostics = "Code: EXAMPLE
+Phase: prepare"
+        .into();
+    view.diagnostic_summary = "diagnostic selection and more".into();
     ui.set_view(view);
     mock_elapsed_time(Duration::from_millis(1));
     label(&ui, "Details…").mock_single_click(slint::platform::PointerEventButton::Left);
@@ -276,7 +281,8 @@ fn standard_copy_is_enabled_for_a_focused_diagnostic_without_a_selected_email() 
     assert!(c.selected_original().is_none());
     assert!(!ui.get_view().can_copy);
     let mut view = ui.get_view();
-    view.diagnostics = "selection without a row".into();
+    view.diagnostics = "Code: EXAMPLE".into();
+    view.diagnostic_summary = "selection without a row".into();
     ui.set_view(view);
     mock_elapsed_time(Duration::from_millis(1));
     label(&ui, "Details…").mock_single_click(slint::platform::PointerEventButton::Left);
@@ -353,7 +359,7 @@ fn secondary_about_and_license_details_support_copy_and_select_all() {
 
 #[test]
 fn shared_outcome_explanations_avoid_implementation_terms() {
-    use eml_core::vocabulary::{Consequence::*, *};
+    use eml_core::catalog::{Consequence::*, *};
     let mut texts: Vec<_> = [
         DestinationQualificationDeferred,
         Published,
@@ -481,8 +487,8 @@ fn status_header_aligns_with_text() {
     mock_elapsed_time(Duration::from_millis(1));
     for (heading, text) in [
         ("Email", "one"),
-        ("Removals", "report.pdf"),
-        ("Size", "1.0 kB → 513 B"),
+        ("Attachments", "report.pdf"),
+        ("Size", "1.0 kB → 834 B"),
         ("Status", "Copy saved"),
     ] {
         let header = label(&ui, heading);
@@ -524,7 +530,7 @@ pub(super) fn gate(root: &Path) -> (Rc<DesktopController>, Release) {
 }
 #[test]
 fn real_core_rows_and_headlines_for_check_done_and_rerun() {
-    use eml_core::{SettledItem, vocabulary::HeadlineMode};
+    use eml_core::{SettledItem, catalog::HeadlineMode};
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     write(root.path(), "one.eml", ATTACHMENT);
@@ -553,7 +559,7 @@ fn real_core_rows_and_headlines_for_check_done_and_rerun() {
             }
             let runs = observations.lock().unwrap();
             let (mode, items, outcome) = runs.last().unwrap();
-            let mut h = if *mode == RunMode::DryRun {
+            let mut h = if *mode == RunMode::Check {
                 outcome.totals().check_headline(Some(outcome.total()), None)
             } else {
                 outcome.totals().headline(HeadlineMode::Done {
@@ -565,7 +571,11 @@ fn real_core_rows_and_headlines_for_check_done_and_rerun() {
                 c.window().get_view().problem,
                 h.take_problem().unwrap_or_default()
             );
-            let expected = h.parts;
+            let expected: Vec<_> = if *mode == RunMode::Check {
+                outcome.totals().plans.labels().collect()
+            } else {
+                h.parts
+            };
             let actual = c.window().get_view().summary;
             assert!(actual.starts_with(&expected.join(" · ")), "{actual}");
             assert_eq!(c.window().get_rows().row_count(), items.len());
@@ -600,7 +610,7 @@ fn all_existing_has_no_repeated_part() {
     assert_eq!(c.window().get_view().title, "Finished");
     assert_eq!(
         c.window().get_view().summary,
-        "2 already existed · Skipped 2: 2 reserved filenames"
+        "2 already existed · 2 existing copies skipped"
     );
 }
 #[test]
@@ -618,7 +628,7 @@ fn adding_an_email_starts_exactly_one_read_only_request() {
     pump(&c, || !c.is_busy());
     let calls = calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].mode, RunMode::DryRun);
+    assert_eq!(calls[0].mode, RunMode::Check);
     assert_eq!(calls[0].output, eml_core::OutputLocation::BesideSource);
     assert!(!root.path().join("source.attachments-removed.eml").exists());
 }
@@ -643,7 +653,7 @@ fn changes_cancel_a_check_and_coalesce_pending_work_without_blocking_create() {
         let concurrent = running.fetch_add(1, Ordering::SeqCst) + 1;
         maximum.fetch_max(concurrent, Ordering::SeqCst);
         called.lock().unwrap().push(r.clone());
-        if r.paths.len() == 1 && r.mode == RunMode::DryRun {
+        if r.paths.len() == 1 && r.mode == RunMode::Check {
             flag.store(true, std::sync::atomic::Ordering::SeqCst);
             held.wait();
         }
@@ -714,7 +724,7 @@ fn remove_during_check_keeps_the_native_request() {
     let called = calls.clone();
     let c = controller(root.path(), move |r, control, sink| {
         called.lock().unwrap().push(r.clone());
-        if r.mode == RunMode::DryRun {
+        if r.mode == RunMode::Check {
             held.wait();
         }
         eml_core::run(r, control, sink)
@@ -903,7 +913,7 @@ fn panic_retains_report_prefix_and_a_responsive_controller() {
 }
 #[test]
 fn details_come_only_from_typed_whole_run_failure() {
-    use eml_core::vocabulary::fields;
+    use eml_core::catalog::fields;
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let c = ready(root.path(), &["good.eml"]);
@@ -928,12 +938,15 @@ fn details_come_only_from_typed_whole_run_failure() {
         )
     );
     label(&c.window(), "Details…").mock_single_click(slint::platform::PointerEventButton::Left);
+    let detail = label(&c.window(), "Processing details")
+        .accessible_value()
+        .unwrap();
     assert_eq!(
-        label(&c.window(), "Processing details")
-            .accessible_value()
-            .unwrap(),
-        text
+        detail,
+        "No .eml files were found in the selected files and folders."
     );
+    assert!(!detail.contains("Code:") && !detail.contains("Phase:"));
+    assert_eq!(c.run_diagnostics().as_deref(), Some(text.as_str()));
     let root = tempfile::tempdir().unwrap();
     write(root.path(), "mail.eml", ATTACHMENT);
     let invalid = root.path().join("missing-folder");
@@ -1017,7 +1030,7 @@ fn filter_uses_core_outcomes_and_announces_count() {
     c.window().invoke_toggle_problems();
     assert_eq!(c.window().get_rows().row_count(), 2);
     assert_eq!(c.window().get_view().summary, original);
-    label(&c.window(), "Show all emails");
+    label(&c.window(), "Show problems only");
     select_first(&c);
     c.window().invoke_toggle_problems();
     assert_eq!(c.window().get_rows().row_count(), 36);
@@ -1028,6 +1041,70 @@ fn filter_uses_core_outcomes_and_announces_count() {
     assert_eq!(c.window().get_rows().row_count(), 2);
     assert_eq!(c.window().get_view().title, "Finished");
 }
+#[test]
+fn attachment_warning_alone_keeps_the_problems_filter_visible() {
+    init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let signed =
+        include_bytes!("../../../../tests/contract/mime/inputs/67-smime-signed-attachment.eml");
+    let warning = write(root.path(), "signed.eml", signed);
+    let clean = write(root.path(), "clean.eml", PLAIN);
+    let c = controller(root.path(), eml_core::run);
+    c.stage(vec![warning, clean]).unwrap();
+    pump(&c, || !c.is_busy());
+
+    let ui = c.window();
+    assert_eq!(ui.get_rows().row_count(), 2);
+    assert!(ui.get_view().can_filter);
+    assert_eq!(
+        label(&ui, "Show problems only").accessible_checked(),
+        Some(false)
+    );
+    ui.invoke_toggle_problems();
+    assert_eq!(
+        label(&ui, "Show problems only").accessible_checked(),
+        Some(true)
+    );
+    assert_eq!(ui.get_rows().row_count(), 1);
+    let row = ui.get_rows().row_data(0).unwrap();
+    assert_eq!(row.name, "signed.eml");
+    assert_eq!(row.status, "Nothing to remove");
+    assert_eq!(row.tone, eml_gui::Tone::Warn);
+    select_first(&c);
+    assert!(ui.get_detail().notice.contains("Attachments kept"));
+    ui.invoke_toggle_problems();
+    assert_eq!(ui.get_rows().row_count(), 2);
+}
+
+#[test]
+fn completed_copy_describes_growth_from_the_note() {
+    init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let input = include_bytes!("../../../../tests/contract/mime/inputs/45-empty-filename.eml");
+    let expected = include_bytes!("../../../../tests/contract/mime/golden/45-empty-filename.eml");
+    assert!(expected.len() > input.len());
+    let path = write(root.path(), "small.eml", input);
+    let c = controller(root.path(), eml_core::run);
+    c.stage(vec![path]).unwrap();
+    pump(&c, || !c.is_busy());
+    select_first(&c);
+    assert!(
+        !c.window()
+            .get_detail()
+            .sentence
+            .contains("larger (removal note)")
+    );
+    c.start_selection();
+    pump(&c, || !c.is_busy());
+    select_first(&c);
+    assert!(
+        c.window()
+            .get_detail()
+            .sentence
+            .contains("Copy is 246 B larger (removal note).")
+    );
+}
+
 #[test]
 fn filter_stays_until_successes_replace_problems() {
     init_no_event_loop();
@@ -1412,13 +1489,13 @@ fn resource_conflict_notice_survives_check_create_and_existing_verification() {
         assert!(
             detail
                 .notice
-                .contains("Possible embedded resources were kept")
+                .contains("Kept: conflict.png (shown in the message)")
         );
         assert_eq!(detail.parts.row_count(), 1);
         assert!(
             c.clipboard_text()
                 .unwrap()
-                .contains("Possible embedded resources were kept")
+                .contains("Kept: conflict.png (shown in the message)")
         );
     }
 }
@@ -1485,7 +1562,7 @@ fn chips_size_and_status_share_row_centre() {
     let ui = c.window();
     let row = label(&ui, "one.eml. Ready. 1 attachment.");
     let centre = row.absolute_position().y + row.size().height / 2.0;
-    for text in ["report.pdf", "1.0 kB → 513 B", "Ready"] {
+    for text in ["report.pdf", "1.0 kB → 834 B", "Ready"] {
         let e = label(&ui, text);
         assert!(
             (e.absolute_position().y + e.size().height / 2.0 - centre).abs() <= 1.0,
@@ -1523,7 +1600,7 @@ fn destination_popup_tracks_control_at_all_widths() {
     for width in [760.0, 1080.0, 1920.0] {
         ui.window().set_size(slint::LogicalSize::new(width, 700.0));
         mock_elapsed_time(Duration::from_millis(1));
-        let button = label(&ui, "Next to originals ▾");
+        let button = label(&ui, "Next to originals");
         let x = button.absolute_position().x;
         button.mock_single_click(slint::platform::PointerEventButton::Left);
         mock_elapsed_time(Duration::from_millis(1));
@@ -1694,7 +1771,7 @@ fn continue_keeps_saved_rows_until_current_core_results_arrive() {
             .find(|r| r.name == saved)
             .unwrap()
             .status,
-        "Copy from earlier attempt"
+        "Copy saved"
     );
     release.release();
     pump(&c, || !c.is_busy());
@@ -1705,7 +1782,35 @@ fn continue_keeps_saved_rows_until_current_core_results_arrive() {
             .find(|r| r.name == saved)
             .unwrap()
             .status,
-        "Copy already exists"
+        "Copy saved"
+    );
+    assert!(c.window().get_view().summary.contains("2 attachments"));
+    assert!(c.window().get_view().summary.contains("saved"));
+    let target = root.path().join("batch.jsonl");
+    c.start_export(target.clone());
+    pump(&c, || !c.is_busy());
+    let bytes = fs::read(target).unwrap();
+    eml_protocol::records::validate_batch(&bytes).unwrap();
+    let runs: Vec<_> = bytes
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .filter_map(
+            |line| match eml_protocol::records::decode_record(line).unwrap() {
+                eml_protocol::records::EventRecord::Start(start) => {
+                    Some((start.run.ordinal, start.run.kind))
+                }
+                _ => None,
+            },
+        )
+        .collect();
+    use eml_protocol::RunKind;
+    assert_eq!(
+        runs,
+        [
+            (1, RunKind::Check),
+            (2, RunKind::Create),
+            (3, RunKind::Continue)
+        ]
     );
 }
 #[test]
@@ -1763,7 +1868,7 @@ fn refused_and_ready_sizes_render_from_the_same_projection_at_both_widths() {
 
 #[test]
 fn status_column_fits_the_full_label_at_minimum_and_default_widths() {
-    use eml_core::vocabulary::{EARLIER_COPY, Outcome};
+    use eml_core::catalog::{EARLIER_COPY, Outcome};
     use i_slint_core::{
         item_tree::ItemRc,
         items::{ComplexText, SimpleText},
@@ -1789,7 +1894,7 @@ fn status_column_fits_the_full_label_at_minimum_and_default_widths() {
         Outcome::NeedsChecking,
         Outcome::CopyUnverified,
         Outcome::Unknown,
-        Outcome::Canceled,
+        Outcome::Stopped,
         Outcome::NotProcessed,
     ]
     .into_iter()
@@ -2008,7 +2113,7 @@ fn headers_and_first_row_stay_fixed_across_run_and_filter_states() {
     let (c, release) = gate(root.path());
     let ui = c.window();
     let y = label(&ui, "Email").absolute_position().y;
-    let row_y = label(&ui, "one.eml. Waiting. Removals are unknown.")
+    let row_y = label(&ui, "one.eml. Waiting. 1 attachment.")
         .absolute_position()
         .y;
     release.release();
@@ -2025,7 +2130,7 @@ fn headers_and_first_row_stay_fixed_across_run_and_filter_states() {
     ui.invoke_toggle_problems();
     assert!((label(&ui, "Email").absolute_position().y - y).abs() <= 1.);
     assert!(
-        (label(&ui, "three.eml. Not an email. Removals are unknown.")
+        (label(&ui, "three.eml. Not an email. Attachments are unknown.")
             .absolute_position()
             .y
             - row_y)
@@ -2096,13 +2201,13 @@ fn request_banner_uses_the_plain_folder_explanation() {
     )));
 }
 #[test]
-fn unavailable_destination_keeps_checked_rows_and_disables_create() {
+fn unavailable_destination_keeps_checked_rows_and_offers_recheck() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let inputs = ["notes.eml", "agenda.eml"].map(|name| write(root.path(), name, ATTACHMENT));
     let missing = root.path().join("missing");
     let c = controller(root.path(), |request, control, sink| match request.mode {
-        RunMode::DryRun => eml_core::preview(request, control, sink),
+        RunMode::Check => eml_core::preview(request, control, sink),
         RunMode::Create => eml_core::run(request, control, sink),
     });
     c.stage(inputs.to_vec()).unwrap();
@@ -2112,7 +2217,7 @@ fn unavailable_destination_keeps_checked_rows_and_disables_create() {
     assert_eq!(rows.row_count(), 2);
     assert!(
         rows.iter()
-            .all(|row| row.status == "Ready" && row.chip1 == "report.pdf")
+            .all(|row| row.status == "Waiting for save folder" && row.chip1 == "report.pdf")
     );
     for row in rows.iter() {
         c.window().invoke_select_email(row.key);
@@ -2120,9 +2225,11 @@ fn unavailable_destination_keeps_checked_rows_and_disables_create() {
             "The save folder needs to be available before its copy names can be checked."
         ));
     }
-    assert!(!c.window().get_view().can_start);
+    assert!(c.window().get_view().can_start);
+    assert_eq!(c.window().get_view().primary, "Check Again");
     c.start_selection();
-    assert!(!c.is_busy(), "Unavailable folder must disable create");
+    pump(&c, || !c.is_busy());
+    assert_eq!(c.window().get_view().primary, "Check Again");
     assert!(!missing.exists());
 
     fs::create_dir(&missing).unwrap();
@@ -2136,6 +2243,33 @@ fn unavailable_destination_keeps_checked_rows_and_disables_create() {
         "agenda.attachments-removed.eml",
     ] {
         assert!(missing.join(name).is_file());
+    }
+}
+
+#[test]
+fn destination_footer_distinguishes_mirror_structure_from_file_names() {
+    init_no_event_loop();
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let folder = root.join("selected");
+    let source = write(&folder, "nested/one.eml", ATTACHMENT);
+    let destination = root.join("save");
+    fs::create_dir(&destination).unwrap();
+    for (input, mirror, hint) in [
+        (folder, true, "Copies keep the folder structure."),
+        (
+            source,
+            false,
+            "as name.attachments-removed.eml · never overwrites",
+        ),
+    ] {
+        let c = reviewed_controller(root);
+        c.stage(vec![input]).unwrap();
+        c.set_destination(Some(destination.clone()));
+        pump(&c, || !c.is_busy());
+        let ui = c.window();
+        assert_eq!(ui.get_view().mirrors_folders, mirror);
+        label(&ui, &format!("{} · {hint}", destination.display()));
     }
 }
 
@@ -2161,7 +2295,7 @@ fn unreadable_settings_filter_and_action_scope_are_visible() {
     assert_eq!(c.window().get_view().primary, "Remove Attachments");
     c.window().invoke_toggle_problems();
     assert_eq!(
-        label(&c.window(), "Show all emails").accessible_checked(),
+        label(&c.window(), "Show problems only").accessible_checked(),
         Some(true)
     );
     assert_eq!(c.window().get_rows().row_count(), 1);
@@ -2196,6 +2330,8 @@ fn failed_settings_save_keeps_session_choice_and_warns_until_retry_succeeds() {
     pump(&c, || report.is_file() && !c.is_busy());
     mock_elapsed_time(Duration::from_secs(7));
     c.tick();
+    assert_eq!(c.window().get_view().notice.as_str(), "Report saved.");
+    c.window().invoke_dismiss_notice();
     let warning = "Settings couldn’t be saved. Your choices apply for this session. Choose a save option to try again.";
     assert_eq!(c.window().get_view().notice, warning);
     assert_eq!(fs::read(original).unwrap(), b"leave this directory intact");
@@ -2227,7 +2363,8 @@ fn create_rejection_preserves_folder_recovery_without_dropping_inputs() {
     pump(&c, || !c.is_busy());
     assert_eq!(c.window().get_rows().row_count(), 1);
     assert_eq!(c.window().get_view().state, BatchState::Ready);
-    assert!(!c.window().get_view().can_start);
+    assert!(c.window().get_view().can_start);
+    assert_eq!(c.window().get_view().primary, "Check Again");
     c.set_destination(None);
     pump(&c, || !c.is_busy());
     assert!(c.window().get_view().can_start);
@@ -2457,7 +2594,8 @@ fn saved_check_or_stopped_report_does_not_cover_finished_create() {
         c.start_export(report.clone());
         pump(&c, || !c.is_busy());
         let prior = fs::read_to_string(report).unwrap();
-        assert_eq!(prior.contains("\"dry_run\":true"), !stopped);
+        assert!(prior.contains("\"check\":true"));
+        assert_eq!(prior.contains("\"kind\":\"create\""), stopped);
         if stopped {
             assert!(prior.contains("\"interrupted\":true"));
         }
@@ -2574,13 +2712,10 @@ fn preinventory_folder_loss_keeps_check_and_recovers_on_same_recent_choice() {
         (checked.chip1, checked.copy_size)
     );
     assert!(ui.get_view().banner.contains("wrote no copies"));
-    assert!(ui.get_view().footer_notice.contains("destination"));
-    assert!(
-        ui.get_view()
-            .summary
-            .contains("1 edit awaiting save folder")
-    );
-    assert!(!ui.get_view().can_start);
+    assert!(ui.get_view().banner.contains("destination"));
+    assert_eq!(row.status, "Waiting for save folder");
+    assert_eq!(ui.get_view().primary, "Check Again");
+    assert!(ui.get_view().can_start);
     assert_eq!(fs::read_dir(&offline).unwrap().count(), 0);
 
     let report = root.join("check.jsonl");
@@ -2589,7 +2724,7 @@ fn preinventory_folder_loss_keeps_check_and_recovers_on_same_recent_choice() {
     assert!(
         fs::read_to_string(report)
             .unwrap()
-            .contains("\"dry_run\":true")
+            .contains("\"check\":true")
     );
     fs::rename(offline, &destination).unwrap();
     let recent = ui.get_recent_destinations().row_data(0).unwrap();
@@ -2607,7 +2742,7 @@ fn preinventory_folder_loss_keeps_check_and_recovers_on_same_recent_choice() {
 }
 
 #[test]
-fn reset_guards_unsaved_check_done_and_stopped_report_bytes() {
+fn reset_guards_unsaved_create_and_stopped_report_bytes() {
     init_no_event_loop();
     for state in [BatchState::Ready, BatchState::Done, BatchState::Stopped] {
         let scratch = tempfile::tempdir().unwrap();
@@ -2620,7 +2755,7 @@ fn reset_guards_unsaved_check_done_and_stopped_report_bytes() {
                 let c = controller(root, |request, control, sink| {
                     run_with(request, control, sink, |event, target| {
                         if let Event::Item(item) = &event
-                            && matches!(item.result, eml_core::ItemResult::Created(..))
+                            && matches!(item.result, eml_core::ItemOutcome::Created(..))
                         {
                             control.request_stop();
                         }
@@ -2640,7 +2775,13 @@ fn reset_guards_unsaved_check_done_and_stopped_report_bytes() {
         let selected = c.selected_original();
         assert_eq!(ui.get_view().state, state);
         c.start_over();
+        if state == BatchState::Ready {
+            assert!(!ui.get_view().confirm_ingress);
+            assert_eq!(ui.get_view().state, BatchState::Empty);
+            continue;
+        }
         assert!(ui.get_view().confirm_ingress);
+        assert!(!ui.get_view().decision_body.contains("run "));
         ui.invoke_cancel_ingress();
         assert_eq!(c.selected_original(), selected);
         assert_eq!(ui.get_view().state, state);
@@ -2669,9 +2810,10 @@ fn reset_guards_unsaved_check_done_and_stopped_report_bytes() {
         assert_eq!(ui.get_view().state, BatchState::Empty);
         let saved = fs::read_to_string(report).unwrap();
         assert!(saved.contains("one.eml") && !saved.contains("later.eml"));
+        assert!(saved.contains("\"check\":true"));
         assert_eq!(
-            saved.contains("\"dry_run\":true"),
-            state == BatchState::Ready
+            saved.contains("\"kind\":\"create\""),
+            state != BatchState::Ready
         );
         assert_eq!(
             saved.contains("\"interrupted\":true"),
@@ -2722,7 +2864,7 @@ fn popup_path_rows_fit_and_dispatch_by_pointer_and_keyboard() {
             row.size()
         );
     };
-    label(&ui, "Next to originals ▾").mock_single_click(pointer);
+    label(&ui, "Next to originals").mock_single_click(pointer);
     mock_elapsed_time(Duration::from_millis(1));
     for path in [a, b] {
         inside_popup(&label(&ui, path));
@@ -2730,8 +2872,17 @@ fn popup_path_rows_fit_and_dispatch_by_pointer_and_keyboard() {
     label(&ui, a).mock_single_click(pointer);
     pump(&c, || !c.is_busy());
     assert_eq!(ui.get_view().destination_full, a);
-    label(&ui, "first ▾").mock_single_click(pointer);
+    label(&ui, a).mock_single_click(pointer);
     mock_elapsed_time(Duration::from_millis(1));
+    assert!(
+        ui.get_recent_destinations()
+            .iter()
+            .any(|choice| choice.current && choice.label == a)
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, a)
+            .any(|element| element.accessible_checked() == Some(true))
+    );
     key(&ui, slint::platform::Key::Tab);
     key(&ui, slint::platform::Key::Tab);
     key(&ui, slint::platform::Key::Return);
@@ -2770,11 +2921,12 @@ fn popup_path_rows_fit_and_dispatch_by_pointer_and_keyboard() {
 }
 
 #[test]
-fn attachment_only_check_explains_the_refusal_and_keeps_technical_detail() {
+fn malformed_check_explains_the_refusal_and_keeps_technical_detail() {
     init_no_event_loop();
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path();
-    let input = include_bytes!("../../../../tests/contract/mime/inputs/43-all-attachments.eml");
+    let input =
+        include_bytes!("../../../../tests/contract/mime/inputs/18-incomplete-multipart.eml");
     let source = write(root, "attachments.eml", input);
     let c = reviewed_controller(root);
     c.stage(vec![source.clone()]).unwrap();
@@ -2782,11 +2934,10 @@ fn attachment_only_check_explains_the_refusal_and_keeps_technical_detail() {
     select_first(&c);
     assert_eq!(
         c.window().get_detail().sentence,
-        "The message body could not be kept safely after removing the attachments. No copy was made."
+        "This email’s structure is damaged or incomplete. No copy will be made."
     );
     let detailed = c.clipboard_text().unwrap();
-    assert!(detailed.contains("NO_SAFE_COPY"));
-    assert!(detailed.contains("No direct child with absent or inline disposition would survive"));
+    assert!(detailed.contains("MALFORMED"));
     assert!(!c.window().get_view().can_start);
     assert_eq!(fs::read(source).unwrap(), input);
     assert!(!root.join("attachments.attachments-removed.eml").exists());

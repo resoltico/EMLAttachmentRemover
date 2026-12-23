@@ -78,7 +78,15 @@ pub(crate) fn archive(out: &std::path::Path) -> Result<()> {
     let unknown =
         capture(Command::new("git").args(["ls-files", "--others", "--exclude-standard", "-z"]))?;
     if !unknown.is_empty() {
-        return Err(format!("Source archive refuses untracked files; review and add intended source first:\n{unknown}").into());
+        let paths = unknown
+            .split_terminator('\0')
+            .map(|name| format!("  {name:?}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Err(format!(
+            "Source archive refuses untracked files; review and add intended source first:\n{paths}"
+        )
+        .into());
     }
     let revision = revision()?;
     let stamp = crate::archive::Timestamp::for_revision(&revision)?;
@@ -133,13 +141,7 @@ pub(crate) fn archive(out: &std::path::Path) -> Result<()> {
     crate::archive::write(&tree, &staged, &stamp)?;
     unchanged(&index, &originals)?;
     fs::create_dir_all(out)?;
-    let mut publication = tempfile::NamedTempFile::new_in(out)?;
-    std::io::copy(&mut fs::File::open(staged)?, publication.as_file_mut())?;
-    publication.as_file().sync_all()?;
-    publication
-        .persist_noclobber(destination)
-        .map_err(|error| error.error)?;
-    Ok(())
+    crate::archive::publish(&staged, &destination)
 }
 
 fn unchanged(

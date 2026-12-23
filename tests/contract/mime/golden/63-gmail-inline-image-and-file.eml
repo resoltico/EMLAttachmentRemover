@@ -1,0 +1,54 @@
+MIME-Version: 1.0
+From: Liga Kalnina <liga.kalnina@gmail.com>
+Date: Mon, 21 Dec 2026 11:20:05 +0200
+Message-ID: <CAJ6bc65996a1b46932ba66c43a99bcfe@mail.gmail.com>
+Subject: Chart
+To: Janis Ozols <janis@example.net>
+Content-Type: multipart/mixed; boundary="000000000000643dba7a9f072ca0"
+
+--000000000000643dba7a9f072ca0
+Content-Type: multipart/related; boundary="000000000000241f78e58491b327"
+
+--000000000000241f78e58491b327
+Content-Type: multipart/alternative; boundary="0000000000005e58838aa702d031"
+
+--0000000000005e58838aa702d031
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+See chart below
+
+[image: chart.png]
+
+and the full report attached.
+--0000000000005e58838aa702d031
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<div dir=3D"ltr">See chart below<div><img src=3D"cid:ii_4hfx403450" alt=3D"=
+chart.png" width=3D"542" height=3D"310"><br></div><div>and the full report =
+attached.</div></div>
+--0000000000005e58838aa702d031--
+--000000000000241f78e58491b327
+Content-Type: image/png; name="chart.png"
+Content-Disposition: inline; filename="chart.png"
+Content-Transfer-Encoding: base64
+Content-ID: <ii_4hfx403450>
+X-Attachment-Id: ii_4hfx403450
+
+iVBORw0KGgoAAAANSUhEUkFYhaLDELaoTDzPNjImhXG7Ra3TSGh66sa5cMJST4oXYBuYZ5KuYCB4
+bgB9/LK7y76E9z9Bjws4BXPOOz4l7BW6xBqXlHriqbfKITJNRm+q800z9Z7ns8buXHRq60fkKs1y
+EBOH2N/09IfLv0brVJqql5QwxTChanU1NIKpLDAQG7WHwPi2BRW9jcfWfSQnqcl+tcryWoFTf5SB
+cGLhlQTFGmokgaChf323kB7JrLGitKP2PYJpTUG/ug8Cqp36M4ep6dN7rMwLXm7dSvdoX/9h7Llp
+PMJQgPMth7TVvyT9o8MZt78SwuEIptQw6DlaJw==
+--000000000000241f78e58491b327--
+--000000000000643dba7a9f072ca0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:53945e1b9f48c3c767db4ead2b1afa64921c348d760165f07b6bd31f4b462ab7  256  application/pdf  Full report.pdf
+--000000000000643dba7a9f072ca0--

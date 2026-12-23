@@ -22,7 +22,8 @@ struct Arguments {
 }
 #[derive(Subcommand)]
 enum Task {
-    /// Build target-specific CLI and macOS app archives (native target by default).
+    /// Build archives for the native target by default.
+    /// With no kind selected, build CLI and app on macOS or CLI elsewhere.
     Dist {
         #[arg(long)]
         cli: bool,

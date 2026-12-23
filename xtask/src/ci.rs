@@ -11,7 +11,6 @@ pub(crate) fn run(rust_only: bool) -> Result<()> {
     } else {
         &[]
     };
-    // Force warnings keep structural review thresholds visible even with warnings=deny.
     let mut clippy = Command::new("cargo");
     clippy
         .args([
@@ -26,13 +25,7 @@ pub(crate) fn run(rust_only: bool) -> Result<()> {
     if cfg!(target_os = "macos") {
         clippy.args(["--features", "eml-gui/desktop"]);
     }
-    clippy.args([
-        "--",
-        "--force-warn",
-        "clippy::too_many_lines",
-        "--force-warn",
-        "clippy::cognitive_complexity",
-    ]);
+    clippy.args(["--", "-D", "warnings"]);
     command(&mut clippy)?;
     command(
         Command::new("cargo")

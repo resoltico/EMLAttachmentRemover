@@ -1,7 +1,7 @@
 //! One-list product language; protocol diagnostics remain verbatim in exports.
 use crate::state::{Batch, ReportSource, State};
-use eml_core::vocabulary::{
-    BatchTotals, HeadlineMode, ORIGINALS_UNCHANGED, REMOVALS, format_bytes,
+use eml_core::catalog::{
+    ATTACHMENTS, BatchTotals, HeadlineMode, ORIGINALS_UNCHANGED, format_bytes,
 };
 pub(super) struct Header {
     pub title: String,
@@ -11,6 +11,7 @@ pub(super) struct Header {
 }
 pub(super) fn header(
     batch: &Batch,
+    problem_count: usize,
     totals: &BatchTotals,
     inventory: Option<(u32, bool)>,
     checked: usize,
@@ -18,8 +19,7 @@ pub(super) fn header(
     missing: usize,
 ) -> Header {
     let total = inventory.map(|(total, _complete)| total);
-    let problems = totals.problems();
-    let pill = problem_filter(problems, batch.problems_only).into();
+    let pill = problem_filter(problem_count).into();
     let incomplete_create = batch
         .create
         .as_ref()
@@ -47,8 +47,8 @@ pub(super) fn header(
                     vec![
                         format!(
                             "{} of {} checked",
-                            eml_core::vocabulary::format_count(checked),
-                            eml_core::vocabulary::format_count(n as usize)
+                            eml_core::catalog::format_count(checked),
+                            eml_core::catalog::format_count(n as usize)
                         ),
                         "nothing is written yet".into(),
                     ]
@@ -63,7 +63,7 @@ pub(super) fn header(
                 failure,
             );
             problem = h.take_problem();
-            (h.verdict, h.parts)
+            (h.verdict, totals.plans.labels().collect())
         }
         State::Removing => (
             "Removing attachments…".into(),
@@ -80,7 +80,7 @@ pub(super) fn header(
             if missing > 0 {
                 h.parts.push(format!(
                     "{} no longer found",
-                    eml_core::vocabulary::format_count(missing)
+                    eml_core::catalog::format_count(missing)
                 ));
             }
             (h.verdict, h.parts)
@@ -94,11 +94,9 @@ pub(super) fn header(
     }
 }
 
-pub(super) fn problem_filter(problems: usize, filtered: bool) -> &'static str {
+pub(super) fn problem_filter(problems: usize) -> &'static str {
     if problems == 0 {
         ""
-    } else if filtered {
-        "Show all emails"
     } else {
         "Show problems only"
     }
@@ -110,7 +108,7 @@ pub(super) fn estimate(seconds: Option<u64>) -> String {
         Some(0..=59) => "Less than a minute".into(),
         Some(seconds) => format!(
             "About {} {}",
-            eml_core::vocabulary::format_count(seconds.div_ceil(60) as usize),
+            eml_core::catalog::format_count(seconds.div_ceil(60) as usize),
             if seconds.div_ceil(60) == 1 {
                 "minute"
             } else {
@@ -122,6 +120,8 @@ pub(super) fn estimate(seconds: Option<u64>) -> String {
 
 pub(super) fn controls() -> crate::AppWords {
     crate::AppWords {
+        dismiss_notice: "Dismiss".into(),
+        copy_run_details: "Copy Processing Details".into(),
         new_batch_title: "Save this batch’s report?".into(),
         about_title: format!("About {product}", product = eml_core::product::DISPLAY_NAME).into(),
         version_prefix: "Version ".into(),
@@ -149,9 +149,9 @@ pub(super) fn controls() -> crate::AppWords {
         email: "Email".into(),
         emails: "Emails".into(),
         details_label: "Email details".into(),
-        attachments: REMOVALS.into(),
+        attachments: ATTACHMENTS.into(),
         size: "Size".into(),
-        status: eml_core::vocabulary::fields::STATUS.into(),
+        status: eml_core::catalog::fields::STATUS.into(),
         show_copy: "Show Copy".into(),
         show_original: "Show Original".into(),
         copy_details: "Copy Details".into(),
@@ -159,6 +159,7 @@ pub(super) fn controls() -> crate::AppWords {
         next_to: "Next to originals".into(),
         choose_folder: "Choose Folder…".into(),
         destination_hint: format!("as name{} · never overwrites", eml_core::COPY_SUFFIX).into(),
+        mirrored_folder_hint: eml_core::catalog::MIRRORED_FOLDER_HINT.into(),
         stop: "Stop".into(),
         stopping: "Stopping…".into(),
         show_output: crate::platform::file_manager_label().into(),
@@ -210,8 +211,8 @@ pub(super) fn footer(state: State) -> String {
 pub(super) fn progress(done: usize, total: u32, remaining: Option<u64>) -> String {
     format!(
         "{} of {} done · {}",
-        eml_core::vocabulary::format_count(done),
-        eml_core::vocabulary::format_count(total as usize),
+        eml_core::catalog::format_count(done),
+        eml_core::catalog::format_count(total as usize),
         estimate(remaining)
     )
 }
@@ -233,14 +234,8 @@ pub(super) fn request_error(error: &eml_core::RequestPathError) -> String {
 pub(super) const OPENING: &str = "Opening…";
 
 pub(super) fn attachment_name(part: &eml_core::RemovedPart) -> String {
-    eml_core::vocabulary::part_name(part).to_string()
+    eml_core::catalog::part_name(part).to_string()
 }
-pub(super) const WAITING: &str = "Waiting";
-pub(super) const WAITING_DETAIL: &str = "Waiting to be copied.";
-pub(super) const MISSING: &str = "No longer found";
-pub(super) const MISSING_DETAIL: &str = "This file was no longer there when the copies were made.";
-pub(super) const START_FAILED: &str = "Couldn’t copy";
-pub(super) const LAUNCH_FAILED: &str = "Couldn’t start processing. Try again.";
 pub(super) const STARTING: &str = "Starting…";
 pub(super) const CHECK_METADATA: &str = "Metadata from: read-only check\n";
 pub(super) const CREATE_METADATA: &str = "Metadata from: attachment removal\n";
@@ -260,10 +255,6 @@ pub(crate) const BUNDLE_CONTENTS_MISSING: &str = "Desktop executable has no Cont
 pub(crate) fn report_filename(date: impl std::fmt::Display) -> String {
     format!("EML emails {date}.jsonl")
 }
-
-pub(crate) const REVISION_EXHAUSTED: &str = "batch revision exhausted";
-
-pub(crate) const GENERATION_EXHAUSTED: &str = "worker generation exhausted";
 
 /// Failure to locate the desktop home folder.
 pub const HOME_UNAVAILABLE: &str = "Cannot locate your home folder";
@@ -298,7 +289,7 @@ pub(super) const EML_FILTER: &str = "EML messages";
 pub(super) const REPORT_FILTER: &str = "JSON Lines report";
 
 pub(super) fn failure_details(error: &eml_core::OperationFailure) -> String {
-    use eml_core::vocabulary::fields;
+    use eml_core::catalog::fields;
     let detail = eml_core::display::DisplayText::new(error.detail());
     let native = error
         .native_diagnostic()
@@ -318,7 +309,7 @@ pub(super) fn failure_details(error: &eml_core::OperationFailure) -> String {
             details,
             "{}: {}",
             fields::CLEANUP,
-            eml_core::vocabulary::cleanup_label(cleanup.state)
+            eml_core::catalog::cleanup_label(cleanup.state)
         );
         if let Some(code) = cleanup.native_code {
             let _ = writeln!(details, "{}: {code}", fields::NATIVE_CODE);
@@ -358,9 +349,7 @@ fn suggested_report_name_keeps_the_supplied_date_and_jsonl_suffix() {
     assert_eq!(report_filename("2026-01-02"), "EML emails 2026-01-02.jsonl");
 }
 
-pub(super) const COPYING: &str = "Copying…";
 pub(super) const COPYING_SPOKEN: &str = "Copying";
-pub(super) const COPYING_DETAIL: &str = "Processing this email.";
 
 pub(super) fn retained_report_notice(source: ReportSource) -> Option<&'static str> {
     match source {
@@ -373,13 +362,11 @@ pub(super) fn retained_report_notice(source: ReportSource) -> Option<&'static st
 pub(super) fn report_decision(pending: u64, current: Option<u64>) -> (String, &'static str) {
     match current {
         Some(generation) if generation == pending => (
-            format!("The current results and report from run {generation} will be cleared."),
+            "The current results and unsaved report will be cleared.".into(),
             "Discard Report",
         ),
-        Some(generation) => (
-            format!(
-                "A newer report from run {generation} is available. Review it before clearing the batch."
-            ),
+        Some(_) => (
+            "A newer report is available. Review it before clearing the batch.".into(),
             "Review New Report",
         ),
         None => ("The report is unavailable.".into(), "Review Report"),
@@ -393,8 +380,13 @@ pub(super) const REPORT_SAVE_IN_PROGRESS: &str =
 pub(super) fn primary(state: State, full_batch: bool) -> &'static str {
     match (state, full_batch) {
         (State::Stopped, true) => "Continue Full Batch",
-        (State::Stopped, false) => eml_core::vocabulary::CONTINUE_COPY,
+        (State::Stopped, false) => eml_core::catalog::CONTINUE_COPY,
         (_, true) => "Remove from Full Batch",
-        (_, false) => eml_core::vocabulary::remove_attachments_label(),
+        (_, false) => eml_core::catalog::remove_attachments_label(),
     }
 }
+
+pub(super) const PRIMARY_ACTION_FAILED: &str = "A primary batch action cannot contain new paths.";
+
+pub(super) const SESSION_KIND_MISMATCH: &str =
+    "The desktop worker received an unexpected session result.";

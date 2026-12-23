@@ -1,0 +1,21 @@
+protects = "An attachment is removed from the original message while Mailman footer text remains."
+changed_from_v13 = "Outcome changes from no change to edited. Recursive policy changes the removed sections. Adds the deterministic removal note. Records why attachment-like content stays."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "1.2"
+content_type = "application/pdf"
+filename = "minutes-2026-12.pdf"
+encoded_bytes = 513
+decoded_bytes = 256
+reason = "attachment"
+
+[[kept]]
+section = "1"
+content_type = "multipart/mixed"
+encoded_bytes = 46
+reason = "preamble"
+
+[warning]
+attachments_kept = false

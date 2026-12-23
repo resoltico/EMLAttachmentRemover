@@ -41,10 +41,13 @@ pub(super) enum FailureContext {
     LostSourceFolder(PathBuf),
     WorkingFolder(PathBuf),
     Discovery(PathBuf),
+    ReviewSource(PathBuf),
     SharedMirror,
+    BlockedMirror(PathBuf, bool),
     ExistingCopy,
+    OccupiedCopy(PathBuf),
     #[cfg(windows)]
-    WindowsPath(crate::fs::PathRefusal),
+    WindowsPath(crate::fs::PathRefusal, Option<PathBuf>),
     #[cfg(windows)]
     UnmatchedPattern,
 }
@@ -61,6 +64,17 @@ pub struct OperationFailure {
     cleanup: Option<Arc<crate::CleanupReceipt>>,
 }
 impl OperationFailure {
+    pub(super) fn for_occupied_copy(mut self, path: PathBuf) -> Self {
+        self.context = FailureContext::OccupiedCopy(path);
+        self
+    }
+    /// Observed spelling of a copy that occupies the requested destination.
+    pub fn occupied_copy_path(&self) -> Option<&std::path::Path> {
+        match &self.context {
+            FailureContext::OccupiedCopy(path) => Some(path),
+            _ => None,
+        }
+    }
     pub(super) fn for_existing_copy(mut self) -> Self {
         self.context = FailureContext::ExistingCopy;
         self
@@ -77,6 +91,23 @@ impl OperationFailure {
     }
     pub(super) fn for_shared_mirror(mut self) -> Self {
         self.context = FailureContext::SharedMirror;
+        self
+    }
+    pub(super) fn for_review_source(mut self, path: PathBuf) -> Self {
+        if matches!(self.context, FailureContext::Operation) {
+            self.context = FailureContext::ReviewSource(path);
+        }
+        self
+    }
+    /// Original path whose evidence differed from the completed Check.
+    pub fn review_source(&self) -> Option<&std::path::Path> {
+        match &self.context {
+            FailureContext::ReviewSource(path) => Some(path),
+            _ => None,
+        }
+    }
+    pub(super) fn for_blocked_mirror(mut self, path: PathBuf, link: bool) -> Self {
+        self.context = FailureContext::BlockedMirror(path, link);
         self
     }
     pub(super) fn at_discovery(mut self, path: PathBuf) -> Self {
@@ -102,7 +133,13 @@ impl OperationFailure {
                 crate::fs::PathRefusal::Namespace => "Unsupported Windows path expression",
             },
         );
-        failure.context = FailureContext::WindowsPath(reason);
+        failure.context = FailureContext::WindowsPath(reason, None);
+        failure
+    }
+    #[cfg(windows)]
+    pub(super) fn windows_save_folder(reason: crate::fs::PathRefusal, path: PathBuf) -> Self {
+        let mut failure = Self::windows_path(reason);
+        failure.context = FailureContext::WindowsPath(reason, Some(path));
         failure
     }
     /// A frontend event/report adapter failed. This grants no publication facts
@@ -111,7 +148,7 @@ impl OperationFailure {
         let mut failure = Self::new(
             ErrorCode::OutputFailed,
             ErrorPhase::Delivery,
-            crate::vocabulary::DELIVERY_DETAIL,
+            crate::catalog::DELIVERY_DETAIL,
         );
         failure.cause = Some(error.into());
         failure
@@ -130,11 +167,15 @@ impl OperationFailure {
     }
     /// Plain core-owned guidance, preserving the facts responsible for failure.
     pub fn explanation(&self) -> String {
-        crate::vocabulary::operation_explanation(self, &self.context)
+        crate::catalog::operation_explanation(self, &self.context)
+    }
+    /// Plain core-owned guidance during a read-only Check.
+    pub fn check_explanation(&self) -> String {
+        crate::catalog::operation_check_explanation(self, &self.context)
     }
     /// Short human label selected from the same typed context as the explanation.
     pub fn label(&self) -> &'static str {
-        crate::vocabulary::operation_label(self.code, self.phase, &self.context)
+        crate::catalog::operation_label(self.code, self.phase, &self.context)
     }
     /// Whether an explicit work-item count (rather than a path/depth bound) was exceeded.
     pub fn is_selection_limit(&self) -> bool {
@@ -205,7 +246,7 @@ impl OperationFailure {
     /// A refusal verdict, rather than a misleading partial inventory count.
     pub fn refusal_headline(&self) -> Option<String> {
         (self.code == ErrorCode::InputLimitExceeded)
-            .then(|| crate::vocabulary::limit_headline(&self.context))
+            .then(|| crate::catalog::limit_headline(&self.context))
     }
     /// Core diagnostic fields for pre-stream refusals; native errors remain numeric.
     pub fn diagnostic(&self) -> String {
@@ -215,17 +256,21 @@ impl OperationFailure {
         format!(
             "{}\n[{}: {} · {}: {} · {}: {}{native}]",
             self.explanation(),
-            crate::vocabulary::fields::CODE,
+            crate::catalog::fields::CODE,
             self.code,
-            crate::vocabulary::fields::PHASE,
+            crate::catalog::fields::PHASE,
             self.phase,
-            crate::vocabulary::fields::DETAIL,
+            crate::catalog::fields::DETAIL,
             self.detail
         )
     }
     /// Exact numeric cause without unbounded/localized io::Error text or payload.
     pub fn native_diagnostic(&self) -> Option<NativeDiagnostic> {
         let error = self.native_error()?;
+        #[cfg(windows)]
+        if let Some((status, win32)) = crate::fs::rename_status(error) {
+            return Some(NativeDiagnostic::NtStatus { status, win32 });
+        }
         error.raw_os_error().map(NativeDiagnostic::OsCode)
     }
     pub(super) fn with_context(
@@ -354,7 +399,7 @@ struct ReportCleanupFailure {
 }
 impl std::fmt::Display for ReportCleanupFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&crate::vocabulary::report_cleanup_explanation(
+        f.write_str(&crate::catalog::report_cleanup_explanation(
             &self.primary,
             &self.path,
             &self.cleanup,
@@ -434,8 +479,8 @@ mod tests {
     #[test]
     fn raw_message_size_and_mime_complexity_have_distinct_guidance() {
         for (refusal, guidance) in [
-            (Refusal::MessageTooLarge, "268.4 MB"),
-            (Refusal::LimitExceeded, "inspected MIME part or header"),
+            (Refusal::MessageTooLarge, "256 MiB"),
+            (Refusal::LimitExceeded, "10,000 inspected parts"),
         ] {
             let failure = OperationFailure::new(
                 ErrorCode::LimitExceeded,

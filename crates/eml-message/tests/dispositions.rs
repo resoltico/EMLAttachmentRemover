@@ -5,65 +5,43 @@ const END: &str = "--B--\r\n";
 const FILE: &str = "--B\r\nContent-Disposition: attachment\r\n\r\nfile\r\n";
 
 #[test]
-fn explicit_attachment_on_any_wrapper_removes_the_entire_opaque_entity() {
-    for media in [
-        "multipart/mixed",
-        "multipart/signed",
-        "multipart/report",
-        "message/global",
-    ] {
-        let keep = "--B\r\nContent-Type: multipart/encrypted\r\n\r\nopaque body\r\n";
+fn attached_unprotected_multipart_can_be_removed_without_parsing_its_payload() {
+    for media in ["multipart/mixed", "multipart/report"] {
+        let keep = "--B\r\n\r\nbody\r\n";
         let input = format!(
-            "{ROOT}{keep}--B\r\nContent-Type: {media}\r\nContent-Disposition: attachment\r\nContent-Transfer-Encoding: unknown\r\n\r\ninvalid interior\r\n{END}"
+            "{ROOT}{keep}--B\r\nContent-Type: {media}\r\nContent-Disposition: attachment\r\n\r\ninvalid interior\r\n{END}"
         );
         let Preparation::Edited(edit) =
             prepare_message(input.as_bytes(), &RunControl::default()).unwrap()
         else {
             panic!("expected edit")
         };
-        assert_eq!(edit.as_bytes(), format!("{ROOT}{keep}{END}").as_bytes());
+        assert!(
+            edit.as_bytes()
+                .starts_with(format!("{ROOT}{keep}").as_bytes())
+        );
+        assert!(edit.as_bytes().ends_with(END.as_bytes()));
         assert_eq!(edit.removed()[0].content_type, media);
-        assert_eq!(edit.retention().opaque_compounds, 1);
+        assert_eq!(edit.removed()[0].decoded_bytes, None);
     }
 }
 
 #[test]
-fn retained_reasons_are_bounded_and_inline_names_are_not_filename_only() {
-    let survivors = concat!(
-        "--B\r\nContent-Disposition: attachment\r\nContent-ID:\r\n\r\ncid\r\n",
-        "--B\r\nContent-Disposition: attachment\r\nContent-Location:\r\n\r\nlocation\r\n",
-        "--B\r\nContent-Disposition: x-extension\r\n\r\nunknown\r\n",
-        "--B\r\nContent-Type: text/plain; name=body.txt\r\n\r\nnamed\r\n",
-        "--B\r\nContent-Disposition: inline; filename=inline.txt\r\n\r\ninline\r\n",
-    );
-    let input = format!("{ROOT}{survivors}{FILE}{END}");
-    let Preparation::Edited(edit) =
-        prepare_message(input.as_bytes(), &RunControl::default()).unwrap()
-    else {
-        panic!("expected edit")
-    };
-    assert_eq!(
-        edit.as_bytes(),
-        format!("{ROOT}{survivors}{END}").as_bytes()
-    );
-    assert_eq!(edit.retention().possible_resources, 2);
-    assert_eq!(edit.retention().unknown_dispositions, 1);
-    assert_eq!(edit.retention().filename_only, 1);
-}
-
-#[test]
-fn conflicting_or_unknown_sole_survivors_cannot_authorize_an_edit() {
-    for headers in [
-        "Content-Disposition: attachment\r\nContent-ID:\r\n",
-        "Content-Disposition: x-extension\r\n",
-    ] {
-        let input = format!("{ROOT}--B\r\n{headers}\r\nkept\r\n{FILE}{END}");
+fn extension_and_missing_disposition_types_are_attachments() {
+    for disposition in ["x-extension", "filename=f.txt"] {
+        let input = format!(
+            "{ROOT}--B\r\nContent-Type: application/octet-stream\r\nContent-Disposition: {disposition}\r\n\r\nfile\r\n{FILE}{END}"
+        );
+        let Preparation::Edited(edit) =
+            prepare_message(input.as_bytes(), &RunControl::default()).unwrap()
+        else {
+            panic!("expected edit")
+        };
+        assert_eq!(edit.removed().len(), 2);
+        assert_eq!(edit.note().entries, 2);
         assert!(matches!(
-            prepare_message(input.as_bytes(), &RunControl::default()),
-            Err(PreparationError::Refused {
-                kind: Refusal::NoSafeCopy,
-                ..
-            })
+            prepare_message(edit.as_bytes(), &RunControl::default()),
+            Ok(Preparation::NoChange(_))
         ));
     }
 }
@@ -103,7 +81,11 @@ fn malformed_filename_parameters_still_allow_a_byte_exact_edit() {
         else {
             panic!("expected edit for {headers:?}");
         };
-        assert_eq!(edit.as_bytes(), format!("{ROOT}{keep}{END}").as_bytes());
+        assert!(
+            edit.as_bytes()
+                .starts_with(format!("{ROOT}{keep}").as_bytes())
+        );
+        assert!(edit.as_bytes().ends_with(END.as_bytes()));
     }
 }
 
@@ -126,7 +108,11 @@ fn valid_quoted_and_continued_attachment_controls_authorize_an_edit() {
         else {
             panic!("expected edit")
         };
-        assert_eq!(edit.as_bytes(), format!("{ROOT}{keep}{END}").as_bytes());
+        assert!(
+            edit.as_bytes()
+                .starts_with(format!("{ROOT}{keep}").as_bytes())
+        );
+        assert!(edit.as_bytes().ends_with(END.as_bytes()));
         assert_eq!(
             edit.removed()[0]
                 .filename

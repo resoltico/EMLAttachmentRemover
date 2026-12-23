@@ -1,0 +1,66 @@
+Content-Type: multipart/mixed; boundary="------------zUsi5LZECNwu4Dibh2u7AkWm"
+Message-ID: <0cd47fb520f04426c629223b@example.org>
+Date: Mon, 21 Dec 2026 12:01:33 +0200
+MIME-Version: 1.0
+User-Agent: Mozilla Thunderbird
+Content-Language: en-US
+To: Janis Ozols <janis@example.net>
+From: Karlis Berzins <karlis@example.org>
+Subject: Fwd: Invoice and photo
+
+This is a multi-part message in MIME format.
+--------------zUsi5LZECNwu4Dibh2u7AkWm
+Content-Type: text/plain; charset=UTF-8; format=flowed
+Content-Transfer-Encoding: 7bit
+
+Forwarding the original with its attachments.
+--------------zUsi5LZECNwu4Dibh2u7AkWm
+Content-Type: message/rfc822; charset=UTF-8; name="Invoice and photo.eml"
+Content-Disposition: attachment; filename="Invoice and photo.eml"
+
+MIME-Version: 1.0
+From: Liga Kalnina <liga.kalnina@gmail.com>
+Date: Mon, 21 Dec 2026 11:20:05 +0200
+Message-ID: <CAJ14739264cdd13f39ac3fe18ae7a7b2@mail.gmail.com>
+Subject: Invoice and photo
+To: Janis Ozols <janis@example.net>
+Content-Type: multipart/mixed; boundary="0000000000000ad90b0b864d6f07"
+
+--0000000000000ad90b0b864d6f07
+Content-Type: multipart/alternative; boundary="000000000000d78b87ea50596eca"
+
+--000000000000d78b87ea50596eca
+Content-Type: text/plain; charset="UTF-8"
+
+Original text with the details.
+--000000000000d78b87ea50596eca
+Content-Type: text/html; charset="UTF-8"
+
+<div dir="ltr">Original text with the details.</div>
+--000000000000d78b87ea50596eca--
+--0000000000000ad90b0b864d6f07
+Content-Type: application/pdf; name="inner-invoice.pdf"
+Content-Disposition: attachment; filename="inner-invoice.pdf"
+Content-Transfer-Encoding: base64
+Content-ID: <f_938ulps7n0>
+X-Attachment-Id: f_938ulps7n0
+
+JVBERi0xLjcKJeLjz9MKXL2VdZiXNVJ1OYMDI/4MuAf/4ScUfp16YEfaNSQ2IRWHwQKPixRNKexs
+jfYOpYWb3GjLR9ijI45e6eZZwlDFEq2+qzeH0nqDywvPdAxKerdDkATKoDgl5bkCAVHzjPbpYIt8
+d+R0lNqancm7/sjjdFC1e5sNxKc+NkObamr6t9MW5yCmGOZZjFAcmmR6AuAlE4kjStNcKETBkRlp
+TzbjCXbXMFNZLb0kMIYqlpQLo7+KZJCyBKjWlUA1LRWc9S9ntK2WbAkwIxjayTkiX5IG60wCGdqQ
+CrxnWYumx5v54OXHW3Tz/96PrliwLC0vnUBcwA==
+--0000000000000ad90b0b864d6f07
+Content-Type: image/jpeg; name="inner-photo.jpg"
+Content-Disposition: attachment; filename="inner-photo.jpg"
+Content-Transfer-Encoding: base64
+Content-ID: <f_6gijh9nym0>
+X-Attachment-Id: f_6gijh9nym0
+
+/9j/4AAQSkZJRgChy0l9aKMlGyLV2oZVXfo+8+XdKFJ/TmKDQ4osWC6qEsR96qWZ6g7xQ6kgptGV
+Xgoe/cnmTLUely/nv2ChVF04//1j2LIbUQyWQA9aYXQQGJlS667lBkYz4tOPenSQBeKpZsboQnP5
+ljQirJKNPd3JbaXMCYE+Bt7uNsAj5y0f0QaqBzYl+Fc1KFNVoh0N29ZeLQeu6WWEOXHYoZKEbOzA
+ZVEUJwVw5d2HOiYd+GViE/Ilg6j4jUQT+47u2UIeF75wZKJAfVt4tq16Sti/GvxCUy9TDXP4/c7m
+lk7cuVPh9PSoDmUiehFaJMDzFD+CBeWFeCNDWw==
+--0000000000000ad90b0b864d6f07--
+--------------zUsi5LZECNwu4Dibh2u7AkWm--

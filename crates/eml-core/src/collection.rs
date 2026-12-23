@@ -14,6 +14,7 @@ use std::{
     io,
     path::{Path, PathBuf},
 };
+mod names;
 #[cfg(windows)]
 mod wildcard;
 
@@ -30,7 +31,7 @@ pub const MAX_WALK_DEPTH: usize = 64;
 #[derive(Debug)]
 pub enum InvalidRequest {
     /// The explicit read-only operation requires a read-only request.
-    DryRunModeRequired,
+    CheckModeRequired,
     /// Pure native representation/resource validation failed.
     Paths(RequestPathError),
     /// The supplied absolute working directory could not bind.
@@ -61,24 +62,29 @@ impl InvalidRequest {
                 e,
             )
             .for_working_folder(path),
-            Self::OutputDirectory {
-                path,
-                error: e,
-                link,
-            } => OperationFailure::io(
-                ErrorCode::BindFailed,
-                ErrorPhase::Admission,
-                "The save folder could not be opened",
-                e,
-            )
-            .for_output_binding(path, link),
+            Self::OutputDirectory { path, error, link } => {
+                #[cfg(windows)]
+                if let Some(reason) = error
+                    .get_ref()
+                    .and_then(|cause| cause.downcast_ref::<crate::fs::PathRefusal>())
+                {
+                    return OperationFailure::windows_save_folder(*reason, path);
+                }
+                OperationFailure::io(
+                    ErrorCode::BindFailed,
+                    ErrorPhase::Admission,
+                    "The save folder could not be opened",
+                    error,
+                )
+                .for_output_binding(path, link)
+            }
             Self::Paths(e) => OperationFailure::io(
                 ErrorCode::InputAdmissionFailed,
                 ErrorPhase::Admission,
                 "Run request failed path admission",
                 io::Error::new(io::ErrorKind::InvalidInput, e),
             ),
-            Self::DryRunModeRequired => OperationFailure::new(
+            Self::CheckModeRequired => OperationFailure::new(
                 ErrorCode::InputAdmissionFailed,
                 ErrorPhase::Admission,
                 "The read-only operation requires a read-only request",
@@ -89,13 +95,20 @@ impl InvalidRequest {
 impl std::fmt::Display for InvalidRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::DryRunModeRequired => f.write_str("dry_run requires RunMode::DryRun"),
+            Self::CheckModeRequired => f.write_str("check requires RunMode::Check"),
             Self::Paths(error) => error.fmt(f),
             Self::WorkingDirectory { path, .. } => {
-                f.write_str(&crate::vocabulary::working_folder_unavailable(path))
+                f.write_str(&crate::catalog::working_folder_unavailable(path))
             }
-            Self::OutputDirectory { path, .. } => {
-                f.write_str(&crate::vocabulary::output_folder_unavailable(path))
+            Self::OutputDirectory { path, error, link } => {
+                #[cfg(windows)]
+                if let Some(reason) = error
+                    .get_ref()
+                    .and_then(|cause| cause.downcast_ref::<crate::fs::PathRefusal>())
+                {
+                    return f.write_str(&crate::catalog::windows_save_folder_error(path, *reason));
+                }
+                f.write_str(&crate::catalog::output_binding_error(path, error, *link))
             }
         }
     }
@@ -103,7 +116,7 @@ impl std::fmt::Display for InvalidRequest {
 impl std::error::Error for InvalidRequest {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(match self {
-            Self::DryRunModeRequired => return None,
+            Self::CheckModeRequired => return None,
             Self::Paths(error) => error,
             Self::WorkingDirectory { error, .. } | Self::OutputDirectory { error, .. } => error,
         })
@@ -213,7 +226,10 @@ fn definite_path_refusal(error: &io::Error) -> bool {
         );
     }
     #[cfg(unix)]
-    if error.raw_os_error() == Some(rustix::io::Errno::NAMETOOLONG.raw_os_error()) {
+    if error.raw_os_error().is_some_and(|code| {
+        code == rustix::io::Errno::NAMETOOLONG.raw_os_error()
+            || code == rustix::io::Errno::LOOP.raw_os_error()
+    }) {
         return true;
     }
     matches!(
@@ -245,6 +261,7 @@ pub struct CollectedSources<'a> {
     pub(super) output: Option<BoundDirectory>,
     pub(super) output_failure: Option<OperationFailure>,
     pub(super) roots: Vec<Root>,
+    explicit_basenames: HashMap<usize, OsString>,
     pub(super) items: Vec<CollectedSource<'a>>,
     state: CollectionState,
     complete: bool,
@@ -253,6 +270,7 @@ pub struct CollectedSources<'a> {
     path_bytes: usize,
     error: Option<OperationFailure>,
     pub(super) observed_identities: std::collections::HashSet<Identity>,
+    pub(super) observed_directories: std::collections::HashSet<Identity>,
 }
 impl<'a> CollectedSources<'a> {
     fn empty(request: &'a RunRequest) -> Self {
@@ -262,6 +280,7 @@ impl<'a> CollectedSources<'a> {
             output: None,
             output_failure: None,
             roots: Vec::new(),
+            explicit_basenames: HashMap::new(),
             items: Vec::new(),
             state: CollectionState::Collected,
             complete: false,
@@ -270,6 +289,7 @@ impl<'a> CollectedSources<'a> {
             path_bytes: 0,
             error: None,
             observed_identities: std::collections::HashSet::new(),
+            observed_directories: std::collections::HashSet::new(),
         }
     }
     pub(super) fn order_for_run(&mut self) {
@@ -288,6 +308,14 @@ impl<'a> CollectedSources<'a> {
     pub fn items(&self) -> &[CollectedSource<'_>] {
         &self.items
     }
+    pub(super) fn source_basename(&self, index: usize) -> Option<&OsStr> {
+        let item = &self.items[index];
+        self.explicit_basenames
+            .get(&item.root)
+            .map(OsString::as_os_str)
+            .or_else(|| item.native_path().file_name())
+    }
+
     /// Raw explicit argument index for an existing retained work position.
     pub fn request_index(&self, index: usize) -> Option<usize> {
         self.items
@@ -498,9 +526,10 @@ fn collect_with_selection<'a>(
     if !collector.bind_roots(expand_patterns) {
         return Ok(collector.result);
     }
-    if !collector.root_failed() && collector.prove_direct_overlap() {
+    if !collector.root_failed() && collector.check_output_ancestry() {
         return Ok(collector.result);
     }
+    collector.collect_explicit_names();
     let mut failed = collector.root_failed();
     for root in 0..collector.result.roots.len() {
         let RootKind::Directory(identity) = collector.result.roots[root].kind else {
@@ -577,6 +606,34 @@ fn collect_with_selection<'a>(
     collector.checkpoint();
     Ok(collector.result)
 }
+pub(super) fn output_overlap(output: &OutputLocation) -> OperationFailure {
+    let OutputLocation::Directory(path) = output else {
+        unreachable!("explicit output")
+    };
+    OperationFailure::new(
+        ErrorCode::OutputOverlap,
+        ErrorPhase::Admission,
+        "Output directory is reachable below a selected directory",
+    )
+    .for_save_folder(path.clone())
+}
+
+pub(super) fn output_separation_error(
+    output: &OutputLocation,
+    error: io::Error,
+) -> OperationFailure {
+    let OutputLocation::Directory(path) = output else {
+        unreachable!("explicit output")
+    };
+    OperationFailure::io(
+        ErrorCode::OutputSeparationUnverified,
+        ErrorPhase::Admission,
+        "Save-folder ancestry could not be verified",
+        error,
+    )
+    .for_save_folder(path.clone())
+}
+
 fn selection_io(error: SelectionError) -> io::Error {
     match error {
         SelectionError::Io(error) => error,
@@ -611,6 +668,7 @@ struct HiddenRoute {
 
 #[derive(Default)]
 struct Separation {
+    ancestors: std::collections::HashSet<Identity>,
     pending: Vec<HiddenRoute>,
     path_bytes: usize,
     examined: usize,
@@ -712,73 +770,49 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
         self.block(CollectionState::Unverified, failure);
     }
     fn block_observed_overlap(&mut self, identity: Identity) -> bool {
-        if self
-            .result
-            .output
-            .as_ref()
-            .is_some_and(|output| output.identity() == identity)
-        {
-            self.block(
-                CollectionState::OutputOverlap,
-                OperationFailure::new(
-                    ErrorCode::OutputOverlap,
-                    ErrorPhase::Admission,
-                    "Output directory is reachable below a selected directory",
-                )
-                .for_save_folder(match &self.result.request.output {
-                    OutputLocation::Directory(p) => p.clone(),
-                    OutputLocation::BesideSource => unreachable!(),
-                }),
-            );
-            true
-        } else {
-            false
+        if self.result.output.is_none() {
+            return false;
         }
+        self.result.observed_directories.insert(identity);
+        if !self.separation.ancestors.contains(&identity) {
+            return false;
+        }
+        self.block(
+            CollectionState::OutputOverlap,
+            output_overlap(&self.result.request.output),
+        );
+        true
     }
-    // A route checked through the selected directory can prove overlap
-    // without listing it. A spelling or an ancestor identity alone cannot
-    // exclude an alias or a different mounted view.
-    fn prove_direct_overlap(&mut self) -> bool {
-        let OutputLocation::Directory(output_path) = &self.result.request.output else {
+
+    fn check_output_ancestry(&mut self) -> bool {
+        let Some(output) = self.result.output.as_ref() else {
             return false;
         };
-        let Some(output) = self.result.output.as_ref().map(BoundDirectory::identity) else {
-            return false;
-        };
+        let ancestors = output.ancestry(|| {
+            if self.control.is_stopped() {
+                Err(io::ErrorKind::Interrupted.into())
+            } else {
+                Ok(())
+            }
+        });
+        if !self.checkpoint() {
+            return true;
+        }
+        match ancestors {
+            Ok(ancestors) => self.separation.ancestors.extend(ancestors),
+            Err(error) => {
+                self.block(
+                    CollectionState::Unverified,
+                    output_separation_error(&self.result.request.output, error),
+                );
+                return true;
+            }
+        }
         for index in 0..self.result.roots.len() {
-            if !self.checkpoint() {
+            if let RootKind::Directory(identity) = self.result.roots[index].kind
+                && self.block_observed_overlap(identity)
+            {
                 return true;
-            }
-            let RootKind::Directory(expected) = self.result.roots[index].kind else {
-                continue;
-            };
-            if self.block_observed_overlap(expected) {
-                return true;
-            }
-            let path = self.expression(index);
-            let Ok(suffix) = output_path.strip_prefix(path) else {
-                continue;
-            };
-            let Ok(mut directory) = self.context().directory(path) else {
-                continue;
-            };
-            if directory.identity() != expected {
-                continue;
-            }
-            for component in suffix.components() {
-                if !self.checkpoint() {
-                    return true;
-                }
-                let std::path::Component::Normal(name) = component else {
-                    break;
-                };
-                let Ok(child) = directory.open_child(name) else {
-                    break;
-                };
-                if child.identity() == output {
-                    return self.block_observed_overlap(output);
-                }
-                directory = child;
             }
         }
         false
@@ -1033,7 +1067,7 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                         SourceEntryKey {
                             parent: *parent,
                             basename: entry_basename(origin, name, || {
-                                self.context().entry_name(&native, *signature, *parent)
+                                self.result.explicit_basenames.get(&root).cloned()
                             }),
                         },
                         *signature,

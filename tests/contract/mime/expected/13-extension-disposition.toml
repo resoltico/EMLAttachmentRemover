@@ -1,0 +1,15 @@
+protects = "Treat an extension disposition as attachment."
+changed_from_v13 = "Outcome changes from no change to edited. Recursive policy changes the removed sections. Adds the deterministic removal note."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "text/plain"
+filename = "secret.txt"
+encoded_bytes = 106
+decoded_bytes = 25
+reason = "attachment"
+
+[warning]
+attachments_kept = false

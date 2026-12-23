@@ -7,7 +7,7 @@ import { BatchPane } from "batch.slint";
 import { BatchState, Tone, EmailRow, EmailDetail, BatchView, AppWords, AttachmentView } from "models.slint";
 import { Label, ActionButton, TextButton } from "controls.slint";
 export { BatchState, Tone, EmailRow, EmailDetail, BatchView, AppWords, AttachmentView } from "models.slint";
-export struct PathChoice { key: string, label: string }
+export struct PathChoice { key: string, label: string, current: bool }
 export component MainWindow inherits Window {
     in property <string> product-name;
     in property <AppWords> words;
@@ -23,7 +23,7 @@ export component MainWindow inherits Window {
     callback choose-files(); callback choose-folder(); callback choose-destination(); callback beside-source(); callback recent-destination(string);
     callback start-selection(); callback start-over(); callback stop(); callback toggle-problems();
     callback select-email(string); callback navigate-email(int,int); callback clear-selected();
-    callback reveal-report(); callback show-copy(); callback show-original(); callback copy-details(); callback copy(); callback export-report(); callback reveal-output(string);
+    callback reveal-report(); callback dismiss-notice(); callback copy-run-details(); callback show-copy(); callback show-original(); callback copy-details(); callback copy(); callback export-report(); callback reveal-output(string);
     callback close-window(); callback minimize(); callback website(); callback licenses(); callback about();
     in property <bool> text-copy-eligible;
     callback text-focus-changed();
@@ -57,7 +57,7 @@ export component MainWindow inherits Window {
     callback show-output();
     show-output => { if root.view.can-output { if root.output-roots.length == 1 { root.reveal-output(root.output-roots[0].key); } else if root.output-roots.length > 1 { outputs.show(); } } }
     private property <bool> modal-open: root.view.quit || root.view.confirm-ingress;
-    if root.view.state == BatchState.empty && !root.modal-open: EmptyBatch { words: root.words; notice: root.view.notice; can-reveal-report: root.view.can-reveal-report; reveal-report => { root.reveal-report(); } enabled: root.view.can-add; hovered: root.drop-hovered;
+    if root.view.state == BatchState.empty && !root.modal-open: EmptyBatch { words: root.words; notice: root.view.notice; can-reveal-report: root.view.can-reveal-report; reveal-report => { root.reveal-report(); } dismiss-notice => { root.dismiss-notice(); } enabled: root.view.can-add; hovered: root.drop-hovered;
         add-files => { root.choose-files(); } add-folder => { root.choose-folder(); }
     }
     batch-pane := BatchPane { visible: root.view.state != BatchState.empty && !root.modal-open; words: root.words; view: root.view; rows: root.rows; detail: root.detail; hovered: root.drop-hovered;
@@ -67,6 +67,8 @@ export component MainWindow inherits Window {
         text-focus-changed => { root.text-focus-changed(); }
         text-editors-changed => { root.text-editors-changed(); }
         reveal-report => { root.reveal-report(); }
+        dismiss-notice => { root.dismiss-notice(); }
+        copy-run-details => { root.copy-run-details(); }
         show-copy => { root.show-copy(); } show-original => { root.show-original(); } copy-details => { root.copy-details(); }
         destination => { destinations.show(); } output => { root.show-output(); }
     }
@@ -75,9 +77,10 @@ export component MainWindow inherits Window {
         height: Theme.destination-popup-base-height + root.recent-destinations.length * Theme.popup-row-height;
         Rectangle { background: Theme.raised; border-width: 1px; border-color: Theme.border; border-radius: Theme.radius-container;
             VerticalBox { padding: Theme.space-2; spacing: Theme.space-1;
-                beside := ActionButton { text: root.words.next-to; init => { beside.focus-button(); } clicked => { destinations.close(); root.beside-source(); } }
+                beside := ActionButton { text: root.words.next-to + (root.view.destination-full == "" ? " ✓" : ""); accessible-name: root.words.next-to; accessible-checkable: true; accessible-checked: root.view.destination-full == ""; init => { beside.focus-button(); } clicked => { destinations.close(); root.beside-source(); } }
                 for folder in root.recent-destinations: ActionButton {
-                    text: folder.label; trailing-caption: true; min-width: 0px;
+                    text: folder.label + (folder.current ? " ✓" : ""); accessible-name: folder.label; accessible-checkable: true; accessible-checked: folder.current;
+                    trailing-caption: true; min-width: 0px;
                     clicked => { let choice = folder.key; root.recent-destination(choice); destinations.close(); }
                 }
                 ActionButton { text: root.words.choose-folder; clicked => { destinations.close(); root.choose-destination(); } }

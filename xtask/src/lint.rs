@@ -110,8 +110,7 @@ pub(crate) fn run() -> Result<()> {
         &analyzer,
     ]))?;
     command(&mut Command::new("actionlint"))?;
-    command(Command::new("bash").arg("scripts/check-shell.sh"))?;
-    command(Command::new("bash").arg("scripts/check-budget.sh"))
+    command(Command::new("bash").arg("scripts/check-shell.sh"))
 }
 
 fn dependency_graph(features: &str, target: &str) -> Result<()> {

@@ -1,0 +1,15 @@
+protects = "Preserves the baseline edited outcome for unquoted utf8 filename."
+changed_from_v13 = "Adds the deterministic removal note."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "text/plain"
+filename = "rēķins.pdf"
+encoded_bytes = 62
+decoded_bytes = 4
+reason = "attachment"
+
+[warning]
+attachments_kept = false

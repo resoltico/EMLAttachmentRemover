@@ -1231,7 +1231,9 @@ dependencies = [
  "rustix 1.1.6",
  "sha2",
  "tempfile",
+ "unicode-case-mapping",
  "unicode-general-category",
+ "unicode-normalization",
  "windows-sys 0.101.0",
 ]
 
@@ -1266,11 +1268,16 @@ dependencies = [
 name = "eml-message"
 version = "13.0.0"
 dependencies = [
+ "aho-corasick",
  "base64",
  "encoding_rs",
  "mail-parser",
  "memchr",
  "proptest",
+ "serde",
+ "sha2",
+ "toml",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -4921,6 +4928,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5c1cb5db39152898a79168971543b1cb5020dff7fe43c8dc468b0885f5e29df5"
 
 [[package]]
+name = "unicode-case-mapping"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e9026503b74f3207a4c04e6bf4ea735daa8edf6c0bbfa044cae597bb947a9db"
+
+[[package]]
 name = "unicode-general-category"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4937,6 +4950,15 @@ name = "unicode-linebreak"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b09c83c3c29d37506a3e260c08c03743a6bb66a9cd432c6934ab501a190571f"
+
+[[package]]
+name = "unicode-normalization"
+version = "0.1.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+dependencies = [
+ "tinyvec",
+]
 
 [[package]]
 name = "unicode-script"

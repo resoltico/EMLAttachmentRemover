@@ -1,0 +1,25 @@
+From: a@example.test
+To: b@example.test
+Subject: probe
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="R"; type="text/html"
+
+--R
+Content-Type: text/html
+
+<img src="cid&#58;e1@x"><img src="&#99;id:e2@x">
+--R
+Content-Type: image/png
+Content-Disposition: inline
+Content-Transfer-Encoding: base64
+Content-ID: <e1@x>
+
+iVBORw0KGgogcHJvYmWJUE5HDQoaCiBwcm9iZYlQTkcNChoKIHByb2JliVBORw0KGgogcHJvYmWJUE5HDQoaCiBwcm9iZYlQTkcNChoKIHByb2JliVBORw0KGgogcHJvYmWJUE5HDQoaCiBwcm9iZYlQTkcNChoKIHByb2JliVBORw0KGgogcHJvYmU=
+--R
+Content-Type: image/png
+Content-Disposition: inline
+Content-Transfer-Encoding: base64
+Content-ID: <e2@x>
+
+iVBORw0KGgogcHJvYmWJUE5HDQoaCiBwcm9iZYlQTkcNChoKIHByb2JliVBORw0KGgogcHJvYmWJUE5HDQoaCiBwcm9iZYlQTkcNChoKIHByb2JliVBORw0KGgogcHJvYmWJUE5HDQoaCiBwcm9iZYlQTkcNChoKIHByb2JliVBORw0KGgogcHJvYmU=
+--R--

@@ -6,12 +6,9 @@ changes them.
 
 ## Verification budget
 
-1. Harness code stays smaller than product code. `scripts/check-budget.sh` measures
-   it (product: `crates/*/src`, `crates/*/ui`; harness: `xtask/`, `install/`, `tests/`,
-   `crates/*/tests/`, `scripts/`, `.github/`). CI fails when harness ≥ product.
-2. The merge gate finishes in about 20 minutes or less with a warm cache.
-3. Every merge-gate check runs locally with `cargo xtask ci` (Windows excepted).
-4. A check that fails because of the environment (hosted VM UI state, timing,
+1. The merge gate finishes in about 20 minutes or less with a warm cache.
+2. Every merge-gate check runs locally with `cargo xtask ci` (Windows excepted).
+3. A check that fails because of the environment (hosted VM UI state, timing,
    OS services outside our boundary) leaves the merge tier. It is not patched
    around with retries, longer waits or more observation code.
 

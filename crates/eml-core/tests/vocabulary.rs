@@ -1,7 +1,7 @@
 //! Core human-outcome acceptance, independent of interface rendering.
 use eml_core::{
     AddressState, CleanupReceipt, CleanupState, NamespaceObservation, PlanAction, SyncMethod,
-    SyncReceipt, SyncState, vocabulary::*,
+    SyncReceipt, SyncState, catalog::*,
 };
 fn facts() -> OutcomeFacts {
     let synced = SyncReceipt {
@@ -38,6 +38,8 @@ fn display_name(filename: Option<&str>, reason: eml_core::RemovalReason, media: 
         content_type: media.into(),
         filename: filename.map(Into::into),
         bytes: 0,
+        decoded_bytes: None,
+        sha256_decoded: None,
         reason,
     })
     .to_string()
@@ -90,7 +92,7 @@ fn outcomes_preserve_qualified_rules_and_typed_failures() {
         assert_eq!(
             outcome,
             if *code == eml_core::ErrorCode::Interrupted {
-                Outcome::Canceled
+                Outcome::Stopped
             } else {
                 Outcome::Failed(*code)
             }
@@ -203,12 +205,12 @@ fn field_incomplete_qualification_does_not_invent_a_new_write() {
     assert!(
         meaning
             .consequences
-            .contains(&eml_core::vocabulary::Consequence::NoPublication)
+            .contains(&eml_core::catalog::Consequence::NoPublication)
     );
     assert!(
         meaning
             .consequences
-            .contains(&eml_core::vocabulary::Consequence::ExistingUnqualified)
+            .contains(&eml_core::catalog::Consequence::ExistingUnqualified)
     );
     assert_eq!(
         Consequence::ExistingUnqualified.text(),
@@ -222,7 +224,7 @@ fn field_incomplete_qualification_does_not_invent_a_new_write() {
 
 #[test]
 fn completed_cleanup_with_a_native_error_is_not_reported_as_unconfirmed() {
-    use eml_core::vocabulary::Consequence;
+    use eml_core::catalog::Consequence;
     let mut f = facts();
     f.result = ResultKind::Failed;
     f.publication = Publication::NotPublished;
@@ -267,10 +269,10 @@ fn completed_cleanup_with_a_native_error_is_not_reported_as_unconfirmed() {
 
 #[test]
 fn remaining_work_and_explicitly_interrupted_items_are_counted_once() {
-    let totals = BatchTotals::from([(Some(Outcome::Canceled), Removals::default())], 4);
+    let totals = BatchTotals::from([(Some(Outcome::Stopped), Removals::default())], 4);
     assert_eq!(totals.emails, 5);
     assert_eq!(totals.count(Outcome::NotProcessed), 4);
-    assert_eq!(totals.count(Outcome::Canceled), 1);
+    assert_eq!(totals.count(Outcome::Stopped), 1);
     assert_eq!(totals.problems(), 0);
 }
 
@@ -406,7 +408,7 @@ fn headline_check_plain_and_existing() {
         &[Outcome::NoChange, Outcome::WillVerify],
         HeadlineMode::Check { total: Some(2) },
         "2 emails",
-        &["1 with no removable attachments", "1 copy to verify"],
+        &["1 with nothing to remove", "1 copy to verify"],
     );
 }
 #[test]
@@ -616,12 +618,6 @@ fn failure_wording_preserves_the_specific_cause() {
     use eml_core::ErrorCode::*;
     for (code, label, guidance) in [
         (MailboxFile, "Several emails in a file", "mailbox export"),
-        (NoSafeCopy, "No safe copy", "No copy was made"),
-        (
-            TrailingContent,
-            "Trailing content",
-            "after the end of its MIME structure. No copy was made",
-        ),
         (
             LimitExceeded,
             "Too large or complex",
@@ -645,8 +641,8 @@ fn failure_wording_preserves_the_specific_cause() {
         ),
         (
             SourceDestinationAlias,
-            "Would overwrite original",
-            "replace an original",
+            "Name matches original",
+            "name refers to an original",
         ),
         (
             DestinationUnsupported,
@@ -695,7 +691,7 @@ fn summary_nouns_and_action_labels_preserve_counts_and_cleanup_state() {
             other_extension: 4
         })
         .unwrap(),
-        "Skipped 10: 2 hidden, 1 link, 3 reserved filenames, 4 not .eml"
+        "Skipped 10: 2 hidden, 1 link, 3 existing copies, 4 not .eml"
     );
     assert_eq!(Outcome::CopySaved.count_label(1), "1 copy saved");
     assert_eq!(Outcome::CopySaved.count_label(2), "2 copies saved");
@@ -767,7 +763,7 @@ fn typography_issue(message: &str, core: bool) -> Option<&'static str> {
 #[test]
 fn message_sources_use_shared_typography_and_core_wording_is_interface_neutral() {
     for (source, core) in [
-        (include_str!("../src/vocabulary.rs"), true),
+        (include_str!("../src/catalog/outcomes.rs"), true),
         (include_str!("../../eml-gui/src/wording.rs"), false),
     ] {
         for message in source.split('"').skip(1).step_by(2) {
@@ -804,19 +800,19 @@ fn contains_sentence_literal(source: &str) -> bool {
 #[test]
 fn operation_detail_sources_use_unpunctuated_fragments() {
     for source in [
-        include_str!("../src/binding.rs"),
+        include_str!("../src/save_folder.rs"),
         include_str!("../src/collection.rs"),
         include_str!("../src/collection/traversal.rs"),
         include_str!("../src/destination.rs"),
         include_str!("../src/failure.rs"),
         include_str!("../src/request.rs"),
         include_str!("../src/run.rs"),
-        include_str!("../src/run/existing.rs"),
+        include_str!("../src/run/existing_copy.rs"),
         include_str!("../src/run/publication.rs"),
         include_str!("../src/source.rs"),
-        include_str!("../../eml-message/src/message/parse.rs"),
-        include_str!("../../eml-message/src/plan.rs"),
-        include_str!("../../eml-message/src/verify.rs"),
+        include_str!("../../eml-message/src/tree.rs"),
+        include_str!("../../eml-message/src/policy.rs"),
+        include_str!("../../eml-message/src/edit.rs"),
     ] {
         let production = source.split("#[cfg(test)]").next().unwrap();
         assert!(!contains_sentence_literal(production));

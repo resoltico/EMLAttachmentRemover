@@ -1,0 +1,18 @@
+protects = "Encrypted PGP/MIME stays opaque without an attachments-kept warning."
+changed_from_v13 = "Records why attachment-like content stays."
+outcome = "no_change"
+
+[[kept]]
+section = ""
+content_type = "multipart/encrypted"
+encoded_bytes = 1106
+reason = "encrypted"
+
+[[kept]]
+section = ""
+content_type = "multipart/encrypted"
+encoded_bytes = 63
+reason = "preamble"
+
+[warning]
+attachments_kept = false

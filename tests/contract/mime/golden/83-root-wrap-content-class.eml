@@ -1,0 +1,43 @@
+From: a@example.test
+Subject: Meeting
+Content-Class: urn:content-classes:calendarmessage
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="eml-ar-fc89ff5fa9126d2677d5c19f0f7fb0bc"
+
+--eml-ar-fc89ff5fa9126d2677d5c19f0f7fb0bc
+Content-Type: multipart/related; boundary="R"
+
+--R
+Content-Type: multipart/alternative; boundary="A"
+
+--A
+Content-Type: text/plain
+
+meet
+--A
+Content-Type: text/html
+
+<p>meet</p>
+--A
+Content-Type: text/calendar; method=REQUEST
+
+BEGIN:VCALENDAR
+METHOD:REQUEST
+BEGIN:VEVENT
+UID:p@x
+END:VEVENT
+END:VCALENDAR
+--A--
+
+--R--
+
+--eml-ar-fc89ff5fa9126d2677d5c19f0f7fb0bc
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:1e94b95e9b1dcbd10ae52f3dd3c88b4570aa714d9189d469b8400ff92de719e0  256  application/pdf  agenda.pdf
+--eml-ar-fc89ff5fa9126d2677d5c19f0f7fb0bc--

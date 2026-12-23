@@ -142,7 +142,7 @@ fn ordered_dfs_skips_only_walked_names_and_explicit_occurrences_own_entries() {
 }
 
 #[test]
-fn definite_path_refusals_allow_discovery_but_an_unknown_root_blocks_it() {
+fn missing_paths_and_link_loops_allow_unrelated_discovery() {
     let root = scratch();
     fs::write(root.path().join("first.eml"), b"first").unwrap();
     fs::write(root.path().join("last.eml"), b"last").unwrap();
@@ -193,25 +193,27 @@ fn definite_path_refusals_allow_discovery_but_an_unknown_root_blocks_it() {
         std::os::unix::fs::symlink("loop", root.path().join("loop")).unwrap();
         let req = request(root.path(), &["first.eml", "loop", "folder", "last.eml"]);
         let found = collect_sources(&req, &RunControl::default()).unwrap();
-        assert_eq!(found.state(), CollectionState::InputAdmissionFailed);
-        assert!(!found.collection_complete());
+        assert_eq!(found.state(), CollectionState::Collected);
+        assert!(found.collection_complete());
         assert_eq!(
             displays(&found),
-            ["first.eml", "loop", "last.eml"].map(PathBuf::from)
+            [
+                PathBuf::from("first.eml"),
+                PathBuf::from("loop"),
+                Path::new("folder").join("unexpanded.eml"),
+                PathBuf::from("last.eml")
+            ]
         );
-        assert_eq!(found.request_index(2), Some(3));
+        assert_eq!(found.request_index(3), Some(3));
         let CollectedObservation::Failed(error) = found.items()[1].observation() else {
-            panic!("unknown root must be retained as failure");
+            panic!("loop must be retained as an item failure");
         };
         assert_eq!(
             error.native_error().unwrap().raw_os_error(),
             Some(rustix::io::Errno::LOOP.raw_os_error())
         );
-        assert_eq!(
-            found.run_error().unwrap().code(),
-            ErrorCode::InputAdmissionFailed
-        );
-        assert_eq!(found.examined_entries(), 0);
+        assert!(found.run_error().is_none());
+        assert!(found.examined_entries() > 0);
     }
     root.close().unwrap();
 }
@@ -341,9 +343,48 @@ fn largest_admitted_source_spelling_keeps_the_native_refusal() {
     std::os::unix::fs::symlink("loop", root.path().join("loop")).unwrap();
     let req = request(root.path(), &[&spelling, "loop"]);
     let found = collect_sources(&req, &RunControl::default()).unwrap();
-    assert_eq!(found.state(), CollectionState::InputAdmissionFailed);
+    assert_eq!(found.state(), CollectionState::Collected);
     assert_eq!(found.items()[0].native_path(), Path::new(&spelling));
-    assert!(!found.collection_complete());
+    assert!(found.collection_complete());
+}
+
+#[cfg(unix)]
+#[test]
+fn inaccessible_discovered_directory_leaves_disjoint_output_and_siblings_eligible() {
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let root = scratch();
+    let locked = root.path().join("selected/locked");
+    fs::create_dir_all(&locked).unwrap();
+    fs::write(
+        root.path().join("selected/readable.eml"),
+        b"ordinary source",
+    )
+    .unwrap();
+    fs::write(root.path().join("explicit.eml"), b"ordinary source").unwrap();
+    fs::create_dir(root.path().join("out")).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let mut req = request(root.path(), &["selected", "explicit.eml"]);
+    req.output = OutputLocation::Directory(root.path().join("out"));
+    let control = RunControl::default();
+    let observed = collect_sources(&req, &control);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    let observed = observed.unwrap();
+    assert_eq!(observed.state(), CollectionState::Collected);
+    assert!(!observed.collection_complete());
+    assert!(observed.run_error().is_none());
+    assert_eq!(observed.items().len(), 3);
+    assert!(
+        matches!(observed.items()[0].observation(), CollectedObservation::Failed(error)
+        if error.code() == ErrorCode::ReadFailed && error.phase() == ErrorPhase::Collection)
+    );
+    assert!(
+        observed.items()[1..]
+            .iter()
+            .all(|item| matches!(item.observation(), CollectedObservation::File { .. }))
+    );
 }
 
 #[test]
@@ -355,7 +396,7 @@ fn explicit_output_checks_hidden_and_generated_branches_before_any_write() {
         let mut req = request(root.path(), &["selected"]);
         req.output =
             OutputLocation::Directory(PathBuf::from("selected").join(branch).join("output"));
-        req.mode = RunMode::DryRun;
+        req.mode = RunMode::Check;
         let found = collect_sources(&req, &RunControl::default()).unwrap();
         assert_eq!(found.state(), CollectionState::OutputOverlap, "{branch}");
         assert_eq!(found.run_error().unwrap().code(), ErrorCode::OutputOverlap);
@@ -405,7 +446,7 @@ fn source_charge_counts_complete_display_or_expanded_reported_native_value() {
             paths: vec![PathBuf::from(&spelling)],
             working_directory: root.path().to_owned(),
             output: OutputLocation::BesideSource,
-            mode: RunMode::DryRun,
+            mode: RunMode::Check,
         };
         let found = collect_sources(&req, &RunControl::default()).unwrap();
         assert_eq!(found.state(), CollectionState::Collected);
@@ -501,7 +542,8 @@ fn actual_work_and_depth_boundaries_keep_bounded_known_prefixes() {
     let found = collect_sources(&overlap, &RunControl::default()).unwrap();
     assert_eq!(found.state(), CollectionState::OutputOverlap);
     assert_eq!(found.run_error().unwrap().code(), ErrorCode::OutputOverlap);
-    assert_eq!(found.items().len(), 1);
+    // The held output ancestry proves overlap before walking the source.
+    assert!(found.items().is_empty());
     drop(found);
     root.close().unwrap();
 }
@@ -725,8 +767,8 @@ fn explicit_reserved_name_suffix_does_not_skip_missing_operands() {
         std::os::unix::fs::symlink(looping, root.path().join(looping)).unwrap();
         let req = request(root.path(), &["mail.eml", looping, looping]);
         let found = collect_sources(&req, &RunControl::default()).unwrap();
-        assert_eq!(found.state(), CollectionState::InputAdmissionFailed);
-        assert!(!found.collection_complete());
+        assert_eq!(found.state(), CollectionState::Collected);
+        assert!(found.collection_complete());
         assert_eq!(displays(&found), ["mail.eml", looping].map(PathBuf::from));
         assert_eq!(found.skipped().reserved_name, 0);
     }
@@ -872,10 +914,13 @@ fn explicit_alias_includes_reserved_name_and_followed_kind() {
     symlink(looping, path.join(looping)).unwrap();
     let req = request(path, &[looping, looping, folder]);
     let found = collect_sources(&req, &RunControl::default()).unwrap();
-    assert_eq!(found.state(), CollectionState::InputAdmissionFailed);
-    assert!(!found.collection_complete());
+    assert_eq!(found.state(), CollectionState::Collected);
+    assert!(found.collection_complete());
     assert_eq!(found.skipped().reserved_name, 0);
-    assert_eq!(displays(&found), [PathBuf::from(looping)]);
+    assert_eq!(
+        displays(&found),
+        [PathBuf::from(looping), Path::new(folder).join("nested.eml")]
+    );
     assert!(
         matches!(found.items()[0].observation(), CollectedObservation::Failed(error)
         if error.native_error().unwrap().raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()))
@@ -1031,7 +1076,7 @@ fn collection_reports_naturally_ordered_work_and_excluded_entries() {
     #[cfg(unix)]
     std::os::unix::fs::symlink("b2.eml", folder.join("link.eml")).unwrap();
     let request =
-        RunRequest::from_absolute(vec![folder], OutputLocation::BesideSource, RunMode::DryRun)
+        RunRequest::from_absolute(vec![folder], OutputLocation::BesideSource, RunMode::Check)
             .unwrap();
     let result = collect_sources(&request, &RunControl::default()).unwrap();
     assert_eq!(result.state(), CollectionState::Collected);

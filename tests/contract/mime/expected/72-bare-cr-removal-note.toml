@@ -1,0 +1,15 @@
+protects = "The appended removal note uses the same bare CR line breaks as the root headers."
+changed_from_v13 = "Adds the deterministic removal note."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "application/pdf"
+filename = "file.pdf"
+encoded_bytes = 483
+decoded_bytes = 256
+reason = "attachment"
+
+[warning]
+attachments_kept = false

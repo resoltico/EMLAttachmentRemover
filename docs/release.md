@@ -1,10 +1,9 @@
 # Distribution and release
 
-The workspace manifest owns the only maintained release version;
-`eml_core::product` owns names and shared source-identity formatting.
-The CLI and GUI accept `--help` for usage and `--version` for version information.
-Their version output retains a supplied full source revision. About uses its first
-12 characters. There is no separate manually maintained build counter.
+The workspace manifest owns the release version. `eml_core::product` owns the
+names and source-identity formatting. Version output includes the full revision
+from the build. About abbreviates a known revision. Builds without source
+identity report `unknown revision`.
 Distribution requires native platform linkers. On macOS, install Command Line
 Tools. The repository pins the [Rust toolchain](../rust-toolchain.toml) and the
 [developer tools](../xtask/tools.toml).
@@ -36,12 +35,12 @@ set -eu
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 dist=$(mktemp -d)
 for mac_arch in aarch64 x86_64; do
-  cargo xtask dist --cli --app --target "$mac_arch-apple-darwin" --out "$dist"
+  cargo xtask dist --target "$mac_arch-apple-darwin" --out "$dist"
 done
 printf 'Archives: %s\n' "$dist"
 ```
 
-The exact CLI archive smoke requires Python 3 and the MIME corpus.
+The exact CLI archive smoke requires Python 3.11 or later and the MIME corpus.
 Run the exact-archive checks on the matching Mac. Set `dist` to the archive
 directory if you are using a different shell or Mac. The example selects Apple
 Silicon. On Intel set `mac_arch=x86_64` and `mac_macho_arch=x86_64`. Each
@@ -96,15 +95,19 @@ source is an artwork-maintenance task, described in
 
 Each macOS archive contains exactly one architecture: `macos-aarch64` contains
 arm64 Mach-O code; `macos-x86_64` contains x86_64 code. Both have deployment minimum
-15.0. On macOS, distribution defaults to the Rust host target; `--target` selects
-a different supported architecture. The app requires a macOS build host and a
-Darwin target.
+15.0. On macOS, `cargo xtask dist` builds the CLI and app for the Rust host target.
+Pass `--target` to select the other architecture. On Linux and Windows the default
+is the CLI archive. Use `--cli` or `--app` to select one product explicitly. The
+app requires a macOS build host and a Darwin target.
 The app bundle is ad hoc signed, followed by deep strict signature verification.
 Each distribution command resolves `HEAD` once, embeds that full revision in both
 binaries for its CPU target, and uses its UTC committer time for archives.
-Conflicting `EML_SOURCE_REVISION` or `SOURCE_DATE_EPOCH` values are rejected; empty or absent values are omitted
-from ordinary Cargo builds. Supplied revisions must contain 40 or 64 ASCII
-hexadecimal characters. ZIP timestamps round down to two-second precision.
+Conflicting `EML_SOURCE_REVISION` or `SOURCE_DATE_EPOCH` values are refused when
+distributing from a Git checkout. An ordinary Cargo build uses an explicit
+`EML_SOURCE_REVISION` when supplied. Otherwise it reads HEAD only from the
+workspace's own Git checkout, including a linked worktree. Supplied revisions
+contain 40 or 64 ASCII hexadecimal characters. ZIP timestamps round down to
+two-second precision.
 An extracted Corresponding Source archive has no `.git` directory. For binary
 packaging from that tree, set `EML_SOURCE_REVISION` and `SOURCE_DATE_EPOCH` to the
 exact values printed in its `SOURCE.txt`, then run the same `cargo xtask dist`
@@ -174,6 +177,14 @@ runtime dependency on the other repository.
 
 ## CI and owner release steps
 
+The regular PR tier runs lint, native Rust checks on Intel macOS, Linux x86-64
+and Windows x64, and Linux CLI archive smoke. Changes to CI, installer or build
+machinery, the GUI or `Cargo.lock` also run the packaging tier. Main and release
+qualification use the full tier. [CI workflow](../.github/workflows/ci.yml)
+
+The `v12.0.0` tag exists. Its release run was cancelled, and no 12.0.0 release was
+published. [Cancelled release run](https://github.com/resoltico/EMLAttachmentRemover/actions/runs/50236301058)
+
 1. Confirm the workspace version and review the release notes. Move the
    `Unreleased` bullets into a single dated `## [VERSION] - YYYY-MM-DD` entry
    and leave an empty `Unreleased` above it. The draft uses that entry from the
@@ -225,7 +236,7 @@ identity, modification time, POSIX permission mode and the Windows read-only
 attribute. It checks ordinary
 single-link output files, the workspace version, the full commit ID from a
 nonempty `EML_SOURCE_REVISION`, and LF-framed
-protocol 4 results. It compares the publication identity with the output
+current protocol results. It compares the publication identity with the output
 file's native identity on POSIX and on Windows with CPython 3.12 or later.
 On Windows without that interpreter support, it validates the publication
 identity's shape. Each version probe and fixture invocation has
