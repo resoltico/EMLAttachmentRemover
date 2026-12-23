@@ -1,5 +1,5 @@
-//! Strict bounded protocol-4 input; JSON never enters the business library.
-use crate::path::NativePath;
+//! Strict bounded protocol input; JSON never enters the business library.
+use crate::records::NativePathRecord;
 use eml_core::{OutputLocation, RequestPath, RequestPathError, RunMode, RunRequest};
 use serde::{Deserialize, Deserializer};
 use std::path::PathBuf;
@@ -21,7 +21,7 @@ pub enum RequestDecodeError {
         /// Structured, payload-free reason owned by core vocabulary.
         reason: eml_core::catalog::RequestDocumentReason,
     },
-    /// Only protocol 4 is supported.
+    /// Unsupported version for the current protocol.
     UnsupportedProtocol,
     /// Native encoding must match the executing host.
     WrongEncoding {
@@ -70,17 +70,17 @@ impl std::error::Error for RequestDecodeError {}
 #[serde(deny_unknown_fields)]
 struct RequestDocument {
     protocol: u64,
-    paths: Vec<Object<NativePath>>,
+    paths: Vec<Object<NativePathRecord>>,
     // deserialize_with makes omission an error even though explicit null is
     // supported. A plain Option would silently accept a missing required field.
     #[serde(deserialize_with = "required_output")]
-    output_directory: Option<Object<NativePath>>,
+    output_directory: Option<Object<NativePathRecord>>,
     check: bool,
 }
 
 fn required_output<'de, D: Deserializer<'de>>(
     value: D,
-) -> Result<Option<Object<NativePath>>, D::Error> {
+) -> Result<Option<Object<NativePathRecord>>, D::Error> {
     Option::deserialize(value)
 }
 

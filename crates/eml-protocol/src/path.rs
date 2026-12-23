@@ -1,28 +1,14 @@
 //! Lossless native output transport; display text never becomes an operational path.
-use crate::request::RequestDecodeError;
+use crate::{
+    records::{NativePathRecord, PathEncoding, ReportPathRecord},
+    request::RequestDecodeError,
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use eml_core::{MAX_PATH_UNITS, PathViolation, RequestPath, RequestPathError};
-use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeStruct};
+use serde::{Serialize, Serializer};
 use std::path::{Path, PathBuf};
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct NativePath {
-    encoding: NativeEncoding,
-    base64: String,
-}
-#[derive(PartialEq, Eq)]
-enum NativeEncoding {
-    UnixBytes,
-    WindowsUtf16Le,
-}
-impl NativeEncoding {
-    const fn as_str(&self) -> &'static str {
-        match self {
-            Self::UnixBytes => "unix-bytes",
-            Self::WindowsUtf16Le => "windows-utf16le",
-        }
-    }
+impl PathEncoding {
     const fn host() -> Self {
         #[cfg(unix)]
         {
@@ -41,24 +27,8 @@ impl NativeEncoding {
         units_bytes.div_ceil(3) * 4
     }
 }
-impl Serialize for NativeEncoding {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
-    }
-}
-impl<'de> Deserialize<'de> for NativeEncoding {
-    fn deserialize<D: Deserializer<'de>>(value: D) -> Result<Self, D::Error> {
-        // An externally tagged enum would also accept {"unix-bytes":null}.
-        // The wire representation is strictly a string, never a tagged object.
-        let text = String::deserialize(value)?;
-        [Self::UnixBytes, Self::WindowsUtf16Le]
-            .into_iter()
-            .find(|encoding| encoding.as_str() == text)
-            .ok_or_else(|| serde::de::Error::custom("Unsupported native encoding"))
-    }
-}
 
-impl NativePath {
+impl NativePathRecord {
     pub(super) fn encode(value: &Path) -> Self {
         #[cfg(unix)]
         let base64 = {
@@ -76,12 +46,12 @@ impl NativePath {
             STANDARD.encode(bytes)
         };
         Self {
-            encoding: NativeEncoding::host(),
+            encoding: PathEncoding::host(),
             base64,
         }
     }
     pub(super) fn decode(self, location: RequestPath) -> Result<PathBuf, RequestDecodeError> {
-        let host = NativeEncoding::host();
+        let host = PathEncoding::host();
         if self.encoding != host {
             return Err(RequestDecodeError::WrongEncoding { path: location });
         }
@@ -128,8 +98,8 @@ fn decode_windows_request(
 
 #[test]
 fn base64_limits_cover_both_native_encodings() {
-    assert_eq!(NativeEncoding::UnixBytes.max_encoded_bytes(), 43_692);
-    assert_eq!(NativeEncoding::WindowsUtf16Le.max_encoded_bytes(), 87_384);
+    assert_eq!(PathEncoding::UnixBytes.max_encoded_bytes(), 43_692);
+    assert_eq!(PathEncoding::WindowsUtf16Le.max_encoded_bytes(), 87_384);
 }
 
 /// Borrowed native-path wire value without human display text.
@@ -142,11 +112,11 @@ impl<'a> NativePathValue<'a> {
 }
 impl Serialize for NativePathValue<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        NativePath::encode(self.0).serialize(serializer)
+        NativePathRecord::encode(self.0).serialize(serializer)
     }
 }
 
-/// Borrowed protocol-4 native and display-expression facts supplied by core.
+/// Borrowed protocol native and display-expression facts supplied by core.
 /// Serialization preserves each spelling; it does not resolve, open or validate it.
 pub struct PathValue<'a> {
     native: &'a Path,
@@ -162,14 +132,11 @@ impl<'a> PathValue<'a> {
 }
 impl Serialize for PathValue<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut value = serializer.serialize_struct("PathValue", 2)?;
-        value.serialize_field("display", &self.display.to_string_lossy())?;
-        value.serialize_field("native", &NativePathValue::new(self.native))?;
-        value.end()
+        ReportPathRecord::encode(self.native, self.display).serialize(serializer)
     }
 }
 
-impl crate::records::PathEncoding {
+impl PathEncoding {
     /// Whether native units can be interpreted by the executing host.
     pub fn is_native(self) -> bool {
         self == if cfg!(windows) {
@@ -179,7 +146,7 @@ impl crate::records::PathEncoding {
         }
     }
 }
-impl crate::records::NativePathRecord {
+impl NativePathRecord {
     /// Decode a bounded, canonical, NUL-free native value for this host.
     /// Relative values are permitted here for owned residual basenames.
     pub fn native_path(&self) -> Option<PathBuf> {
@@ -221,7 +188,14 @@ fn decode_windows_record(bytes: &[u8]) -> Option<PathBuf> {
     }
     Some(std::ffi::OsString::from_wide(&units).into())
 }
-impl crate::records::ReportPathRecord {
+impl ReportPathRecord {
+    pub(super) fn encode(native: &Path, display: &Path) -> Self {
+        Self {
+            display: display.to_string_lossy().into_owned(),
+            native: NativePathRecord::encode(native),
+        }
+    }
+
     /// Native navigation remains absolute and host-matching; display is never authority.
     pub fn native_absolute_path(&self) -> Option<PathBuf> {
         self.native.native_path().filter(|path| path.is_absolute())
