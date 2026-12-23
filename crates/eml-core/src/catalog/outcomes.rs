@@ -1184,9 +1184,12 @@ pub(crate) fn operation_explanation(
             let limit = crate::MAX_MESSAGE_BYTES / (1024 * 1024);
             format!("This email is larger than the {limit} MiB limit.")
         }
-        Context::Message(Refusal::LimitExceeded, _) => {
+        Context::Message(Refusal::LimitExceeded, section) => {
             let parts = format_count(crate::MAX_MESSAGE_PARTS);
-            format!("This email exceeds a MIME preparation limit. A message can have up to {parts} inspected parts.")
+            match section {
+                Some(section) => format!("The refusal concerns MIME part {section}. A message can have up to {parts} inspected parts."),
+                None => format!("This email exceeds a MIME preparation limit. A message can have up to {parts} inspected parts."),
+            }
         }
         Context::DepthLimit => {
             let limit = format_count(crate::MAX_WALK_DEPTH);
