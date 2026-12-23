@@ -9,6 +9,7 @@ pub(super) struct Header {
 }
 pub(super) fn header(
     batch: &Batch,
+    problems_only: bool,
     totals: &BatchTotals,
     inventory: Option<(u32, bool)>,
     checked: usize,
@@ -17,7 +18,7 @@ pub(super) fn header(
 ) -> Header {
     let total = inventory.map(|(total, _complete)| total);
     let problems = totals.problems();
-    let pill = problem_filter(problems, batch.problems_only).into();
+    let pill = problem_filter(problems, problems_only).into();
     let incomplete_create = batch
         .create
         .as_ref()
@@ -233,12 +234,6 @@ pub(super) const OPENING: &str = "Opening…";
 pub(super) fn attachment_name(part: &eml_core::RemovedPart) -> String {
     eml_core::catalog::part_name(part).to_string()
 }
-pub(super) const WAITING: &str = "Waiting";
-pub(super) const WAITING_DETAIL: &str = "Waiting to be copied.";
-pub(super) const MISSING: &str = "No longer found";
-pub(super) const MISSING_DETAIL: &str = "This file was no longer there when the copies were made.";
-pub(super) const START_FAILED: &str = "Couldn’t copy";
-pub(super) const LAUNCH_FAILED: &str = "Couldn’t start processing. Try again.";
 pub(super) const STARTING: &str = "Starting…";
 pub(super) const CHECK_METADATA: &str = "Metadata from: read-only check\n";
 pub(super) const CREATE_METADATA: &str = "Metadata from: attachment removal\n";
@@ -258,10 +253,6 @@ pub(crate) const BUNDLE_CONTENTS_MISSING: &str = "Desktop executable has no Cont
 pub(crate) fn report_filename(date: impl std::fmt::Display) -> String {
     format!("EML emails {date}.jsonl")
 }
-
-pub(crate) const REVISION_EXHAUSTED: &str = "batch revision exhausted";
-
-pub(crate) const GENERATION_EXHAUSTED: &str = "worker generation exhausted";
 
 /// Failure to locate the desktop home folder.
 pub const HOME_UNAVAILABLE: &str = "Cannot locate your home folder";
@@ -356,9 +347,7 @@ fn suggested_report_name_keeps_the_supplied_date_and_jsonl_suffix() {
     assert_eq!(report_filename("2026-01-02"), "EML emails 2026-01-02.jsonl");
 }
 
-pub(super) const COPYING: &str = "Copying…";
 pub(super) const COPYING_SPOKEN: &str = "Copying";
-pub(super) const COPYING_DETAIL: &str = "Processing this email.";
 
 pub(super) fn retained_report_notice(source: ReportSource) -> Option<&'static str> {
     match source {
@@ -396,3 +385,5 @@ pub(super) fn primary(state: State, full_batch: bool) -> &'static str {
         (_, false) => eml_core::catalog::remove_attachments_label(),
     }
 }
+
+pub(super) const PRIMARY_ACTION_FAILED: &str = "A primary batch action cannot contain new paths.";

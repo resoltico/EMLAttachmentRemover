@@ -30,7 +30,7 @@ impl DesktopController {
         if self.locked() {
             return false;
         }
-        self.runtime.borrow().batch.copy_availability() == eml_core::CopyAvailability::Available
+        self.runtime.borrow().batch.primary_action() != PrimaryAction::Inactive
     }
     pub(super) fn can_stop(&self) -> bool {
         !self.locked()

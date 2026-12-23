@@ -1,13 +1,12 @@
 //! One in-process core run: typed observations to the UI, protocol bytes to export.
 use eml_core::{
     Event, EventSink, InvalidRequest, OperationFailure, RunControl, RunOutcome, RunRequest,
-    RunStart, SettledItem,
+    SettledItem,
+    batch::{BatchEvent, RunTicket},
 };
 use eml_protocol::{BoundedEventBuffer, JsonSink};
 use std::{
-    cell::RefCell,
     io,
-    rc::Rc,
     sync::{Arc, mpsc},
     thread::{self, JoinHandle},
 };
@@ -19,25 +18,19 @@ pub(super) type Runner = dyn Fn(&RunRequest, &RunControl, &mut RunSink) -> Resul
 /// Typed observations and protocol serialization are independent consumers;
 /// report delivery failure cannot erase an observed publication.
 pub struct RunSink {
-    sender: mpsc::Sender<Observation>,
+    sender: mpsc::Sender<BatchEvent>,
     json: Result<JsonSink<BoundedEventBuffer>, ()>,
     start_delivered: bool,
     summary_delivered: bool,
-}
-enum Observation {
-    Start(RunStart),
-    Item(Box<SettledItem>),
-    Copying(usize),
-    Summary(Box<RunOutcome>),
 }
 impl EventSink for RunSink {
     fn emit(&mut self, event: Event<'_>) -> io::Result<()> {
         let start = matches!(event, Event::Start(_));
         let summary = matches!(event, Event::Summary(_));
         let observation = match &event {
-            Event::Start(s) => Observation::Start((**s).clone()),
-            Event::Item(i) => Observation::Item(Box::new(SettledItem::from(*i))),
-            Event::Summary(s) => Observation::Summary(Box::new((**s).clone())),
+            Event::Start(s) => BatchEvent::Start((**s).clone()),
+            Event::Item(i) => BatchEvent::Item(Box::new(SettledItem::from(*i))),
+            Event::Summary(s) => BatchEvent::Summary(Box::new((**s).clone())),
         };
         self.sender
             .send(observation)
@@ -53,100 +46,16 @@ impl EventSink for RunSink {
     }
     fn copying(&mut self, index: usize) -> io::Result<()> {
         self.sender
-            .send(Observation::Copying(index))
+            .send(BatchEvent::Copying(index))
             .map_err(|_| io::ErrorKind::BrokenPipe.into())
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum WorkerState {
-    Completed,
-    Stopped,
-    Rejected,
-    Incomplete,
-    ReviewRequired,
-    ReviewInterrupted,
-    Panicked,
-}
-#[derive(Default)]
-pub(super) struct RunReport {
-    start: Option<RunStart>,
-    items: Vec<SettledItem>,
-    pub(super) copying: Option<usize>,
-    summary: Option<RunOutcome>,
-    settled: bool,
-}
-impl RunReport {
-    pub(super) fn start(&self) -> Option<&RunStart> {
-        self.start.as_ref()
-    }
-    pub(super) fn items(&self) -> &[SettledItem] {
-        &self.items
-    }
-    pub(super) fn summary(&self) -> Option<&RunOutcome> {
-        self.summary.as_ref()
-    }
-    pub(super) fn source_path(&self, position: usize) -> Option<std::path::PathBuf> {
-        Some(self.items.get(position)?.source.clone())
-    }
-    pub(super) fn reveal_path(&self, position: usize) -> Option<std::path::PathBuf> {
-        if self
-            .summary
-            .as_ref()
-            .and_then(RunOutcome::save_folder_loss)
-            .is_some()
-        {
-            return None;
-        }
-        self.items.get(position)?.reveal_path().map(PathBuf::from)
-    }
-    pub(super) fn settled_totals(&self) -> Option<eml_core::catalog::BatchTotals> {
-        Some(self.summary.as_ref()?.totals())
-    }
-    pub(super) fn results_cover_inventory(&self) -> bool {
-        self.settled
-            && self
-                .summary
-                .as_ref()
-                .is_some_and(RunOutcome::results_cover_inventory)
-    }
-}
-use std::path::PathBuf;
-/// UI-owned facts; the worker never borrows this cell or a Slint object.
-#[derive(Clone, Default)]
-pub(super) struct ReportHandle(Rc<RefCell<RunReport>>);
-impl ReportHandle {
-    pub(super) fn with_report<T>(&self, render: impl FnOnce(&RunReport) -> T) -> T {
-        render(&self.0.borrow())
-    }
-}
-#[derive(Clone)]
-pub(super) enum ReportCapture {
-    Complete(Arc<[u8]>),
-    Unavailable,
-    Failed,
-}
+#[cfg(test)]
+pub(super) use eml_core::batch::RunRecord as RunReport;
+pub(super) use eml_core::batch::{RunRecordHandle as ReportHandle, RunState as WorkerState};
+pub(super) type ReportCapture = eml_core::batch::Capture<Arc<[u8]>>;
+pub(super) type WorkerCompletion = eml_core::batch::Completion<Arc<[u8]>>;
 
-#[derive(Clone)]
-pub(super) struct WorkerCompletion {
-    pub state: WorkerState,
-    pub failure: Option<OperationFailure>,
-    pub report: ReportHandle,
-    pub capture: ReportCapture,
-    pub approval: Option<Arc<eml_core::ReviewedPlan>>,
-}
-impl WorkerCompletion {
-    pub(super) fn rejected(failure: OperationFailure) -> Self {
-        let report = ReportHandle::default();
-        report.0.borrow_mut().settled = true;
-        Self {
-            state: WorkerState::Rejected,
-            failure: Some(failure),
-            report,
-            capture: ReportCapture::Unavailable,
-            approval: None,
-        }
-    }
-}
 enum NativeResult {
     Ran(Box<RunOutcome>, Option<Arc<eml_core::ReviewedPlan>>),
     ReviewRequired(Option<OperationFailure>),
@@ -163,22 +72,34 @@ struct Finished {
 pub(super) struct WorkerRun {
     control: RunControl,
     stopped: bool,
-    receiver: mpsc::Receiver<Observation>,
+    receiver: mpsc::Receiver<BatchEvent>,
     task: Option<JoinHandle<Finished>>,
     report: ReportHandle,
 }
 impl WorkerRun {
+    #[cfg(test)]
     pub(super) fn start(runner: Arc<Runner>, request: RunRequest) -> io::Result<Self> {
-        Self::spawn(request, move |request, control, sink| {
-            runner(request, control, sink).map(|outcome| NativeResult::Ran(Box::new(outcome), None))
-        })
+        Self::spawn(
+            request,
+            RunControl::default(),
+            move |request, control, sink| {
+                runner(request, control, sink)
+                    .map(|outcome| NativeResult::Ran(Box::new(outcome), None))
+            },
+        )
     }
 
-    pub(super) fn start_reviewed(
-        request: RunRequest,
-        approval: Option<Arc<eml_core::ReviewedPlan>>,
-    ) -> io::Result<Self> {
-        Self::spawn(request, move |request, control, sink| {
+    pub(super) fn from_ticket(ticket: RunTicket, runner: Option<Arc<Runner>>) -> io::Result<Self> {
+        let RunTicket {
+            request,
+            control,
+            approval,
+        } = ticket;
+        Self::spawn(request, control, move |request, control, sink| {
+            if let Some(runner) = runner {
+                return runner(request, control, sink)
+                    .map(|outcome| NativeResult::Ran(Box::new(outcome), None));
+            }
             if request.mode == eml_core::RunMode::Check {
                 let (outcome, review) = eml_core::check_review(request, control, sink)?;
                 return Ok(NativeResult::Ran(Box::new(outcome), review.map(Arc::new)));
@@ -203,6 +124,7 @@ impl WorkerRun {
 
     fn spawn(
         request: RunRequest,
+        control: RunControl,
         runner: impl FnOnce(
             &RunRequest,
             &RunControl,
@@ -211,7 +133,6 @@ impl WorkerRun {
         + Send
         + 'static,
     ) -> io::Result<Self> {
-        let control = RunControl::default();
         let run_control = control.clone();
         let (sender, receiver) = mpsc::channel();
         let name = if request.mode == eml_core::RunMode::Check {
@@ -304,12 +225,7 @@ impl WorkerRun {
                 approval: None,
             });
         self.drain();
-        let mut report = self.report.0.borrow_mut();
-        if let Some(outcome) = finished.outcome.filter(|_| report.summary.is_some()) {
-            report.summary = Some(outcome);
-        }
-        report.settled = true;
-        drop(report);
+        self.report.finish(finished.outcome);
         Some(WorkerCompletion {
             state: finished.state,
             failure: finished.failure,
@@ -319,20 +235,8 @@ impl WorkerRun {
         })
     }
     fn drain(&self) {
-        let mut report = self.report.0.borrow_mut();
         for observation in self.receiver.try_iter() {
-            match observation {
-                Observation::Start(s) => report.start = Some(s),
-                Observation::Copying(index) => report.copying = Some(index),
-                Observation::Item(i) => {
-                    report.copying = None;
-                    report.items.push(*i);
-                }
-                Observation::Summary(s) => {
-                    report.copying = None;
-                    report.summary = Some(*s);
-                }
-            }
+            self.report.observe(observation);
         }
     }
 }
@@ -344,6 +248,10 @@ impl Drop for WorkerRun {
     }
 }
 
+#[cfg(test)]
+use eml_core::RunStart;
+#[cfg(test)]
+use std::rc::Rc;
 #[cfg(test)]
 #[path = "../tests/worker/projection.rs"]
 mod tests;

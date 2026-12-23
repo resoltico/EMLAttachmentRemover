@@ -18,9 +18,11 @@ mod text_commands;
 mod wording;
 mod worker;
 use eml_core::RunMode;
+use eml_core::batch::{Command, PrimaryAction, RunTicket};
 use eml_core::{OutputLocation, RequestPathError, RunRequest};
+use present::RowPresentation;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
-use state::{Batch, Effect, Kind, State};
+use state::{Batch, Effect, Kind, Presentation, State};
 use std::{
     cell::{Cell, RefCell},
     io,
@@ -74,6 +76,7 @@ struct OpenJob {
 }
 struct Runtime {
     batch: Batch,
+    presentation: Presentation,
     active: Option<Active>,
     retired_check: Option<WorkerRun>,
     force_exit: bool,
@@ -85,6 +88,10 @@ struct Runtime {
     should_exit: bool,
 }
 impl Runtime {
+    fn projection_revision(&self) -> (u64, u64) {
+        (self.batch.revision(), self.presentation.revision())
+    }
+
     fn has_active_work(&self) -> bool {
         self.active.is_some() || self.export.is_some()
     }
@@ -145,7 +152,7 @@ pub struct DesktopController {
     open_feedback_generation: Cell<u64>,
     panel_epoch: Cell<u64>,
     presentation_dirty: Cell<bool>,
-    rendered_revision: Cell<u64>,
+    rendered_revision: Cell<(u64, u64)>,
 }
 fn now_ms() -> u64 {
     i_slint_core::animations::current_tick().as_millis()
@@ -212,6 +219,7 @@ impl DesktopController {
             model: Rc::new(VecModel::default()),
             runtime: RefCell::new(Runtime {
                 batch,
+                presentation: Presentation::default(),
                 active: None,
                 retired_check: None,
                 force_exit: false,
@@ -238,7 +246,7 @@ impl DesktopController {
             #[cfg(test)]
             row_projections: Cell::new(0),
             active_projection: Cell::new(None),
-            rendered_revision: Cell::new(0),
+            rendered_revision: Cell::new((0, 0)),
         });
         c.ui.set_rows(c.model.clone().into());
         c.bind();
@@ -269,30 +277,8 @@ impl DesktopController {
             return Ok(());
         }
         let mut runtime = self.runtime.borrow_mut();
-        let mut combined = if matches!(runtime.batch.state(), State::Done | State::Stopped) {
-            Vec::new()
-        } else {
-            runtime.batch.inputs.clone()
-        };
-        let mut seen: std::collections::HashSet<_> = combined.iter().cloned().collect();
-        for path in paths {
-            if seen.insert(path.clone()) {
-                combined.push(path);
-                if combined.len() > eml_core::MAX_COLLECTED_ITEMS {
-                    return Err(RequestPathError::TooManyInputs);
-                }
-            }
-        }
-        let request = RunRequest::from_absolute(
-            combined,
-            runtime
-                .batch
-                .destination
-                .clone()
-                .map_or(OutputLocation::BesideSource, OutputLocation::Directory),
-            RunMode::Check,
-        )?;
-        let effect = runtime.batch.replace_inputs(request.paths);
+        let effect = runtime.batch.command(Command::Add(paths))?;
+        runtime.presentation.reset();
         drop(runtime);
         self.changed(None);
         self.effect(effect);
@@ -315,7 +301,7 @@ impl DesktopController {
                     debug_assert!(old.kind == Kind::Check && r.retired_check.is_none());
                     old.worker.stop();
                     r.retired_check = Some(old.worker);
-                    r.batch.active = None;
+                    r.batch.detach_check();
                 }
             }
             Some(Effect::BusyAdding) => self.message(wording::BUSY_ADDING),
@@ -327,15 +313,20 @@ impl DesktopController {
         if !self.can_destination() {
             return;
         }
-        if let Some(path) = &destination
-            && let Err(error) = eml_core::validate_save_folder_path(path)
-        {
-            self.message(&error.to_string());
-            return;
-        }
         let mut runtime = self.runtime.borrow_mut();
-        let result = runtime.preferences.set_destination(destination.clone());
-        let effect = runtime.batch.change_destination(destination);
+        let effect = match runtime
+            .batch
+            .command(Command::SetSaveFolder(destination.clone()))
+        {
+            Ok(effect) => effect,
+            Err(error) => {
+                drop(runtime);
+                self.message(&error.to_string());
+                return;
+            }
+        };
+        let result = runtime.preferences.set_destination(destination);
+        runtime.presentation.reset();
         let retained_report = runtime
             .batch
             .exportable_report()
@@ -361,7 +352,10 @@ impl DesktopController {
     }
 
     fn reset_batch(&self) {
-        let effect = self.runtime.borrow_mut().batch.reset();
+        let mut runtime = self.runtime.borrow_mut();
+        let effect = runtime.batch.reset();
+        runtime.presentation.reset();
+        drop(runtime);
         self.changed(None);
         self.effect(effect);
         self.refresh();
@@ -371,44 +365,46 @@ impl DesktopController {
         if !self.can_start() {
             return;
         }
-        let effect = self.runtime.borrow_mut().batch.remove();
+        let mut runtime = self.runtime.borrow_mut();
+        let command = match runtime.batch.primary_action() {
+            PrimaryAction::Inactive => return,
+            PrimaryAction::RemoveAttachments => Command::ApproveAndCreate,
+            PrimaryAction::Continue => Command::Resume,
+            PrimaryAction::CheckAgain => Command::Check,
+        };
+        let effect = runtime
+            .batch
+            .command(command)
+            .expect(wording::PRIMARY_ACTION_FAILED);
+        drop(runtime);
         self.effect(effect);
         self.start_pending();
         self.refresh();
     }
     fn start_pending(&self) {
-        let approval = self.runtime.borrow().batch.approval();
-        self.start_pending_with(|request| match &self.runner {
-            Some(runner) => WorkerRun::start(runner.clone(), request),
-            None => WorkerRun::start_reviewed(request, approval),
+        self.start_pending_with_ticket(|ticket| {
+            WorkerRun::from_ticket(ticket, self.runner.clone())
         });
     }
-    fn start_pending_with(&self, launch: impl FnOnce(RunRequest) -> std::io::Result<WorkerRun>) {
+
+    #[cfg(test)]
+    fn start_pending_with(&self, launch: impl FnOnce(RunRequest) -> io::Result<WorkerRun>) {
+        self.start_pending_with_ticket(|ticket| launch(ticket.request));
+    }
+
+    fn start_pending_with_ticket(&self, launch: impl FnOnce(RunTicket) -> io::Result<WorkerRun>) {
         let mut runtime = self.runtime.borrow_mut();
         if runtime.quitting
             || (runtime.batch.pending == Some(Kind::Check) && runtime.retired_check.is_some())
         {
             return;
         }
-        let Some((kind, generation)) = runtime.batch.start() else {
+        let Some((kind, generation, ticket)) = runtime.batch.begin() else {
             return;
         };
-        let request = RunRequest::from_absolute(
-            runtime.batch.inputs.clone(),
-            runtime
-                .batch
-                .destination
-                .clone()
-                .map_or(OutputLocation::BesideSource, OutputLocation::Directory),
-            if kind == Kind::Check {
-                RunMode::Check
-            } else {
-                RunMode::Create
-            },
-        );
-        let result = request
-            .map_err(|e| eml_core::InvalidRequest::Paths(e).into_failure())
-            .and_then(|request| launch(request).map_err(eml_core::OperationFailure::delivery));
+        let result = ticket
+            .map_err(|error| eml_core::InvalidRequest::Paths(error).into_failure())
+            .and_then(|ticket| launch(ticket).map_err(eml_core::OperationFailure::delivery));
         match result {
             Ok(worker) => {
                 runtime.batch.slot_mut(kind).unwrap().report = Some(worker.report().clone());
@@ -436,6 +432,7 @@ impl DesktopController {
     }
     fn interrupt(&self) {
         let mut runtime = self.runtime.borrow_mut();
+        runtime.batch.stop();
         if let Some(active) = &mut runtime.active
             && active.stop_at.is_none()
         {
@@ -479,6 +476,9 @@ impl DesktopController {
                     let stopped = completion.state == WorkerState::Stopped;
                     let (kind, generation) = (active.kind, active.generation);
                     runtime.batch.settle(kind, generation, completion, stopped);
+                    if runtime.batch.review_changed {
+                        runtime.presentation.filter(false);
+                    }
                     runtime.active = None;
                 }
             }
@@ -502,7 +502,7 @@ impl DesktopController {
             platform::set_busy(runtime.has_active_work());
         }
         self.start_pending();
-        if self.runtime.borrow().batch.revision() != self.rendered_revision.get()
+        if self.runtime.borrow().projection_revision() != self.rendered_revision.get()
             || self.presentation_dirty.get()
             || !self.refresh_active()
         {
@@ -720,7 +720,7 @@ impl DesktopController {
     }
     /// Selected native source, never reconstructed from display text.
     pub fn selected_original(&self) -> Option<PathBuf> {
-        self.runtime.borrow().batch.selected.clone()
+        self.runtime.borrow().presentation.selected.clone()
     }
     /// Selected copy qualified by a receipt from the current create.
     pub fn selected_copy(&self) -> Option<PathBuf> {
@@ -755,7 +755,7 @@ impl DesktopController {
             Some(path.clone())
         });
         if let Some(path) = path {
-            let selected = self.runtime.borrow().batch.selected.as_ref() == Some(&path);
+            let selected = self.runtime.borrow().presentation.selected.as_ref() == Some(&path);
             self.select_row((!selected).then_some(path));
         }
     }
@@ -768,7 +768,7 @@ impl DesktopController {
         let current = self
             .runtime
             .borrow()
-            .batch
+            .presentation
             .selected
             .as_ref()
             .and_then(|path| self.row_locations.borrow().get(path)?.1)
@@ -862,11 +862,15 @@ impl DesktopController {
                 continue;
             }
             match job.task.join() {
-                Ok(Ok(())) => self.set_open_feedback(job.target, eml_core::catalog::OPEN_SENT, ""),
-                Ok(Err(error)) => self.set_open_feedback(job.target, job.failure, &error),
-                Err(_) => {
-                    self.set_open_feedback(job.target, job.failure, eml_core::catalog::OPEN_FAILED)
+                Ok(Ok(())) => {
+                    self.set_open_feedback(job.target, eml_core::catalog::OPEN_SENT, "")
                 }
+                Ok(Err(error)) => self.set_open_feedback(job.target, job.failure, &error),
+                Err(_) => self.set_open_feedback(
+                    job.target,
+                    job.failure,
+                    eml_core::catalog::OPEN_FAILED,
+                ),
             }
         }
     }

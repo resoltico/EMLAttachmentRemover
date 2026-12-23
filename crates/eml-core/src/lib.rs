@@ -1,6 +1,9 @@
 //! Reusable native EML collection, preparation, execution and outcome policy.
 #![deny(unsafe_code)]
 
+/// Pure selection, batch transitions, and run observations.
+#[cfg(any(unix, windows))]
+pub mod batch;
 #[cfg(any(unix, windows))]
 mod binding;
 #[cfg(any(unix, windows))]

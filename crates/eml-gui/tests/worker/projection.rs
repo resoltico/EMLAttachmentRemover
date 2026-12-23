@@ -1,5 +1,6 @@
 //! Presentation of retained core facts, including receipts hard to induce via I/O.
 use super::*;
+use crate::present::RowPresentation;
 use crate::{
     present::{Row, RowStatus},
     state::{Kind, Slot},
@@ -199,7 +200,7 @@ fn view(items: Vec<SettledItem>, kind: Kind) -> Rc<crate::DesktopController> {
             skipped: Default::default(),
             run_error: None,
             output_unavailable: false,
-            dry_run: kind == Kind::Check,
+            check: kind == Kind::Check,
             total,
             collection_complete: true,
         }),
@@ -822,7 +823,11 @@ fn refresh_updates_a_matching_row_without_structural_notifications() {
 
     controller.refresh();
     assert!(listener.as_ref().get().0.borrow().is_empty());
-    controller.runtime.borrow_mut().batch.select(Some(source));
+    controller
+        .runtime
+        .borrow_mut()
+        .presentation
+        .select(Some(source));
     controller.tick();
     assert_eq!(
         *listener.as_ref().get().0.borrow(),
@@ -879,11 +884,11 @@ fn keyboard_navigation_starts_at_the_correct_edge_and_moves_from_the_selected_ro
         controller
             .runtime
             .borrow_mut()
-            .batch
+            .presentation
             .select(selected.map(|name| root.path().join(name)));
         controller.navigate(delta, edge);
         assert_eq!(
-            controller.runtime.borrow().batch.selected.as_deref(),
+            controller.runtime.borrow().presentation.selected.as_deref(),
             Some(root.path().join(expected).as_path()),
             "selected={selected:?}, delta={delta}, edge={edge}"
         );
@@ -907,7 +912,15 @@ fn preview_headline_distinguishes_partial_known_count_from_no_observation() {
         (Some((2, false)), "2 emails"),
         (Some((2, true)), "2 emails"),
     ] {
-        let header = crate::wording::header(&runtime.batch, &totals, inventory, 0, None, 0);
+        let header = crate::wording::header(
+            &runtime.batch,
+            runtime.presentation.problems_only,
+            &totals,
+            inventory,
+            0,
+            None,
+            0,
+        );
         assert_eq!(header.title, title, "{inventory:?}");
     }
 }
@@ -1221,23 +1234,27 @@ fn stopped_report_survives_destination_recovery_until_a_new_create() {
     let approval = c.runtime.borrow().batch.approval().unwrap();
     c.runtime.borrow_mut().batch.remove();
     c.start_pending_with(|request| {
-        WorkerRun::spawn(request, move |request, control, sink| {
-            let GuardedRun::Executed(execution) = eml_core::run_reviewed(
-                request,
-                &approval,
-                control,
-                &mut StopAfterCopy(sink, control),
-            )?
-            else {
-                panic!("The first Create must reach real execution");
-            };
-            let (outcome, approval) = *execution;
-            assert_eq!(outcome.published(), 1);
-            Ok(NativeResult::Ran(
-                Box::new(outcome),
-                Some(Arc::new(approval)),
-            ))
-        })
+        WorkerRun::spawn(
+            request,
+            RunControl::default(),
+            move |request, control, sink| {
+                let GuardedRun::Executed(execution) = eml_core::run_reviewed(
+                    request,
+                    &approval,
+                    control,
+                    &mut StopAfterCopy(sink, control),
+                )?
+                else {
+                    panic!("The first Create must reach real execution");
+                };
+                let (outcome, approval) = *execution;
+                assert_eq!(outcome.published(), 1);
+                Ok(NativeResult::Ran(
+                    Box::new(outcome),
+                    Some(Arc::new(approval)),
+                ))
+            },
+        )
     });
     settle();
     assert_eq!(ui.get_view().state, BatchState::Stopped);
@@ -1252,7 +1269,8 @@ fn stopped_report_survives_destination_recovery_until_a_new_create() {
     fs::rename(&output, &offline).unwrap();
     c.start_selection();
     settle();
-    assert!(!ui.get_view().can_start);
+    assert_eq!(ui.get_view().primary.as_str(), "Check Again");
+    assert!(ui.get_view().can_start);
     assert!(ui.get_view().footer_notice.contains("stopped"));
     assert_eq!(
         c.settled_report(),

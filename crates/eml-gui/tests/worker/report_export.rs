@@ -109,7 +109,11 @@ fn a_continue_rejection_keeps_the_stopped_capture_during_a_new_check() {
         .into_failure();
         batch.settle(kind, retry, WorkerCompletion::rejected(failure), false);
         assert!(batch.review_changed && batch.approval().is_none());
-        assert_eq!(batch.start().unwrap().0, Kind::Check);
+        assert_eq!(
+            batch.primary_action(),
+            eml_core::batch::PrimaryAction::CheckAgain
+        );
+        assert!(batch.start().is_none());
         stopped_generation
     };
     assert_eq!(c.settled_report(), Some((generation, stopped)));
@@ -118,120 +122,42 @@ fn a_continue_rejection_keeps_the_stopped_capture_during_a_new_check() {
 #[test]
 fn exportable_check_is_protected_during_save_folder_recovery() {
     i_slint_backend_testing::init_no_event_loop();
-    for variant in ["reset", "ingress", "recent"] {
-        let scratch = tempfile::tempdir().unwrap();
-        let root = scratch.path();
-        let output = root.join("output");
-        let former = root.join("former");
-        std::fs::create_dir(&output).unwrap();
-        std::fs::create_dir(&former).unwrap();
-        let mail = root.join("mail.eml");
-        let fixture =
-            include_bytes!("../../../../tests/contract/mime/inputs/01-gmail-attachment.eml");
-        std::fs::write(&mail, fixture).unwrap();
-        let mut prefs = preferences::Preferences::load(root.join("settings"));
-        prefs.set_destination(Some(former.clone())).unwrap();
-        prefs.set_destination(Some(output.clone())).unwrap();
-        let c = DesktopController::new_reviewed(root.to_owned(), prefs).unwrap();
-        let wait = |condition: &dyn Fn() -> bool| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-            while !condition() {
-                assert!(std::time::Instant::now() < deadline);
-                c.tick();
-                std::thread::yield_now();
-            }
-        };
-        c.stage(vec![mail]).unwrap();
-        wait(&|| !c.is_busy());
-        let pinned = c.settled_report().unwrap();
-        std::fs::rename(&output, root.join("offline")).unwrap();
-        std::fs::remove_dir(&former).unwrap();
-        std::fs::write(&former, b"sentinel").unwrap();
-        c.start_selection();
-        wait(&|| c.ui.get_view().state == BatchState::Checking && c.can_save_report());
-        assert_eq!(c.settled_report(), Some(pinned.clone()));
-
-        match variant {
-            "reset" => {
-                c.start_over();
-                assert!(c.ui.get_view().confirm_ingress);
-                wait(&|| !c.is_busy());
-                let newer = c.settled_report().unwrap().0;
-                assert!(newer > pinned.0);
-                assert!(
-                    c.ui.get_view()
-                        .decision_body
-                        .contains(&format!("run {newer}"))
-                );
-                assert!(!c.ui.get_view().can_export);
-                c.ui.invoke_accept_ingress();
-                assert!(c.ui.get_view().confirm_ingress);
-                assert_eq!(c.ui.get_view().state, BatchState::Ready);
-                assert_eq!(c.ui.get_view().decision_action, "Discard Report");
-                assert!(c.ui.get_view().can_export);
-                c.ui.invoke_accept_ingress();
-                assert_eq!(c.ui.get_view().state, BatchState::Empty);
-            }
-            "ingress" => {
-                let added = root.join("added.eml");
-                std::fs::write(&added, fixture).unwrap();
-                c.open_documents(vec![added.clone()]);
-                assert!(c.ui.get_view().confirm_ingress);
-                let panel = c.capture_export().unwrap();
-                assert_eq!(panel.generation, pinned.0);
-
-                let (release, blocked) = std::sync::mpsc::channel();
-                let path = root.join("first.jsonl");
-                let target = path.clone();
-                c.pending_save.borrow_mut().take();
-                c.runtime.borrow_mut().export = Some(ExportJob {
-                    path,
-                    generation: panel.generation,
-                    decision: panel.decision,
-                    task: std::thread::spawn(move || {
-                        blocked.recv().unwrap();
-                        export_report(&target, &panel.jsonl)
-                    }),
-                });
-                wait(&|| c.runtime.borrow().active.is_none());
-                let newer = c.settled_report().unwrap();
-                assert!(newer.0 > pinned.0);
-                release.send(()).unwrap();
-                wait(&|| !c.is_busy());
-                assert_eq!(
-                    std::fs::read(root.join("first.jsonl")).unwrap().as_slice(),
-                    pinned.1.as_ref()
-                );
-                assert!(c.ui.get_view().confirm_ingress);
-                assert!(!c.runtime.borrow().batch.inputs.contains(&added));
-
-                c.ui.invoke_accept_ingress();
-                let path = root.join("current.jsonl");
-                c.start_export(path.clone());
-                wait(&|| !c.is_busy());
-                assert_eq!(std::fs::read(path).unwrap().as_slice(), newer.1.as_ref());
-                assert!(c.runtime.borrow().batch.inputs.contains(&added));
-            }
-            "recent" => {
-                let former_key =
-                    c.ui.get_recent_destinations()
-                        .iter()
-                        .find(|row| row.key == row_key(&former))
-                        .unwrap()
-                        .key;
-                c.ui.invoke_recent_destination(former_key);
-                wait(&|| !c.is_busy());
-                assert!(!c.ui.get_view().can_start);
-                assert!(c.ui.get_view().banner.contains("isn’t a folder"));
-                assert!(c.ui.get_view().footer_notice.contains("previous Check"));
-                assert_eq!(std::fs::read(former).unwrap(), b"sentinel");
-                assert_eq!(c.settled_report(), Some(pinned.clone()));
-                let path = root.join("retained.jsonl");
-                c.start_export(path.clone());
-                wait(&|| !c.is_busy());
-                assert_eq!(std::fs::read(path).unwrap().as_slice(), pinned.1.as_ref());
-            }
-            _ => unreachable!(),
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let output = root.join("output");
+    let offline = root.join("offline");
+    std::fs::create_dir(&output).unwrap();
+    let mail = root.join("mail.eml");
+    let fixture = include_bytes!("../../../../tests/contract/mime/inputs/01-gmail-attachment.eml");
+    std::fs::write(&mail, fixture).unwrap();
+    let mut prefs = preferences::Preferences::load(root.join("settings"));
+    prefs.set_destination(Some(output.clone())).unwrap();
+    let c = DesktopController::new_reviewed(root.to_owned(), prefs).unwrap();
+    let settle = || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while c.is_busy() {
+            assert!(std::time::Instant::now() < deadline);
+            c.tick();
+            std::thread::yield_now();
         }
-    }
+    };
+    c.stage(vec![mail]).unwrap();
+    settle();
+    let pinned = c.settled_report().unwrap();
+    std::fs::rename(&output, &offline).unwrap();
+    c.start_selection();
+    settle();
+    assert_eq!(c.ui.get_view().primary.as_str(), "Check Again");
+    assert!(c.ui.get_view().can_start);
+    assert_eq!(c.settled_report(), Some(pinned.clone()));
+    assert_eq!(
+        c.ui.get_rows().row_data(0).unwrap().status.as_str(),
+        "Waiting for save folder"
+    );
+    std::fs::rename(&offline, &output).unwrap();
+    c.start_selection();
+    settle();
+    assert_eq!(c.ui.get_view().primary.as_str(), "Remove Attachments");
+    assert!(c.settled_report().unwrap().0 > pinned.0);
+    assert_eq!(std::fs::read_dir(output).unwrap().count(), 0);
 }

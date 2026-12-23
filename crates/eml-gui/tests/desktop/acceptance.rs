@@ -1694,7 +1694,7 @@ fn continue_keeps_saved_rows_until_current_core_results_arrive() {
             .find(|r| r.name == saved)
             .unwrap()
             .status,
-        "Copy from earlier attempt"
+        "Copy saved"
     );
     release.release();
     pump(&c, || !c.is_busy());
@@ -1705,8 +1705,15 @@ fn continue_keeps_saved_rows_until_current_core_results_arrive() {
             .find(|r| r.name == saved)
             .unwrap()
             .status,
-        "Copy already exists"
+        "Copy saved"
     );
+    assert!(
+        c.window()
+            .get_view()
+            .summary
+            .contains("2 attachments")
+    );
+    assert!(c.window().get_view().summary.contains("saved"));
 }
 #[test]
 fn refused_and_ready_sizes_render_from_the_same_projection_at_both_widths() {
@@ -2008,7 +2015,7 @@ fn headers_and_first_row_stay_fixed_across_run_and_filter_states() {
     let (c, release) = gate(root.path());
     let ui = c.window();
     let y = label(&ui, "Email").absolute_position().y;
-    let row_y = label(&ui, "one.eml. Waiting. Removals are unknown.")
+    let row_y = label(&ui, "one.eml. Waiting. 1 attachment.")
         .absolute_position()
         .y;
     release.release();
@@ -2096,7 +2103,7 @@ fn request_banner_uses_the_plain_folder_explanation() {
     )));
 }
 #[test]
-fn unavailable_destination_keeps_checked_rows_and_disables_create() {
+fn unavailable_destination_keeps_checked_rows_and_offers_recheck() {
     init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let inputs = ["notes.eml", "agenda.eml"].map(|name| write(root.path(), name, ATTACHMENT));
@@ -2112,7 +2119,7 @@ fn unavailable_destination_keeps_checked_rows_and_disables_create() {
     assert_eq!(rows.row_count(), 2);
     assert!(
         rows.iter()
-            .all(|row| row.status == "Ready" && row.chip1 == "report.pdf")
+            .all(|row| row.status == "Waiting for save folder" && row.chip1 == "report.pdf")
     );
     for row in rows.iter() {
         c.window().invoke_select_email(row.key);
@@ -2120,9 +2127,11 @@ fn unavailable_destination_keeps_checked_rows_and_disables_create() {
             "The save folder needs to be available before its copy names can be checked."
         ));
     }
-    assert!(!c.window().get_view().can_start);
+    assert!(c.window().get_view().can_start);
+    assert_eq!(c.window().get_view().primary, "Check Again");
     c.start_selection();
-    assert!(!c.is_busy(), "Unavailable folder must disable create");
+    pump(&c, || !c.is_busy());
+    assert_eq!(c.window().get_view().primary, "Check Again");
     assert!(!missing.exists());
 
     fs::create_dir(&missing).unwrap();
@@ -2227,7 +2236,8 @@ fn create_rejection_preserves_folder_recovery_without_dropping_inputs() {
     pump(&c, || !c.is_busy());
     assert_eq!(c.window().get_rows().row_count(), 1);
     assert_eq!(c.window().get_view().state, BatchState::Ready);
-    assert!(!c.window().get_view().can_start);
+    assert!(c.window().get_view().can_start);
+    assert_eq!(c.window().get_view().primary, "Check Again");
     c.set_destination(None);
     pump(&c, || !c.is_busy());
     assert!(c.window().get_view().can_start);
@@ -2575,12 +2585,9 @@ fn preinventory_folder_loss_keeps_check_and_recovers_on_same_recent_choice() {
     );
     assert!(ui.get_view().banner.contains("wrote no copies"));
     assert!(ui.get_view().footer_notice.contains("destination"));
-    assert!(
-        ui.get_view()
-            .summary
-            .contains("1 edit awaiting save folder")
-    );
-    assert!(!ui.get_view().can_start);
+    assert_eq!(row.status, "Waiting for save folder");
+    assert_eq!(ui.get_view().primary, "Check Again");
+    assert!(ui.get_view().can_start);
     assert_eq!(fs::read_dir(&offline).unwrap().count(), 0);
 
     let report = root.join("check.jsonl");

@@ -20,8 +20,8 @@ impl DesktopController {
         bind!(on_toggle_problems, |c: &Rc<Self>| {
             if c.can_filter() {
                 let mut r = c.runtime.borrow_mut();
-                let enabled = !r.batch.problems_only;
-                r.batch.filter(enabled);
+                let enabled = !r.presentation.problems_only;
+                r.presentation.filter(enabled);
                 drop(r);
                 c.refresh();
             }

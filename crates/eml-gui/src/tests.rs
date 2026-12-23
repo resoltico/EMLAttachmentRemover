@@ -141,7 +141,7 @@ fn reveal_actions_require_an_unlocked_qualified_batch() {
     {
         let mut runtime = c.runtime.borrow_mut();
         runtime.batch.inputs.push(source.clone());
-        runtime.batch.select(Some(source.clone()));
+        runtime.presentation.select(Some(source.clone()));
     }
     assert!(c.can_show_original());
     assert!(!c.can_show_copy() && !c.can_show_output());
