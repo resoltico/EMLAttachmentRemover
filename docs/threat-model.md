@@ -79,17 +79,6 @@ a crash can leave an owned staging file. Directory-entry survival across power
 loss is not promised. This report-save policy does not change the email processor’s collision
 or original-preservation guarantees.
 
-## Standalone rename evidence
-
-The standalone no-replace probe observed no replacement or loss on APFS and
-HFS+ in both case modes, Windows NTFS, FAT32, exFAT and SMB loopback, and Linux
-ext-family storage and tmpfs. The macOS FAT32 and exFAT images returned
-`ENOTSUP` for a new destination. Windows class 10 refused exact and case
-aliases, preserved both distinct NFC and NFD spellings, and refused moving
-its held directory. These probes test the rename primitive. ReFS, real remote
-SMB, Windows publication after moving the held directory, and power-loss
-behavior remain unverified by those probes.
-
 ## Excluded threats and limitations
 
 Hostile concurrent local actors, other users changing the same folders, ACL
@@ -105,9 +94,10 @@ no identity observation for the nested alias.
 
 Filesystem bugs and power-loss behavior beyond the platform's synchronization
 semantics are outside the guarantee. Network filesystems can violate those
-semantics without reporting an error. Native operations can block beyond a
-cooperative stop request. Observed failures and synchronization/address limitations
-remain explicit in results.
+semantics without reporting an error. ReFS, remote SMB and Windows publication
+after a move of the held directory are outside verified coverage. Native
+operations can block beyond a cooperative stop request. Observed failures
+and synchronization/address limitations remain explicit in results.
 
 Check uses read-only observations to predict whether copies can be saved. macOS
 can report an unsupported exclusive rename from volume attributes. Linux has no

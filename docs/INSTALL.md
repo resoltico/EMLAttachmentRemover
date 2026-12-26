@@ -5,6 +5,8 @@ SHA-256 checksum and test-runs the program before replacing an owned installatio
 No administrator account, background updater, scheduled task or file association
 is needed. The CLI's inputs and outputs are outside the installer's scope.
 
+[Install](#install) · [Update](#update-and-choose-a-release) · [Uninstall](#uninstall) · [Troubleshooting](#troubleshooting)
+
 The Windows examples that save a copy put `install-emlattachmentremover.ps1` in
 your home directory (`$HOME`). If your reviewed copy is elsewhere, use its full
 path for `-File` in the saved-installer examples.
@@ -104,7 +106,7 @@ Windows PowerShell 5.1 and PowerShell 7 are supported. `ByPass` applies only to 
 launched PowerShell session; it does not change persistent policy or override
 Group Policy. Managed systems can still refuse the program.
 
-See [supported platforms and archives](../README.md#manual-downloads).
+See [supported platforms and archives](../README.md#downloads).
 The installer checks compatibility by running the verified executable. Native
 CPU selection also handles translated shells.
 
@@ -492,7 +494,7 @@ conflicting installation using the method that installed it.
 
 ## Archive names
 
-Use the [platform table](../README.md#manual-downloads) to choose the exact CLI
+Use the [platform table](../README.md#downloads) to choose the exact CLI
 archive. The installer selects only its CLI filename and requires one valid
 checksum for that archive.
 
