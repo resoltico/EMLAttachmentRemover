@@ -1,0 +1,19 @@
+protects = "Keep both related resources that share the Content-ID referenced by the HTML body."
+outcome = "no_change"
+
+[[kept]]
+section = "2"
+content_type = "image/png"
+filename = "a.png"
+encoded_bytes = 1376
+reason = "referenced"
+
+[[kept]]
+section = "3"
+content_type = "image/png"
+filename = "b.png"
+encoded_bytes = 1376
+reason = "referenced"
+
+[warning]
+attachments_kept = false

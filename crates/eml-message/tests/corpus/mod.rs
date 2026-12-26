@@ -1,5 +1,8 @@
 //! Public corpus expectations are authored independently from the preparer.
-use eml_message::{KeptPart, NoteAnchor, Preparation, PreparationError, Refusal, RunControl};
+use eml_message::{
+    AdmissionLimit, KeptPart, MimeBound, NoteAnchor, Preparation, PreparationError, Refusal,
+    RunControl,
+};
 use serde::Deserialize;
 use std::{collections::BTreeSet, fs, path::Path};
 
@@ -9,6 +12,7 @@ struct Expected {
     protects: String,
     outcome: Outcome,
     refusal: Option<String>,
+    limit: Option<ExpectedLimit>,
     anchor: Option<Anchor>,
     #[serde(rename = "changed_from_v13")]
     _changed_from_v13: Option<String>,
@@ -51,6 +55,36 @@ struct Part {
 #[derive(Default, Deserialize)]
 struct Warning {
     attachments_kept: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExpectedLimit {
+    kind: LimitKind,
+    max: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LimitKind {
+    Nesting,
+    CopyGrowth,
+}
+
+impl ExpectedLimit {
+    fn assert_matches(&self, refusal: Refusal, name: &str) {
+        let bound = match (&self.kind, refusal) {
+            (
+                LimitKind::Nesting,
+                Refusal::LimitExceeded(AdmissionLimit::Source(MimeBound::Nesting)),
+            ) => MimeBound::Nesting,
+            (LimitKind::CopyGrowth, Refusal::LimitExceeded(AdmissionLimit::CopyGrowth(bound))) => {
+                bound
+            }
+            _ => panic!("{name}: unexpected limit refusal {refusal:?}"),
+        };
+        assert_eq!(bound.max(), self.max, "{name}: limit maximum");
+    }
 }
 
 fn assert_kept(expected: &[Part], actual: &[KeptPart], name: &str) {
@@ -123,6 +157,10 @@ pub(super) fn verify(
             case.outcome == Outcome::Refused,
             case.refusal.is_some(),
             "{name}"
+        );
+        assert!(
+            case.limit.is_none() || case.refusal.as_deref() == Some("LIMIT_EXCEEDED"),
+            "{name}: limit must describe a limit refusal"
         );
         assert_eq!(
             case.outcome == Outcome::Edited,
@@ -198,6 +236,9 @@ pub(super) fn verify(
             }
             (Outcome::Refused, Err(PreparationError::Refused { kind, .. })) => {
                 assert_eq!(Some(refusal_code(kind)), case.refusal.as_deref(), "{name}");
+                if let Some(limit) = case.limit {
+                    limit.assert_matches(kind, &name);
+                }
             }
             (expected, actual) => panic!("{name}: expected {expected:?}, observed {actual:?}"),
         }

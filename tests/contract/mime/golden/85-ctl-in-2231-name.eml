@@ -1,0 +1,23 @@
+From: a@example.org
+To: b@example.org
+Subject: probe
+Date: Mon, 21 Dec 2026 10:00:00 +0000
+Message-ID: <p@example.org>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="b1"
+
+--b1
+Content-Type: text/plain; charset=utf-8
+
+Hello.
+
+--b1
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:4fd006b83d28233ddd58c1c662613c1b56c7b6a529a782b1bec58c43a1dc94f6  920  application/pdf  a<U+000D><U+000A>b<U+0000>c<U+001B>[31m.pdf
+--b1--

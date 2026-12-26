@@ -1,0 +1,7 @@
+protects = "Report copy growth when the retained parts and wrapper would exceed the MIME part limit."
+outcome = "refused"
+refusal = "LIMIT_EXCEEDED"
+
+[limit]
+kind = "copy_growth"
+max = 10000

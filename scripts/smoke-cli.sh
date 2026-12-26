@@ -9,6 +9,7 @@ esac
 "${python}" - "$(dirname "${BASH_SOURCE[0]}")/.." "$@" <<'PY'
 import base64
 from copy import deepcopy
+from email.parser import BytesHeaderParser
 import json
 import os
 from pathlib import Path
@@ -39,9 +40,18 @@ def expectations(contract):
         pending = entry.get("pending")
         require(pending in (None, "WP1"), f"invalid pending package for {name}")
         require((status == "refused") == ("refusal" in entry), f"invalid refusal for {name}")
+        require(("limit" in entry) == (entry.get("refusal") == "LIMIT_EXCEEDED"),
+                f"invalid typed limit for {name}")
         require((status == "edited") == ("anchor" in entry), f"invalid anchor for {name}")
         require(status == "edited" or "removed" not in entry, f"unexpected removals for {name}")
-        details = {key: entry[key] for key in ("stripped_fields", "kept", "warning") if key in entry}
+        details = {key: entry[key] for key in ("stripped_fields", "kept", "warning", "anchor", "limit")
+                   if key in entry}
+        if "limit" in details:
+            limit = details["limit"]
+            require(isinstance(limit, dict) and limit.keys() == {"kind", "max"}
+                    and isinstance(limit["kind"], str) and re.fullmatch(r"[a-z_]+", limit["kind"])
+                    and type(limit["max"]) is int and limit["max"] > 0,
+                    f"invalid typed limit for {name}")
         if status == "edited":
             removed = entry.get("removed", [])
             facts = [part["section"] for part in removed]
@@ -221,15 +231,62 @@ def check_kept(item, details):
         fields(observed, **{"filename": None, **part})
 
 
-def note_facts(golden):
+def root_headers(contents, separator):
+    headers = b"\n".join(contents[:separator]).removeprefix(b"\xef\xbb\xbf")
+    return BytesHeaderParser().parsebytes(headers)
+
+
+def note_facts(golden, anchor, original):
     lines = golden.splitlines(keepends=True)
-    markers = [i for i, line in enumerate(lines) if line.rstrip(b"\r\n") ==
-               b"X-EML-Attachment-Remover: removal-note; version=1"]
-    require(len(markers) == 1 and markers[0] >= 3, "missing unique removal note marker")
-    start = markers[0] - 3
-    end = next((i for i in range(markers[0] + 1, len(lines)) if lines[i].startswith(b"--")), len(lines))
+    contents = [line.rstrip(b"\r\n") for line in lines]
+    require(b"" in contents, "missing root header separator at note anchor")
+    separator = contents.index(b"")
+    if anchor == "replace_root":
+        require(separator >= 4, "incomplete headers at removal note anchor")
+        start, end = separator - 4, len(lines)
+    else:
+        require(anchor in ("append", "wrap"), "unknown removal note anchor")
+        root = root_headers(contents, separator)
+        boundary = root.get_boundary()
+        require(root.get_content_type() == "multipart/mixed" and boundary,
+                "missing root multipart boundary at note anchor")
+        original_lines = original.splitlines()
+        require(b"" in original_lines, "missing original header separator at note anchor")
+        original_root = root_headers(original_lines, original_lines.index(b""))
+        same_boundary = original_root.get_boundary() == boundary
+        require(same_boundary == (anchor == "append"), "wrong root boundary at note anchor")
+        delimiter = b"--" + boundary.encode("ascii")
+        start = end = None
+        parts = 0
+        for i in range(separator + 1, len(contents)):
+            line = contents[i].rstrip(b" \t")
+            if line == delimiter:
+                start = i + 1
+                parts += 1
+            elif line == delimiter + b"--":
+                end = i
+                break
+        require(start is not None and end is not None, "missing final root part at note anchor")
+        require(anchor != "wrap" or parts == 2, "wrong wrapped part count at note anchor")
+    anchored = contents[start:end]
+    require(len(anchored) >= 7 and anchored[0] == b"Content-Type: text/plain; charset=utf-8"
+            and anchored[1] in (b"Content-Transfer-Encoding: 7bit", b"Content-Transfer-Encoding: 8bit")
+            and anchored[2:7] == [
+                b"Content-Disposition: inline",
+                b"X-EML-Attachment-Remover: removal-note; version=1",
+                b"",
+                b"Attachments removed by EML Attachment Remover:",
+                b"",
+            ], "missing removal note headers or title at note anchor")
     note = lines[start:end]
-    return dict(entries=sum(line.startswith(b"- sha256:") for line in note), bytes=sum(map(len, note)))
+    return dict(entries=sum(line.startswith(b"- sha256:") for line in note[7:]), bytes=sum(map(len, note)))
+
+
+def check_preparation_error(error, code, limit):
+    fields(error, code=code, phase="prepare", limit=limit)
+    require(isinstance(error["detail"], str) and error["detail"]
+            and (error["section"] is None or re.fullmatch(r"[1-9][0-9]{0,3}(?:\.[1-9][0-9]{0,3}){0,63}", error["section"])),
+            f"invalid preparation error: {error}")
 
 
 def verify_result(result, contract, version, name, status, facts, details, work, source_before):
@@ -265,7 +322,7 @@ def verify_result(result, contract, version, name, status, facts, details, work,
         require(copy.read_bytes() == golden, "copy differs from golden")
         check_publication(item["publication"], candidate)
         fields(item, source_bytes=len(original), copy_bytes=len(golden), size_change_bytes=len(golden) - len(original),
-               stripped_fields=details.get("stripped_fields", []), note=note_facts(golden),
+               stripped_fields=details.get("stripped_fields", []), note=note_facts(golden, details["anchor"], original),
                removal_count=len(facts), omitted_removals=0)
         check_path(item["destination"], copy)
         check_kept(item, details)
@@ -288,11 +345,7 @@ def verify_result(result, contract, version, name, status, facts, details, work,
     else:
         check_publication(item["publication"])
         fields(item, destination=None, edit=None, existing_observation=None)
-        error = item["error"]
-        fields(error, code=facts[0], phase="prepare")
-        require(isinstance(error["detail"], str) and error["detail"]
-                and (error["section"] is None or re.fullmatch(r"[1-9][0-9]{0,3}(?:\.[1-9][0-9]{0,3}){0,63}", error["section"])),
-                f"invalid preparation error: {error}")
+        check_preparation_error(item["error"], facts[0], details.get("limit"))
     require({path.name for path in work.iterdir()} == entries, "unexpected scratch-directory entries")
 
 def read_capture(stream, limit, label):
@@ -368,6 +421,10 @@ def self_test(repo):
             (header + 'outcome = "refused"', "invalid refusal"),
             (correct * 2, "Cannot overwrite"),
             (correct.replace('MALFORMED', 'malformed'), "invalid refusal code"),
+            (correct.replace('MALFORMED', 'LIMIT_EXCEEDED'), "invalid typed limit"),
+            (correct + 'limit = {kind = "nesting", max = 64}\n', "invalid typed limit"),
+            (correct.replace('MALFORMED', 'LIMIT_EXCEEDED') + 'limit = {kind = "nesting", max = true}\n',
+             "invalid typed limit"),
         ]:
             manifest.write_text(contents, encoding="utf-8")
             rejects(lambda: expectations(contract), diagnostic)
@@ -446,6 +503,7 @@ def self_test(repo):
                         base64=base64.b64encode(wire).decode())
 
         def scenario(fixture, source, status, facts, golden=None, details=None, removed=None):
+            details = dict(details or {})
             records = [json.loads(line.replace("@VERSION@", version)) for line in
                        (repo / "tests" / "contract" / "protocol" / fixture).read_text(encoding="utf-8").splitlines()]
             records[0].update(check=False, run=dict(kind="create", ordinal=1))
@@ -459,9 +517,10 @@ def self_test(repo):
             if item.get("destination") is not None:
                 item["destination"]["native"] = native_model(output)
             if golden is not None:
+                details.setdefault("anchor", "append")
                 (contract / "golden" / "a.eml").write_bytes(golden)
                 output.write_bytes(golden)
-                item.update(source_bytes=len(source), copy_bytes=len(golden), size_change_bytes=len(golden) - len(source), note=note_facts(golden))
+                item.update(source_bytes=len(source), copy_bytes=len(golden), size_change_bytes=len(golden) - len(source), note=note_facts(golden, details["anchor"], source))
                 if removed is not None:
                     item.update(removed=removed, removal_count=len(removed),
                                 removed_bytes=sum(part["encoded_bytes"] for part in removed))
@@ -475,7 +534,7 @@ def self_test(repo):
             def check(data=records, separator=b"\n", terminator=b"\n"):
                 stdout = separator.join(json.dumps(record).encode() for record in data) + terminator
                 result = subprocess.CompletedProcess([], int(status == "refused"), stdout, b"")
-                verify_result(result, contract, version, "a.eml", status, facts, details or {}, work, source_before)
+                verify_result(result, contract, version, "a.eml", status, facts, details, work, source_before)
 
             def change(record, path, value):
                 mutated = deepcopy(records)
@@ -510,9 +569,19 @@ def self_test(repo):
         rejects(change(1, ["destination"], {"native": native_model(work / "missing" / "a.attachments-removed.eml"),
                                               "display": "a.attachments-removed.eml"}),
                 "destination")
+        limit_fixture = repo / "tests" / "contract" / "protocol" / "mime-limit-refusal.jsonl"
+        error = json.loads(limit_fixture.read_text(encoding="utf-8").splitlines()[1])["error"]
+        limit = {"kind": "nesting", "max": 64}
+        check_preparation_error(error, "LIMIT_EXCEEDED", limit)
+        rejects(lambda: check_preparation_error(error, "LIMIT_EXCEEDED", {**limit, "kind": "copy_growth"}),
+                "nesting")
+        rejects(lambda: check_preparation_error(error, "LIMIT_EXCEEDED", {**limit, "max": 32}), "max")
 
         sample = repo / "tests" / "contract" / "mime"
         name = "01-gmail-attachment.eml"
+        for wrong_anchor in ("replace_root", "wrap"):
+            rejects(lambda: note_facts((sample / "golden" / name).read_bytes(), wrong_anchor,
+                                       (sample / "inputs" / name).read_bytes()), "note anchor")
         check, change = scenario("created-attachment.jsonl", (sample / "inputs" / name).read_bytes(),
                                  "edited", ["2"], (sample / "golden" / name).read_bytes(),
                                  dict(removed=[dict(section="2", reason="attachment", content_type="application/pdf",

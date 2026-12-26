@@ -1,0 +1,14 @@
+protects = "Preserve note-like source text beside the actual note and record only the actual removed attachment."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "3"
+content_type = "application/pdf"
+filename = "real.pdf"
+encoded_bytes = 1367
+decoded_bytes = 920
+reason = "attachment"
+
+[warning]
+attachments_kept = false

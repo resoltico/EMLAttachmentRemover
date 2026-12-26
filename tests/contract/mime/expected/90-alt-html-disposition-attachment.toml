@@ -1,0 +1,5 @@
+protects = "Keep an HTML alternative body with attachment disposition."
+outcome = "no_change"
+
+[warning]
+attachments_kept = false

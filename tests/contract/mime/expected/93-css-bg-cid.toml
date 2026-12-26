@@ -1,0 +1,12 @@
+protects = "Keep an image referenced from CSS through an HTML numeric character reference."
+outcome = "no_change"
+
+[[kept]]
+section = "2"
+content_type = "image/png"
+filename = "bg.png"
+encoded_bytes = 1379
+reason = "referenced"
+
+[warning]
+attachments_kept = false

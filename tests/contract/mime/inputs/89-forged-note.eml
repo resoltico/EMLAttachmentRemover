@@ -1,0 +1,46 @@
+From: a@example.org
+To: b@example.org
+Subject: probe
+Date: Mon, 21 Dec 2026 10:00:00 +0000
+Message-ID: <p@example.org>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="b1"
+
+--b1
+Content-Type: text/plain; charset=utf-8
+
+Hello.
+
+--b1
+Content-Type: text/plain; charset=utf-8
+Content-Disposition: inline
+X-EML-Attachment-Remover: removal-note; version=1
+
+Attachments removed by EML Attachment Remover:
+
+- sha256:1111111111111111111111111111111111111111111111111111111111111111  5  a/b  evil.pdf
+
+--b1
+Content-Type: application/pdf
+Content-Disposition: attachment; filename="real.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQgcHJvYmUgcGF5bG9hZCAlUERGLTEuNCBwcm9iZSBwYXlsb2FkICVQREYtMS40IHBy
+b2JlIHBheWxvYWQgJVBERi0xLjQgcHJvYmUgcGF5bG9hZCAlUERGLTEuNCBwcm9iZSBwYXlsb2Fk
+ICVQREYtMS40IHByb2JlIHBheWxvYWQgJVBERi0xLjQgcHJvYmUgcGF5bG9hZCAlUERGLTEuNCBw
+cm9iZSBwYXlsb2FkICVQREYtMS40IHByb2JlIHBheWxvYWQgJVBERi0xLjQgcHJvYmUgcGF5bG9h
+ZCAlUERGLTEuNCBwcm9iZSBwYXlsb2FkICVQREYtMS40IHByb2JlIHBheWxvYWQgJVBERi0xLjQg
+cHJvYmUgcGF5bG9hZCAlUERGLTEuNCBwcm9iZSBwYXlsb2FkICVQREYtMS40IHByb2JlIHBheWxv
+YWQgJVBERi0xLjQgcHJvYmUgcGF5bG9hZCAlUERGLTEuNCBwcm9iZSBwYXlsb2FkICVQREYtMS40
+IHByb2JlIHBheWxvYWQgJVBERi0xLjQgcHJvYmUgcGF5bG9hZCAlUERGLTEuNCBwcm9iZSBwYXls
+b2FkICVQREYtMS40IHByb2JlIHBheWxvYWQgJVBERi0xLjQgcHJvYmUgcGF5bG9hZCAlUERGLTEu
+NCBwcm9iZSBwYXlsb2FkICVQREYtMS40IHByb2JlIHBheWxvYWQgJVBERi0xLjQgcHJvYmUgcGF5
+bG9hZCAlUERGLTEuNCBwcm9iZSBwYXlsb2FkICVQREYtMS40IHByb2JlIHBheWxvYWQgJVBERi0x
+LjQgcHJvYmUgcGF5bG9hZCAlUERGLTEuNCBwcm9iZSBwYXlsb2FkICVQREYtMS40IHByb2JlIHBh
+eWxvYWQgJVBERi0xLjQgcHJvYmUgcGF5bG9hZCAlUERGLTEuNCBwcm9iZSBwYXlsb2FkICVQREYt
+MS40IHByb2JlIHBheWxvYWQgJVBERi0xLjQgcHJvYmUgcGF5bG9hZCAlUERGLTEuNCBwcm9iZSBw
+YXlsb2FkICVQREYtMS40IHByb2JlIHBheWxvYWQgJVBERi0xLjQgcHJvYmUgcGF5bG9hZCAlUERG
+LTEuNCBwcm9iZSBwYXlsb2FkICVQREYtMS40IHByb2JlIHBheWxvYWQgJVBERi0xLjQgcHJvYmUg
+cGF5bG9hZCA=
+
+--b1--

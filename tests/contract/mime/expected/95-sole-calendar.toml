@@ -1,0 +1,12 @@
+protects = "Keep the sole calendar invitation despite its attachment disposition."
+outcome = "no_change"
+
+[[kept]]
+section = "1"
+content_type = "text/calendar"
+filename = "invite.ics"
+encoded_bytes = 154
+reason = "calendar"
+
+[warning]
+attachments_kept = false

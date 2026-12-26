@@ -1,0 +1,15 @@
+From: a@example.org
+Subject: alt
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="a"
+
+--a
+Content-Type: text/plain
+
+plain
+--a
+Content-Type: text/html
+Content-Disposition: attachment; filename="body.html"
+
+<p>html body</p>
+--a--
