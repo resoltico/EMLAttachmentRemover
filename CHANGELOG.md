@@ -15,8 +15,10 @@
 - CLI attachment names use up to 120 characters, long status rows wrap before the destination, and failures show counts when known.
 - Check and Create report an unsupported save folder once and skip emails that would need a new copy there.
 - The app shows how many emails it is rechecking before it starts saving copies.
+- The app marks emails that changed after Check. Review the refreshed Check, then press Remove Attachments again.
+- The app shows kept attachment counts in rows and counts warning rows in the batch summary.
 - Use **Check Again** after restoring a missing save folder. The app keeps the attachment facts on screen while recovering the batch.
-- Save Report exports a complete desktop batch, including runs before Continue. Start Over prompts when a copy-making run has an unsaved report. [Protocol](docs/protocol.md)
+- Save Report exports a complete desktop batch, including runs before Continue. Start Over keeps the batch visible while asking whether to save its report. [Protocol](docs/protocol.md)
 - Use `*` or `?` in the last part of a Windows command-line path to select matching emails.
 - JSON Lines output escapes non-ASCII characters, so paths and names survive a legacy console encoding. [Protocol](docs/protocol.md)
 
@@ -31,7 +33,8 @@
 - On a case-insensitive save folder, the first contender saves its copy and later aliases are refused with the existing name.
 - Local Windows FAT32 and exFAT support saving copies. Download marks remain on the originals. [Copy behavior](docs/copy-behavior.md)
 - A byte-identical existing copy counts as done when the filesystem permits its verification. [Copy behavior](docs/copy-behavior.md)
-- Continue includes copies already saved in the batch totals. The problems filter keeps the same label while active.
+- Continue includes this batch’s earlier copies in the saved total without counting them as existing copies skipped.
+- The problems filter keeps the same label while active.
 - An unavailable save folder leaves the completed report available. Report details distinguish preparation, publication and cleanup failures.
 
 ### Contributors

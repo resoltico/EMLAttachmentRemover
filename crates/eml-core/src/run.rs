@@ -31,6 +31,7 @@ struct RunContext {
     admitted: Option<Cohort>,
     reserved_outputs: HashSet<Identity>,
     published_outputs: HashMap<Identity, usize>,
+    published_entries: Option<Vec<crate::published_copies::PublishedEntry>>,
     publication_directories: crate::save_folder::PublicationDirectories,
     admitted_removals: RemovalBudget,
     admitted_kept: RemovalBudget,
@@ -56,6 +57,7 @@ impl RunContext {
             admitted: None,
             reserved_outputs: HashSet::new(),
             published_outputs: HashMap::new(),
+            published_entries: None,
             publication_directories: crate::save_folder::PublicationDirectories::default(),
             admitted_removals: RemovalBudget::default(),
             admitted_kept: RemovalBudget::default(),
@@ -596,7 +598,12 @@ fn run_with_review(
     publication_checks: &PublicationChecks,
     review: &mut Review<'_>,
 ) -> Result<RunOutcome, InvalidRequest> {
-    let sources = crate::collection::collect(request, control, preview_missing_output)?;
+    let sources = match review {
+        Review::Guard { approved, .. } => {
+            crate::collection::collect_continuation(request, control, &approved.published_copies)?
+        }
+        _ => crate::collection::collect(request, control, preview_missing_output)?,
+    };
     run_collected(request, control, sink, publication_checks, review, sources)
 }
 
@@ -813,6 +820,7 @@ fn run_collected(
         context.reviewed = Some(HashMap::new());
     }
     if let Review::Guard { approved, .. } = review {
+        context.published_entries = Some(Vec::new());
         context
             .publication_directories
             .track_reviewed_mirrors(&approved.mirrors);
@@ -976,7 +984,13 @@ fn run_collected(
             }
         }
         Review::Guard { state, .. } => {
-            **state = GuardState::Executed(context.publication_directories.reviewed_mirrors());
+            **state = GuardState::Executed(
+                context.publication_directories.reviewed_mirrors(),
+                context
+                    .published_entries
+                    .take()
+                    .expect("guard records publication history"),
+            );
         }
         Review::None => {}
     }

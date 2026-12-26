@@ -155,6 +155,7 @@ fn reveal_actions_require_an_unlocked_qualified_batch() {
         item,
         copy: Some(copy),
         historical: false,
+        changed_after_check: false,
     });
     assert!(c.can_show_copy());
     assert!(!c.can_show_output());

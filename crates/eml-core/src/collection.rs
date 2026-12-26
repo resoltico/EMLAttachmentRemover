@@ -452,6 +452,23 @@ pub(super) fn collect<'a>(
         control,
         preview_missing_output,
         false,
+        None,
+        move |path| random.hash_one(path),
+    )
+}
+
+pub(super) fn collect_continuation<'a>(
+    request: &'a RunRequest,
+    control: &RunControl,
+    published_copies: &crate::published_copies::PublishedCopies,
+) -> Result<CollectedSources<'a>, InvalidRequest> {
+    let random = RandomState::new();
+    collect_with_selection(
+        request,
+        control,
+        false,
+        false,
+        Some(published_copies),
         move |path| random.hash_one(path),
     )
 }
@@ -462,7 +479,7 @@ pub(super) fn collect_patterns<'a>(
     control: &RunControl,
 ) -> Result<CollectedSources<'a>, InvalidRequest> {
     let random = RandomState::new();
-    collect_with_selection(request, control, false, true, move |path| {
+    collect_with_selection(request, control, false, true, None, move |path| {
         random.hash_one(path)
     })
 }
@@ -474,7 +491,7 @@ fn collect_with_hash<'a>(
     preview_missing_output: bool,
     hash: impl Fn(&OsStr) -> u64,
 ) -> Result<CollectedSources<'a>, InvalidRequest> {
-    collect_with_selection(request, control, preview_missing_output, false, hash)
+    collect_with_selection(request, control, preview_missing_output, false, None, hash)
 }
 
 fn collect_with_selection<'a>(
@@ -482,6 +499,7 @@ fn collect_with_selection<'a>(
     control: &RunControl,
     preview_missing_output: bool,
     expand_patterns: bool,
+    published_copies: Option<&crate::published_copies::PublishedCopies>,
     hash: impl Fn(&OsStr) -> u64,
 ) -> Result<CollectedSources<'a>, InvalidRequest> {
     request
@@ -491,6 +509,7 @@ fn collect_with_selection<'a>(
     let mut collector = Collector {
         result: empty,
         control,
+        published_copies,
         hash,
         entries: HashMap::new(),
         unknown: false,
@@ -678,6 +697,7 @@ struct Separation {
 struct Collector<'a, 'c, F> {
     result: CollectedSources<'a>,
     control: &'c RunControl,
+    published_copies: Option<&'c crate::published_copies::PublishedCopies>,
     hash: F,
     entries: HashMap<u64, Vec<EntryOccurrence>>,
     unknown: bool,

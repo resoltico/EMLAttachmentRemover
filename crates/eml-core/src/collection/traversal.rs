@@ -302,7 +302,13 @@ impl<'a, F: Fn(&OsStr) -> u64> Collector<'a, '_, F> {
                 self.result.skipped.link += 1;
             }
             EntryKind::File if child_eligible && reserved_copy_name(&name) => {
-                self.result.skipped.reserved_name += 1;
+                if !self.published_copies.is_some_and(|copies| {
+                    observed
+                        .file
+                        .is_some_and(|signature| copies.contains(directory, &name, signature))
+                }) {
+                    self.result.skipped.reserved_name += 1;
+                }
             }
             EntryKind::File if child_eligible && eml_name(&name) => self.push(
                 root,
@@ -487,6 +493,7 @@ fn descent_refuses_a_directory_reopened_with_a_different_identity() {
     let mut collector = Collector {
         result,
         control: &control,
+        published_copies: None,
         hash: |_: &OsStr| 0,
         entries: HashMap::new(),
         unknown: false,

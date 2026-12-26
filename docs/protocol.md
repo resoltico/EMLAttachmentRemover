@@ -85,7 +85,9 @@ detail and residue records, so their indices can precede settled item indices.
 Any folder refusal makes the summary result `failure` or `interrupted`.
 
 `skipped` contains `hidden`, `link`, `reserved_name` and `other_extension` from
-walked directories. `counts` includes `created`, `verified`, `planned`,
+walked directories. During Continue, `reserved_name` excludes unchanged
+entries the batch published at those destinations. `counts` includes
+`created`, `verified`, `planned`,
 `no_change`, `refused`, `failed`, `stopped`, `uncertain` and `not_processed`.
 Each count matches the corresponding item outcome. `not_processed` also counts
 discovered positions without an item record. An item index identifies a

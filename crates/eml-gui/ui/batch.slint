@@ -17,6 +17,7 @@ export component BatchPane inherits Rectangle {
     in property <[EmailRow]> rows;
     in property <EmailDetail> detail;
     in property <bool> hovered;
+    in property <bool> inert;
     callback text-focus-changed();
     callback text-editors-changed();
     callback add-files(); callback add-folder(); callback reset(); callback start(); callback stop();
@@ -67,15 +68,16 @@ export component BatchPane inherits Rectangle {
                     if root.view.problems != "": Chip { text: root.view.problems; selected: root.view.filtered; enabled: root.view.can-filter; clicked => { root.filter(); } }
                 }
                 if root.view.banner != "" && root.view.banner != root.view.footer-notice: Label { text: "⚠ " + root.view.banner; color: Theme.warn; wrap: word-wrap; }
-                if root.diagnostics != "": TextButton { text: root.show-diagnostics ? root.words.hide-details : root.words.details; expandable: true; expanded: root.show-diagnostics; clicked => { root.show-diagnostics = !root.show-diagnostics; } }
+                if root.diagnostics != "": TextButton { text: root.show-diagnostics ? root.words.hide-details : root.words.details; enabled: !root.inert; expandable: true; expanded: root.show-diagnostics; clicked => { root.show-diagnostics = !root.show-diagnostics; } }
                 if root.show-diagnostics && root.diagnostics != "": TextEdit {
+                    enabled: !root.inert;
                     init => { root.text-editors-changed(); }
                     changed has-focus => { root.text-focus-changed(); }
                     text: root.view.diagnostic-summary; read-only: true; preferred-height: Theme.batch-diagnostic-height; max-height: Theme.batch-diagnostic-height; accessible-label: root.words.processing-details; }
-                if root.show-diagnostics && root.diagnostics != "": TextButton { text: root.words.copy-details; accessible-name: root.words.copy-run-details; clicked => { root.copy-run-details(); } }
-                if root.view.notice != "": HorizontalBox { padding: 0px; spacing: Theme.space-2;
+                if root.show-diagnostics && root.diagnostics != "": TextButton { text: root.words.copy-details; enabled: !root.inert; accessible-name: root.words.copy-run-details; clicked => { root.copy-run-details(); } }
+                if !root.inert && root.view.notice != "": HorizontalBox { padding: 0px; spacing: Theme.space-2;
                     Label { text: root.view.notice; color: Theme.warn; overflow: elide; horizontal-stretch: 1; accessible-live-region: polite; }
-                    if root.view.can-dismiss-notice: TextButton { text: root.words.dismiss-notice; clicked => { root.dismiss-notice(); } }
+                    if root.view.can-dismiss-notice: TextButton { text: root.words.dismiss-notice; enabled: !root.inert; clicked => { root.dismiss-notice(); } }
                     if root.view.can-reveal-report: TextButton { text: root.words.show-report; clicked => { root.reveal-report(); } }
                 }
             }
@@ -90,6 +92,7 @@ export component BatchPane inherits Rectangle {
         }
         Rectangle { vertical-stretch: 1; min-height: root.row-height * 2 + Theme.scroll-inset * 2;
         list-focus := FocusScope { x: root.column-x; width: root.column-width; height: parent.height;
+            enabled: !root.inert;
             key-pressed(event) => {
                 if event.text == Key.Escape { root.clear-selected(); return accept; }
                 if event.text == Key.DownArrow { root.navigate(1,0); return accept; }
@@ -101,16 +104,16 @@ export component BatchPane inherits Rectangle {
                 return reject;
             }
             emails := ListView { width: parent.width; height: parent.height; content-width: self.visible-width;
-                accessible-role: list; accessible-label: root.words.emails;
+                accessible-role: list; accessible-label: root.words.emails; accessible-enabled: !root.inert;
                 for row[index] in root.rows: Rectangle {
                     height: root.row-height; background: row.selected ? Theme.accent-soft : Theme.surface;
                     border-radius: Theme.radius-control;
                     if index < root.rows.length - 1: Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.border; opacity: 0.4; }
                     accessible-role: list-item; accessible-label: row.accessible-label;
                     accessible-description: row.description;
-                    accessible-item-selectable: true; accessible-item-selected: row.selected;
-                    accessible-action-default => { list-focus.focus(); root.select(row.key); }
-                    TouchArea { clicked => { list-focus.focus(); root.select(row.key); } }
+                    accessible-enabled: !root.inert; accessible-item-selectable: !root.inert; accessible-item-selected: row.selected;
+                    accessible-action-default => { if !root.inert { list-focus.focus(); root.select(row.key); } }
+                    TouchArea { enabled: !root.inert; clicked => { list-focus.focus(); root.select(row.key); } }
                     HorizontalBox { width: parent.width; height: parent.height; padding-left: Theme.space-2; padding-right: Theme.space-2; padding-top: 0px; padding-bottom: 0px; spacing: root.column-spacing;
                         VerticalBox { width: root.email-column; padding: 0px; spacing: 0px; alignment: center;
                             // The suffix keeps the extension visible when the name is clipped.
@@ -125,8 +128,9 @@ export component BatchPane inherits Rectangle {
                         }
                         VerticalBox { width: root.attachments-column; padding: 0px; alignment: center;
                         HorizontalBox { width: parent.width; height: Theme.chip-line; padding: 0px; spacing: Theme.space-1;
+                            if row.kept-chip != "": AttachmentChip { text: row.kept-chip; kept: true; }
                             if row.has-chips: AttachmentChip { text: row.chip1; }
-                            if !row.has-chips: HorizontalBox { padding: 0px; padding-left: Theme.attachment-chip-padding; horizontal-stretch: 0; Label { text: row.chip1; font-size: Theme.small; color: Theme.muted; overflow: elide; } }
+                            if !row.has-chips && row.chip1 != "": HorizontalBox { padding: 0px; padding-left: Theme.attachment-chip-padding; horizontal-stretch: 0; Label { text: row.chip1; font-size: Theme.small; color: Theme.muted; overflow: elide; } }
                             if row.chip2 != "": AttachmentChip { text: row.chip2; }
                             if row.more != "": Label { text: row.more; font-size: Theme.small; color: Theme.muted; }
                             Rectangle { horizontal-stretch: 1; }
@@ -169,7 +173,10 @@ export component BatchPane inherits Rectangle {
                     detail-content := VerticalBox { width: parent.visible-width; x: 0px; padding: 0px; spacing: Theme.space-2;
                         Label { text: root.detail.sentence; wrap: word-wrap; }
                         for part in root.detail.parts: HorizontalBox { padding: 0px; spacing: Theme.space-2;
-                            Label { text: part.name; font-size: Theme.small; overflow: elide; horizontal-stretch: 1; }
+                            VerticalBox { padding: 0px; spacing: 0px; horizontal-stretch: 1;
+                                Label { text: part.name; font-size: Theme.small; overflow: elide; }
+                                if part.reason != "": Label { text: part.reason; font-size: Theme.small; color: Theme.muted; wrap: word-wrap; }
+                            }
                             if part.kind != "": Label { text: part.kind; horizontal-stretch: 0; font-size: Theme.small; color: Theme.muted; overflow: elide; }
                             Label { text: part.size; width: Theme.part-size-column; font-size: Theme.small; color: Theme.muted; horizontal-alignment: right; overflow: elide; }
                         }

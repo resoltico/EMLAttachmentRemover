@@ -2476,6 +2476,73 @@ fn guarded_cohort_rejects_late_edits_before_probe_or_binding() {
 }
 
 #[test]
+fn continue_skips_counting_only_unchanged_copies_published_by_the_batch() {
+    #[derive(Default)]
+    struct Skipped(usize);
+    impl EventSink for Skipped {
+        fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
+            if let Event::Start(start) = event {
+                self.0 = start.skipped.reserved_name;
+            }
+            Ok(())
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path();
+    for name in ["01.eml", "02.eml"] {
+        fs::write(input.join(name), EDIT_INPUT).unwrap();
+    }
+    fs::write(input.join("old.attachments-removed.eml"), EDIT_COPY).unwrap();
+    let request = RunRequest::from_absolute(
+        vec![input.to_owned()],
+        crate::OutputLocation::BesideSource,
+        RunMode::Create,
+    )
+    .unwrap();
+    let control = RunControl::default();
+    let GuardedRun::Executed(execution) = run_reviewed(
+        &request,
+        &approved(&request),
+        &control,
+        &mut ReviewSink {
+            stop_after_copy: Some(&control),
+            events: 0,
+        },
+    )
+    .unwrap() else {
+        panic!("initial approval should execute");
+    };
+    let (stopped, approval) = *execution;
+    assert!(stopped.interrupted());
+    assert_eq!(stopped.counts().created(), 1);
+    let mut skipped = Skipped::default();
+    let GuardedRun::Executed(execution) =
+        run_reviewed(&request, &approval, &RunControl::default(), &mut skipped).unwrap()
+    else {
+        panic!("continuation should execute");
+    };
+    let (continued, approval) = *execution;
+    assert_eq!(skipped.0, 1, "the one copy that predated this batch");
+    assert_eq!(continued.counts().created(), 1);
+    assert_eq!(continued.counts().up_to_date(), 1);
+
+    let own = input.join("01.attachments-removed.eml");
+    fs::rename(&own, input.join("moved.attachments-removed.eml")).unwrap();
+    fs::write(&own, EDIT_COPY).unwrap();
+    let GuardedRun::Executed(execution) =
+        run_reviewed(&request, &approval, &RunControl::default(), &mut skipped).unwrap()
+    else {
+        panic!("both destinations still have the expected bytes");
+    };
+    assert_eq!(
+        skipped.0, 3,
+        "the pre-existing, renamed and replacement entries"
+    );
+    assert_eq!(execution.0.counts().up_to_date(), 2);
+}
+
+#[test]
 fn reviewed_continue_reuses_qualified_copies_and_accepts_unrelated_clean_input() {
     let root = tempfile::tempdir().unwrap();
     let inputs = root.path().join("inputs");

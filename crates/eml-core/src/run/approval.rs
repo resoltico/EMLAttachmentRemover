@@ -37,6 +37,7 @@ pub struct ReviewedPlan {
     request: RunRequest,
     facts: Arc<CheckFacts>,
     pub(super) mirrors: MirrorEdges,
+    pub(crate) published_copies: crate::published_copies::PublishedCopies,
 }
 
 /// Admission of a desktop Create or Continue.
@@ -61,7 +62,7 @@ pub(super) enum GuardState {
     Comparing,
     Interrupted,
     Executing,
-    Executed(MirrorEdges),
+    Executed(MirrorEdges, Vec<crate::published_copies::PublishedEntry>),
 }
 
 /// Check using the ordinary typed stream and additionally return native approval
@@ -91,6 +92,7 @@ pub fn check_review(
                 request: request.clone(),
                 facts: Arc::new(facts),
                 mirrors: HashSet::new(),
+                published_copies: Default::default(),
             }),
     ))
 }
@@ -142,9 +144,10 @@ pub(super) fn run_guarded(
         GuardState::Comparing => GuardedRun::ReviewRequired(outcome.run_error().cloned()),
         GuardState::Interrupted => GuardedRun::Interrupted,
         GuardState::Executing => GuardedRun::Executed(Box::new((outcome, approved.clone()))),
-        GuardState::Executed(mirrors) => {
+        GuardState::Executed(mirrors, published) => {
             let mut approval = approved.clone();
             approval.mirrors = mirrors;
+            approval.published_copies.extend(published);
             GuardedRun::Executed(Box::new((outcome, approval)))
         }
     })
@@ -231,8 +234,9 @@ impl ReviewedPlan {
         };
         let path = row.native_path();
         if let Some(known) = self.facts.cohort.get(path) {
+            let changed = || review_drift().for_changed_review_sources(vec![path.to_owned()]);
             if known.source != *signature {
-                return Some(Classification::Refused(failure(review_drift())));
+                return Some(Classification::Refused(failure(changed())));
             }
             let identified = open_source(sources, index, control).and_then(|(file, signature)| {
                 on_read();
@@ -240,7 +244,7 @@ impl ReviewedPlan {
             });
             return Some(match identified {
                 Ok(content) if content == known.content.source => Classification::Edit,
-                Ok(_) => Classification::Refused(failure(review_drift())),
+                Ok(_) => Classification::Refused(failure(changed())),
                 Err(error) => Classification::Refused(error),
             });
         }
@@ -277,6 +281,8 @@ pub(super) fn review_candidate(
         .publication_directories
         .track_reviewed_mirrors(&approved.mirrors);
     let mut current = HashMap::new();
+    let mut changed_clean = Vec::new();
+    let mut additional_source = None;
     for (index, row) in plan.sources().items().iter().enumerate() {
         checkpoint(control, ErrorPhase::Read)?;
         let path = row.native_path();
@@ -306,10 +312,19 @@ pub(super) fn review_candidate(
             )
         {
             // An unapproved source can still appear or become actionable after Check.
-            return Err(review_drift().for_review_source(path.to_owned()));
+            if approved.facts.clean.contains_key(path) {
+                changed_clean.push(path.to_owned());
+            } else {
+                additional_source.get_or_insert(path);
+            }
         }
     }
-    Ok(current)
+    if !changed_clean.is_empty() {
+        return Err(review_drift().for_changed_review_sources(changed_clean));
+    }
+    additional_source.map_or(Ok(current), |path| {
+        Err(review_drift().for_review_source(path.to_owned()))
+    })
 }
 
 fn check_approved_sources(
@@ -320,11 +335,21 @@ fn check_approved_sources(
     control: &RunControl,
 ) -> Result<(), OperationFailure> {
     let mut unseen: HashSet<_> = approved.facts.cohort.keys().map(PathBuf::as_path).collect();
+    let mut changed = Vec::new();
+    let mut other = None;
     for (index, row) in plan.sources().items().iter().enumerate() {
         checkpoint(control, ErrorPhase::Read)?;
-        if unseen.remove(row.native_path())
-            && (!matches!(classified[index], Some(Classification::Edit))
-                || plan.records()[index].failure().is_some())
+        if !unseen.remove(row.native_path()) {
+            continue;
+        }
+        if let Some(Classification::Refused(refused)) = &classified[index]
+            && !refused.error().changed_review_sources().is_empty()
+        {
+            changed.push(row.native_path().to_owned());
+            continue;
+        }
+        if !matches!(classified[index], Some(Classification::Edit))
+            || plan.records()[index].failure().is_some()
         {
             if let Some(refusal) = outcome
                 .folder_refusals()
@@ -333,13 +358,16 @@ fn check_approved_sources(
             {
                 return Err(refusal.error.clone());
             }
-            return Err(review_drift().for_review_source(row.native_path().to_owned()));
+            other.get_or_insert_with(|| {
+                review_drift().for_review_source(row.native_path().to_owned())
+            });
         }
     }
-    if let Some(path) = unseen.into_iter().min() {
-        return Err(review_drift().for_review_source(path.to_owned()));
+    changed.extend(unseen.into_iter().map(PathBuf::from));
+    if !changed.is_empty() {
+        return Err(review_drift().for_changed_review_sources(changed));
     }
-    Ok(())
+    other.map_or(Ok(()), Err)
 }
 
 fn observe_reviewed_edit(
@@ -587,6 +615,10 @@ mod tests {
             .operand(&request.paths[1], std::path::Path::new(""))
             .unwrap();
         assert_eq!(failure.review_source(), Some(expected_native.as_path()));
+        assert_eq!(
+            failure.explanation(),
+            "02.eml changed after Check. No copies were written. Review the updated Check, then press Remove Attachments again."
+        );
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
 
         #[derive(Default)]

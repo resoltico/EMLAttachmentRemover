@@ -40,6 +40,12 @@ impl RowPresentation for Row {
         if self.historical {
             return eml_core::catalog::EARLIER_COPY;
         }
+        if let Some(label) = self.review_change_label() {
+            return label;
+        }
+        if let Some(label) = self.attachment_warning_label() {
+            return label;
+        }
         match self.status {
             RowStatus::Settled(outcome) => outcome.short_label_for(self.item.failure.as_ref()),
             _ => self.status.label(),
@@ -48,6 +54,12 @@ impl RowPresentation for Row {
     fn spoken_status(&self) -> &'static str {
         if self.historical {
             return eml_core::catalog::EARLIER_COPY;
+        }
+        if let Some(label) = self.review_change_label() {
+            return label;
+        }
+        if let Some(label) = self.attachment_warning_label() {
+            return label;
         }
         match self.status {
             RowStatus::Settled(outcome) => outcome.spoken_status(self.item.failure.as_ref()),
@@ -349,6 +361,7 @@ impl crate::DesktopController {
                             status,
                             copy: None,
                             historical: false,
+                            changed_after_check: false,
                         });
                     }
                 }
@@ -437,7 +450,7 @@ impl crate::DesktopController {
             .removed
             .iter()
             .take(2)
-            .map(wording::attachment_name)
+            .map(|part| eml_core::catalog::part_name(part).to_string())
             .collect();
         let folder = display.parent().map_or(String::new(), |p| {
             p.strip_prefix(&self.home).map_or_else(
@@ -455,9 +468,10 @@ impl crate::DesktopController {
         let copy_bytes = row.visible_copy_bytes();
         let removals = row.item.removals();
         let description = format!("{folder}; {size_text}");
+        let kept = row.item.kept_count;
         let accessible_label =
-            eml_core::catalog::accessible_email_label(&name, row.spoken_status(), removals);
-        let removals_chip = eml_core::catalog::Removals::chip(removals);
+            eml_core::catalog::accessible_email_label(&name, row.spoken_status(), removals, kept);
+        let removals_chip = eml_core::catalog::Removals::chip(removals, kept);
         EmailRow {
             source_size: row
                 .item
@@ -471,6 +485,9 @@ impl crate::DesktopController {
             description: description.into(),
             accessible_label: accessible_label.into(),
             has_chips: !names.is_empty(),
+            kept_chip: eml_core::catalog::kept_chip(kept)
+                .unwrap_or_default()
+                .into(),
             key: crate::row_key(&row.key).into(),
             name: name.into(),
             prefix: prefix.into(),
@@ -592,6 +609,7 @@ impl crate::DesktopController {
         let eml_core::batch::BatchView {
             rows,
             problem_count,
+            attachment_warning_summary,
             totals,
             ..
         } = r.batch.view();
@@ -645,6 +663,12 @@ impl crate::DesktopController {
                 .filter(|r| r.status == RowStatus::Missing)
                 .count(),
         );
+        if let Some(warnings) = attachment_warning_summary {
+            if !header.summary.is_empty() {
+                header.summary.push_str(" · ");
+            }
+            header.summary.push_str(&warnings);
+        }
         if let Some(change) = r.batch.size_change_summary(&rows) {
             if !header.summary.is_empty() {
                 header.summary.push_str(" · ");

@@ -218,9 +218,12 @@ pub(super) fn progress(done: usize, total: u32, remaining: Option<u64>) -> Strin
 }
 pub(super) fn attachment(part: &eml_core::RemovedPart) -> crate::AttachmentView {
     crate::AttachmentView {
-        name: attachment_name(part).into(),
+        name: eml_core::catalog::part_name(part).to_string().into(),
         kind: part.content_type.as_str().into(),
         size: format_bytes(part.bytes).into(),
+        reason: eml_core::catalog::removed_reason(part.reason)
+            .unwrap_or_default()
+            .into(),
     }
 }
 

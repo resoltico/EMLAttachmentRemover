@@ -39,7 +39,7 @@ export component MainWindow inherits Window {
             if root.view.can-reveal-report: MenuItem { title: root.words.show-saved-report; activated => { root.reveal-report(); } }
             MenuItem { title: root.words.close; shortcut: @keys(Control + W); activated => { root.close-window(); } }
         }
-        Menu { title: root.words.edit; MenuItem { title: root.words.copy; shortcut: @keys(Control + C); enabled: root.view.can-copy || root.text-copy-eligible; activated => { root.copy(); } } }
+        Menu { title: root.words.edit; MenuItem { title: root.words.copy; shortcut: @keys(Control + C); enabled: !root.modal-open && (root.view.can-copy || root.text-copy-eligible); activated => { root.copy(); } } }
         Menu { title: root.words.batch;
             MenuItem { title: root.view.primary; shortcut: @keys(Control + Return); enabled: root.view.can-start; activated => { root.start-selection(); } }
             MenuItem { title: root.words.stop; shortcut: @keys(Control + "."); enabled: root.view.can-stop; activated => { root.stop(); } }
@@ -60,7 +60,7 @@ export component MainWindow inherits Window {
     if root.view.state == BatchState.empty && !root.modal-open: EmptyBatch { words: root.words; notice: root.view.notice; can-reveal-report: root.view.can-reveal-report; reveal-report => { root.reveal-report(); } dismiss-notice => { root.dismiss-notice(); } enabled: root.view.can-add; hovered: root.drop-hovered;
         add-files => { root.choose-files(); } add-folder => { root.choose-folder(); }
     }
-    batch-pane := BatchPane { visible: root.view.state != BatchState.empty && !root.modal-open; words: root.words; view: root.view; rows: root.rows; detail: root.detail; hovered: root.drop-hovered;
+    batch-pane := BatchPane { visible: root.view.state != BatchState.empty && !root.view.quit; inert: root.view.confirm-ingress; words: root.words; view: root.view; rows: root.rows; detail: root.detail; hovered: root.drop-hovered;
         add-files => { root.choose-files(); } add-folder => { root.choose-folder(); } reset => { root.start-over(); }
         start => { root.start-selection(); } stop => { root.stop(); } filter => { root.toggle-problems(); }
         select(key) => { root.select-email(key); } navigate(delta,edge) => { root.navigate-email(delta,edge); } clear-selected => { root.clear-selected(); }
@@ -116,7 +116,14 @@ export component MainWindow inherits Window {
                 }
             }
         }
-    }    if root.view.confirm-ingress && !root.view.quit: Rectangle {
+    }
+    if root.view.confirm-ingress && !root.view.quit: TouchArea {
+        width: root.width;
+        height: root.height;
+        clicked => {}
+        scroll-event(event) => { return accept; }
+    }
+    if root.view.confirm-ingress && !root.view.quit: Rectangle {
         x: max(0px,(root.width - self.width) / 2);
         y: Theme.quit-dialog-y;
         width: min(Theme.quit-dialog-width,root.width - Theme.space-6 * 2);
@@ -129,7 +136,7 @@ export component MainWindow inherits Window {
             ingress-content := VerticalBox { padding: Theme.space-4; spacing: Theme.space-4;
                 Label { text: root.words.new-batch-title; font-size: Theme.title; font-weight: 700; }
                 Label { text: root.view.decision-body; wrap: word-wrap; }
-                if root.view.notice != "": Label { text: root.view.notice; wrap: word-wrap; }
+                if root.view.notice != "": Label { text: root.view.notice; wrap: word-wrap; accessible-live-region: polite; }
                 HorizontalBox { padding: 0px; spacing: Theme.space-2; alignment: end;
                     ingress-cancel := ActionButton { text: root.words.cancel; enabled: !root.view.export-running; clicked => { root.cancel-ingress(); } }
                     ActionButton { text: root.words.save-report; enabled: root.view.can-export; clicked => { root.export-report(); } }

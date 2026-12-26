@@ -1101,7 +1101,20 @@ pub(crate) fn operation_explanation(
         }
         Context::ReviewSource(path) => {
             let path = DisplayPath::new(path);
-            format!("The Check result changed for {path}. No copies were made. Check the selection again.")
+            format!("The Check result changed for {path}. No copies were written. Review the updated Check, then press Remove Attachments again.")
+        }
+        Context::ChangedReviewSources(paths) => {
+            let Some(first) = paths.first() else {
+                return REVIEW_NEEDED.into();
+            };
+            let name = DisplayPath::new(first.file_name().map_or(first.as_path(), std::path::Path::new));
+            match super::Plural::of(super::Locale::English, paths.len()) {
+                super::Plural::One => format!("{name} changed after Check. No copies were written. Review the updated Check, then press Remove Attachments again."),
+                super::Plural::Zero | super::Plural::Two | super::Plural::Few | super::Plural::Many | super::Plural::Other => {
+                    let count = format_count(paths.len());
+                    format!("{count} emails changed after Check, including {name}. No copies were written. Review the updated Check, then press Remove Attachments again.")
+                }
+            }
         }
         Context::LostSaveFolder(path) => {
             let path = DisplayPath::new(path);
@@ -1368,13 +1381,21 @@ impl Removals {
         attachment_count(self.attachments)
     }
     /// Fallback chip when individual names are unavailable.
-    pub fn chip(counts: Option<Self>) -> String {
+    pub fn chip(counts: Option<Self>, kept: usize) -> String {
         match counts {
+            None | Some(Self { attachments: 0 }) if kept > 0 => String::new(),
             None => "—".into(),
             Some(Self { attachments: 0, .. }) => "None".into(),
             Some(counts) => counts.counts(),
         }
     }
+}
+/// Short status for mail whose attachments stayed because of a protection.
+pub const ATTACHMENTS_KEPT: &str = "Attachments kept";
+
+/// Count label for retained parts.
+pub fn kept_chip(kept: usize) -> Option<String> {
+    (kept > 0).then(|| format!("{} kept", format_count(kept)))
 }
 /// Observed Check actions, independent of how many sources were discovered.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2124,8 +2145,17 @@ pub(crate) fn blocks_copy(error: Option<crate::ErrorCode>) -> bool {
             )
         )
 }
-/// Explain why a guarded attempt needs another explicit decision.
-pub const REVIEW_CHANGED: &str = "The inputs or save folder changed. This attempt wrote no copies. Review the current Check before removing attachments.";
+pub(crate) fn review_save_folder_unavailable(path: &std::path::Path) -> String {
+    let folder = crate::display::DisplayPath::new(path);
+    format!(
+        "The save folder {folder} is unavailable. No copies were written. Reconnect it or choose another folder, then press Check Again."
+    )
+}
+
+/// Explain why a guarded attempt needs an updated Check.
+pub const REVIEW_NEEDED: &str = "The inputs or save folder changed after Check. No copies were written. Review the updated Check, then press Remove Attachments again.";
+/// Row label identifying a source that changed after Check.
+pub const SOURCE_CHANGED_AFTER_CHECK: &str = "Changed after Check";
 
 /// Repeat an interrupted removal for the same selection.
 pub const CONTINUE_COPY: &str = "Continue";
@@ -2302,7 +2332,20 @@ pub(crate) fn request_path_error(
 }
 
 /// Spoken label with separate sentences for the name, status and removal counts.
-pub fn accessible_email_label(name: &str, status: &str, removals: Option<Removals>) -> String {
+pub fn accessible_email_label(
+    name: &str,
+    status: &str,
+    removals: Option<Removals>,
+    kept: usize,
+) -> String {
+    if let Some(kept) = kept_chip(kept) {
+        return match removals {
+            Some(count) if count.attachments > 0 => {
+                format!("{name}. {status}. {} to remove. {kept}.", count.counts())
+            }
+            _ => format!("{name}. {status}. {kept}."),
+        };
+    }
     match removals {
         Some(count) => {
             let count = count.counts();

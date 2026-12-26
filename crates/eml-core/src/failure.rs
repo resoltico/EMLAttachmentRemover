@@ -44,6 +44,7 @@ pub(super) enum FailureContext {
     WorkingFolder(PathBuf),
     Discovery(PathBuf),
     ReviewSource(PathBuf),
+    ChangedReviewSources(Arc<[PathBuf]>),
     SharedMirror,
     BlockedMirror(PathBuf, bool),
     ExistingCopy,
@@ -112,10 +113,24 @@ impl OperationFailure {
         }
         self
     }
-    /// Original path whose evidence differed from the completed Check.
+    pub(super) fn for_changed_review_sources(mut self, mut paths: Vec<PathBuf>) -> Self {
+        paths.sort_unstable();
+        paths.dedup();
+        self.context = FailureContext::ChangedReviewSources(paths.into());
+        self
+    }
+    /// Original paths whose source evidence changed after the completed Check.
+    pub fn changed_review_sources(&self) -> &[PathBuf] {
+        match &self.context {
+            FailureContext::ChangedReviewSources(paths) => paths,
+            _ => &[],
+        }
+    }
+    /// First source associated with a changed Check result.
     pub fn review_source(&self) -> Option<&std::path::Path> {
         match &self.context {
             FailureContext::ReviewSource(path) => Some(path),
+            FailureContext::ChangedReviewSources(paths) => paths.first().map(PathBuf::as_path),
             _ => None,
         }
     }
@@ -269,6 +284,21 @@ impl OperationFailure {
     }
     pub(super) fn is_lost_source_folder(&self) -> bool {
         matches!(self.context, FailureContext::LostSourceFolder(_))
+    }
+    pub(super) fn review_rejection_explanation(&self) -> String {
+        let folder = match &self.context {
+            FailureContext::LostSaveFolder(path) => Some(path.as_path()),
+            FailureContext::SaveFolder(path) | FailureContext::SaveFolderLink(path)
+                if self.is_save_folder_unavailable() =>
+            {
+                Some(path.as_path())
+            }
+            _ => None,
+        };
+        folder.map_or_else(
+            || self.explanation(),
+            crate::catalog::review_save_folder_unavailable,
+        )
     }
     /// Whether a configured save folder could not be opened or rebound.
     pub fn is_save_folder_unavailable(&self) -> bool {

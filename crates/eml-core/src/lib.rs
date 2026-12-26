@@ -19,6 +19,8 @@ mod save_folder;
 #[cfg(any(unix, windows))]
 pub use item_record::{CopyAvailability, CopyPreview, SettledItem, save_folder_unavailable};
 #[cfg(any(unix, windows))]
+mod published_copies;
+#[cfg(any(unix, windows))]
 mod run;
 #[cfg(any(unix, windows))]
 mod session;

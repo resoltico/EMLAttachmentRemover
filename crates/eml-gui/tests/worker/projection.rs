@@ -404,6 +404,7 @@ fn core_consequences_are_shared_by_details_and_copy_details() {
             key: item.source.clone(),
             copy: None,
             historical: false,
+            changed_after_check: false,
             item,
             kind: Kind::Create,
             status,
@@ -427,6 +428,7 @@ fn core_consequences_are_shared_by_details_and_copy_details() {
         key: item.source.clone(),
         copy: None,
         historical: false,
+        changed_after_check: false,
         item,
         kind: Kind::Create,
         status: RowStatus::Settled(Outcome::NeedsChecking),
@@ -455,6 +457,7 @@ fn unobserved_replacement_does_not_reuse_the_preview_notice() {
         status: RowStatus::Settled(Outcome::Ready),
         copy: None,
         historical: false,
+        changed_after_check: false,
     };
     assert!(row.details().contains("display-image.png"));
     row.status = RowStatus::Settled(Outcome::Unknown);
@@ -473,6 +476,7 @@ fn row_size_and_missing_wording_stay_independent_of_protocol() {
         status: RowStatus::Missing,
         copy: None,
         historical: false,
+        changed_after_check: false,
     };
     assert_eq!(row.label(), "No longer found");
     assert_eq!(row.size_text(), "1.0 kB");
