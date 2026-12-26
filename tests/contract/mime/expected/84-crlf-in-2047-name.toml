@@ -1,0 +1,14 @@
+protects = "Decode an overlength encoded word and show its CR and LF as visible escapes in the removal note."
+outcome = "edited"
+anchor = "append"
+
+[[removed]]
+section = "2"
+content_type = "application/pdf"
+filename = "a.pdf\r\n- sha256:0000000000000000000000000000000000000000000000000000000000000000  1  x/y  forged.pdf"
+encoded_bytes = 1507
+decoded_bytes = 920
+reason = "attachment"
+
+[warning]
+attachments_kept = false

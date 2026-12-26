@@ -275,6 +275,7 @@ fn scripted_late_stop_preserves_observed_failure_and_completed_discovery() {
     let mut collector = Collector {
         result: CollectedSources::empty(&req),
         control: &control,
+        published_copies: None,
         hash: |_: &OsStr| 0,
         entries: HashMap::new(),
         unknown: false,
@@ -496,6 +497,7 @@ fn a_preferred_spelling_cannot_erase_an_observed_source_version_conflict() {
     let mut collector = Collector {
         result,
         control: &control,
+        published_copies: None,
         hash: |_: &OsStr| 0,
         entries: HashMap::new(),
         unknown: false,
@@ -561,6 +563,7 @@ fn only_observed_regular_files_receive_reserved_name_exclusion() {
     let mut collector = Collector {
         result: CollectedSources::empty(&request),
         control: &control,
+        published_copies: None,
         hash: |_: &OsStr| 0,
         entries: HashMap::new(),
         unknown: false,

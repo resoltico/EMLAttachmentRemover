@@ -1,5 +1,5 @@
 //! Authored workflow diagnostics retaining the exact native/validation cause.
-use crate::{ErrorCode, ErrorPhase, Refusal};
+use crate::{AdmissionLimit, ErrorCode, ErrorPhase, Refusal};
 use std::path::PathBuf;
 use std::{io, sync::Arc};
 
@@ -32,16 +32,19 @@ impl std::fmt::Display for NativeDiagnostic {
 #[derive(Clone, Debug)]
 pub(super) enum FailureContext {
     Operation,
+    OnlyExistingCopies(usize),
     SelectionLimit,
     DepthLimit,
     Message(Refusal, Option<String>),
     SaveFolder(PathBuf),
+    UnsupportedSaveFolder(PathBuf),
     SaveFolderLink(PathBuf),
     LostSaveFolder(PathBuf),
     LostSourceFolder(PathBuf),
     WorkingFolder(PathBuf),
     Discovery(PathBuf),
     ReviewSource(PathBuf),
+    ChangedReviewSources(Arc<[PathBuf]>),
     SharedMirror,
     BlockedMirror(PathBuf, bool),
     ExistingCopy,
@@ -64,6 +67,17 @@ pub struct OperationFailure {
     cleanup: Option<Arc<crate::CleanupReceipt>>,
 }
 impl OperationFailure {
+    pub(super) fn no_inputs(existing_copies: usize) -> Self {
+        let mut failure = Self::new(
+            ErrorCode::NoInputs,
+            ErrorPhase::Collection,
+            "Discovery found no work items",
+        );
+        if existing_copies > 0 {
+            failure.context = FailureContext::OnlyExistingCopies(existing_copies);
+        }
+        failure
+    }
     pub(super) fn for_occupied_copy(mut self, path: PathBuf) -> Self {
         self.context = FailureContext::OccupiedCopy(path);
         self
@@ -99,10 +113,24 @@ impl OperationFailure {
         }
         self
     }
-    /// Original path whose evidence differed from the completed Check.
+    pub(super) fn for_changed_review_sources(mut self, mut paths: Vec<PathBuf>) -> Self {
+        paths.sort_unstable();
+        paths.dedup();
+        self.context = FailureContext::ChangedReviewSources(paths.into());
+        self
+    }
+    /// Original paths whose source evidence changed after the completed Check.
+    pub fn changed_review_sources(&self) -> &[PathBuf] {
+        match &self.context {
+            FailureContext::ChangedReviewSources(paths) => paths,
+            _ => &[],
+        }
+    }
+    /// First source associated with a changed Check result.
     pub fn review_source(&self) -> Option<&std::path::Path> {
         match &self.context {
             FailureContext::ReviewSource(path) => Some(path),
+            FailureContext::ChangedReviewSources(paths) => paths.first().map(PathBuf::as_path),
             _ => None,
         }
     }
@@ -181,6 +209,13 @@ impl OperationFailure {
     pub fn is_selection_limit(&self) -> bool {
         matches!(self.context, FailureContext::SelectionLimit)
     }
+    /// MIME preparation bound that prevented a copy, if any.
+    pub fn mime_limit(&self) -> Option<AdmissionLimit> {
+        match self.context {
+            FailureContext::Message(Refusal::LimitExceeded(limit), _) => Some(limit),
+            _ => None,
+        }
+    }
     /// Refusal for discovery of another item beyond the collection cap.
     pub fn item_limit() -> Self {
         let mut error = Self::new(
@@ -208,6 +243,22 @@ impl OperationFailure {
         self.context = FailureContext::SaveFolder(path);
         self
     }
+    pub(super) fn unsupported_save_folder(path: PathBuf) -> Self {
+        let mut failure = Self::new(
+            ErrorCode::DestinationUnsupported,
+            ErrorPhase::Admission,
+            "Save folder filesystem lacks no-replace renames",
+        );
+        failure.context = FailureContext::UnsupportedSaveFolder(path);
+        failure
+    }
+    /// Directory whose observed capabilities preclude publishing new copies.
+    pub fn unsupported_save_folder_path(&self) -> Option<&std::path::Path> {
+        match &self.context {
+            FailureContext::UnsupportedSaveFolder(path) => Some(path),
+            _ => None,
+        }
+    }
     pub(super) fn for_output_binding(mut self, path: PathBuf, link: bool) -> Self {
         self.context = if link {
             FailureContext::SaveFolderLink(path)
@@ -233,6 +284,21 @@ impl OperationFailure {
     }
     pub(super) fn is_lost_source_folder(&self) -> bool {
         matches!(self.context, FailureContext::LostSourceFolder(_))
+    }
+    pub(super) fn review_rejection_explanation(&self) -> String {
+        let folder = match &self.context {
+            FailureContext::LostSaveFolder(path) => Some(path.as_path()),
+            FailureContext::SaveFolder(path) | FailureContext::SaveFolderLink(path)
+                if self.is_save_folder_unavailable() =>
+            {
+                Some(path.as_path())
+            }
+            _ => None,
+        };
+        folder.map_or_else(
+            || self.explanation(),
+            crate::catalog::review_save_folder_unavailable,
+        )
     }
     /// Whether a configured save folder could not be opened or rebound.
     pub fn is_save_folder_unavailable(&self) -> bool {
@@ -478,16 +544,18 @@ mod tests {
 
     #[test]
     fn raw_message_size_and_mime_complexity_have_distinct_guidance() {
-        for (refusal, guidance) in [
-            (Refusal::MessageTooLarge, "256 MiB"),
-            (Refusal::LimitExceeded, "10,000 inspected parts"),
+        use crate::MimeBound;
+        for (bound, guidance) in [
+            (MimeBound::MessageBytes, "256 MiB"),
+            (MimeBound::Parts, "10,000 inspected parts"),
+            (MimeBound::Nesting, "64 levels"),
         ] {
             let failure = OperationFailure::new(
                 ErrorCode::LimitExceeded,
                 ErrorPhase::Prepare,
                 "Message exceeds a resource limit",
             )
-            .for_message(refusal);
+            .for_message(Refusal::LimitExceeded(AdmissionLimit::Source(bound)));
             assert!(failure.explanation().contains(guidance));
         }
     }

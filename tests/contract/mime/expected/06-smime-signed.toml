@@ -3,12 +3,6 @@ changed_from_v13 = "Records why attachment-like content stays. Reports an attach
 outcome = "no_change"
 
 [[kept]]
-section = ""
-content_type = "multipart/signed"
-encoded_bytes = 1158
-reason = "protected"
-
-[[kept]]
 section = "1.2"
 content_type = "application/pdf"
 filename = "report.pdf"

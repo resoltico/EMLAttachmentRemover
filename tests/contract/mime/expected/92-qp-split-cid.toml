@@ -1,0 +1,12 @@
+protects = "Keep an image referenced through a quoted-printable soft break in a CID URL."
+outcome = "no_change"
+
+[[kept]]
+section = "2"
+content_type = "image/png"
+filename = "logo.png"
+encoded_bytes = 1383
+reason = "referenced"
+
+[warning]
+attachments_kept = false

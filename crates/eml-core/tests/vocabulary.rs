@@ -790,11 +790,13 @@ fn wording_check_rejects_the_defects_it_guards() {
 }
 
 fn contains_sentence_literal(source: &str) -> bool {
-    source
-        .split('"')
-        .skip(1)
-        .step_by(2)
-        .any(|literal| literal.contains(' ') && literal.ends_with('.'))
+    let mut segments = source.split('"');
+    while let (Some(prefix), Some(literal)) = (segments.next(), segments.next()) {
+        if !prefix.ends_with('b') && literal.contains(' ') && literal.ends_with('.') {
+            return true;
+        }
+    }
+    false
 }
 
 #[test]
@@ -819,6 +821,9 @@ fn operation_detail_sources_use_unpunctuated_fragments() {
     }
     assert!(contains_sentence_literal(
         r#"check("Folder cannot be inspected.")"#
+    ));
+    assert!(!contains_sentence_literal(
+        r#"let test = b"A string in the input format.";"#
     ));
 }
 #[test]

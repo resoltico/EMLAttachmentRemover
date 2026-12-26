@@ -33,8 +33,9 @@ line breaks, and nonblank preambles and epilogues.
 Unknown disposition types are treated as attachments. Conflicting MIME control
 fields are refused. Unreferenced named files and unnamed non-text leaves outside
 body position can be removed. A reference to a non-renderable file such as a PDF
-can remain in the HTML after removal. A mail client can show a file placeholder
-at that location.
+can remain in the HTML after removal. Reports identify the part as referenced
+but unable to be shown there. A mail client can show a file placeholder at that
+location.
 
 | Message source | Typical result |
 | --- | --- |
@@ -50,8 +51,9 @@ at that location.
 Every edited copy includes a deterministic English removal note with the names,
 types, sizes and SHA-256 digests of decoded payloads when available. Digests let
 readers match removed content with files they already have. The note sets a bound
-on detail, records omitted entries, and escapes controls and undecodable bytes
-in filenames. Outlook may display the note as an `ATT0000n` text part.
+on detail and escapes controls and undecodable bytes in filenames. Encoded words in filename parameters can exceed the usual RFC 2047
+length while remaining within the MIME header bounds. When entries
+are omitted, the final line is `- … and <k> more not listed`. Outlook may display the note as an `ATT0000n` text part.
 
 The note is appended to a mixed root, placed in a new mixed wrapper around
 other edited roots, or used as the body when the root attachment is removed.
@@ -63,8 +65,10 @@ An embedded message continues numbering below the enclosing forward, such as
 
 An edited message drops stale length and signature fields from changed entities
 where applicable. Reports disclose stripped signature fields and content kept
-by a protection. Content that resembles MIME headers in a preamble or epilogue
-and encoded forwards are reported as kept with a warning.
+by a protection. Kept facts describe leaf parts, opaque content that cannot be
+inspected, and notable preambles and epilogues. Whitespace and the conventional
+sentence “This is a multi-part message in MIME format.” do not produce a kept
+fact. Framing that resembles MIME headers and encoded forwards raise a warning.
 
 Preparation admits at most 256 MiB, 10,000 inspected entities and 64 nesting
 levels. Copies are reparsed and must require no further edits. Wrapping must

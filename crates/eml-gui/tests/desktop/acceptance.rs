@@ -1056,6 +1056,7 @@ fn attachment_warning_alone_keeps_the_problems_filter_visible() {
     let ui = c.window();
     assert_eq!(ui.get_rows().row_count(), 2);
     assert!(ui.get_view().can_filter);
+    assert!(ui.get_view().summary.contains("1 with attachments kept"));
     assert_eq!(
         label(&ui, "Show problems only").accessible_checked(),
         Some(false)
@@ -1068,12 +1069,44 @@ fn attachment_warning_alone_keeps_the_problems_filter_visible() {
     assert_eq!(ui.get_rows().row_count(), 1);
     let row = ui.get_rows().row_data(0).unwrap();
     assert_eq!(row.name, "signed.eml");
-    assert_eq!(row.status, "Nothing to remove");
+    assert_eq!(row.status, "Attachments kept");
+    assert_eq!(row.kept_chip, "1 kept");
+    assert!(row.chip1.is_empty());
+    label(&ui, "1 kept");
     assert_eq!(row.tone, eml_gui::Tone::Warn);
     select_first(&c);
-    assert!(ui.get_detail().notice.contains("Attachments kept"));
+    assert!(
+        ui.get_detail()
+            .notice
+            .contains("1 attachment was kept so the signature stays valid.")
+    );
     ui.invoke_toggle_problems();
     assert_eq!(ui.get_rows().row_count(), 2);
+
+    let mixed =
+        include_bytes!("../../../../tests/contract/mime/inputs/59-apple-related-photo-and-pdf.eml");
+    c.stage(vec![write(root.path(), "mixed.eml", mixed)])
+        .unwrap();
+    pump(&c, || !c.is_busy());
+    let mixed = ui
+        .get_rows()
+        .iter()
+        .find(|row| row.name == "mixed.eml")
+        .unwrap();
+    assert_eq!(mixed.status, "Ready");
+    assert_eq!(mixed.chip1, "Contract-signed.pdf");
+    assert_eq!(mixed.kept_chip, "1 kept");
+    ui.invoke_select_email(mixed.key);
+    let part = ui.get_detail().parts.row_data(0).unwrap();
+    assert_eq!(part.name, "Contract-signed.pdf");
+    assert_eq!(
+        part.reason,
+        "referenced by the message, but can’t be shown there"
+    );
+    assert_eq!(
+        ui.get_view().summary,
+        "1 new copy planned · 1 with attachments kept"
+    );
 }
 
 #[test]
@@ -1089,10 +1122,10 @@ fn completed_copy_describes_growth_from_the_note() {
     pump(&c, || !c.is_busy());
     select_first(&c);
     assert!(
-        !c.window()
+        c.window()
             .get_detail()
             .sentence
-            .contains("larger (removal note)")
+            .contains("246 B larger (removal note).")
     );
     c.start_selection();
     pump(&c, || !c.is_busy());
@@ -1101,7 +1134,7 @@ fn completed_copy_describes_growth_from_the_note() {
         c.window()
             .get_detail()
             .sentence
-            .contains("Copy is 246 B larger (removal note).")
+            .contains("246 B larger (removal note).")
     );
 }
 
@@ -2654,16 +2687,22 @@ fn desktop_rechecks_late_input_without_copying_until_second_activation() {
     let b = write(root, "02.eml", ATTACHMENT);
 
     ui.invoke_start_selection();
+    assert_eq!(
+        ui.get_view().progress_text,
+        "Rechecking 2 emails before saving…"
+    );
     pump(&c, || !c.is_busy());
     assert!(!copy_a.exists() && !copy_b.exists());
     assert_eq!(fs::read(&a).unwrap(), ATTACHMENT);
     assert_eq!(fs::read(&b).unwrap(), ATTACHMENT);
     assert!(fs::read(bad).unwrap().is_empty());
     assert!(!ui.get_view().filtered);
-    assert!(
+    assert_eq!(
         ui.get_view()
             .banner
-            .contains("This attempt wrote no copies")
+            .matches("No copies were written.")
+            .count(),
+        1
     );
     assert!(ui.get_view().summary.contains("2 new copies planned"));
     assert!(ui.get_rows().iter().any(|row| row.name == "02.eml"));
@@ -2689,6 +2728,52 @@ fn desktop_rechecks_late_input_without_copying_until_second_activation() {
 }
 
 #[test]
+fn changed_sources_are_marked_by_the_single_review_notice_until_create_starts() {
+    init_no_event_loop();
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let one = write(root, "01.eml", ATTACHMENT);
+    let two = write(root, "02.eml", ATTACHMENT);
+    let c = reviewed_controller(root);
+    c.stage(vec![one.clone(), two.clone()]).unwrap();
+    pump(&c, || !c.is_busy());
+
+    for path in [&one, &two] {
+        let input = fs::read_to_string(path)
+            .unwrap()
+            .replace("report.pdf", "changed.pdf");
+        fs::write(path, input).unwrap();
+    }
+    c.start_selection();
+    pump(&c, || !c.is_busy());
+    let ui = c.window();
+    assert_eq!(
+        ui.get_view().banner,
+        "2 emails changed after Check, including 01.eml. No copies were written. Review the updated Check, then press Remove Attachments again."
+    );
+    assert_eq!(
+        ui.get_rows()
+            .iter()
+            .filter(|row| row.status == "Changed after Check")
+            .count(),
+        2
+    );
+    assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+
+    c.start_selection();
+    pump(&c, || !c.is_busy());
+    assert!(ui.get_view().banner.is_empty());
+    assert_eq!(
+        ui.get_rows()
+            .iter()
+            .filter(|row| row.status == "Copy saved")
+            .count(),
+        2
+    );
+    assert_eq!(fs::read_dir(root).unwrap().count(), 4);
+}
+
+#[test]
 fn preinventory_folder_loss_keeps_check_and_recovers_on_same_recent_choice() {
     init_no_event_loop();
     let scratch = tempfile::tempdir().unwrap();
@@ -2711,7 +2796,13 @@ fn preinventory_folder_loss_keeps_check_and_recovers_on_same_recent_choice() {
         (row.chip1, row.copy_size),
         (checked.chip1, checked.copy_size)
     );
-    assert!(ui.get_view().banner.contains("wrote no copies"));
+    assert_eq!(
+        ui.get_view()
+            .banner
+            .matches("No copies were written.")
+            .count(),
+        1
+    );
     assert!(ui.get_view().banner.contains("destination"));
     assert_eq!(row.status, "Waiting for save folder");
     assert_eq!(ui.get_view().primary, "Check Again");
@@ -2782,7 +2873,15 @@ fn reset_guards_unsaved_create_and_stopped_report_bytes() {
         }
         assert!(ui.get_view().confirm_ingress);
         assert!(!ui.get_view().decision_body.contains("run "));
+        let list = label(&ui, "Emails");
+        assert_eq!(list.accessible_enabled(), Some(false));
+        label(&ui, "Save this batch’s report?");
+        let row = ui.get_rows().row_data(0).unwrap();
+        label(&ui, &row.accessible_label)
+            .mock_single_click(slint::platform::PointerEventButton::Left);
+        assert_eq!(c.selected_original(), selected);
         ui.invoke_cancel_ingress();
+        assert_eq!(label(&ui, "Emails").accessible_enabled(), Some(true));
         assert_eq!(c.selected_original(), selected);
         assert_eq!(ui.get_view().state, state);
 
@@ -2799,10 +2898,11 @@ fn reset_guards_unsaved_create_and_stopped_report_bytes() {
 
         c.open_documents(vec![write(root, "later.eml", PLAIN)]);
         c.tick();
-        assert!(
-            ui.get_view()
-                .notice
-                .contains("Finish the current report decision")
+        let notice = ui.get_view().notice;
+        assert!(notice.contains("Finish the current report decision"));
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&ui, &notice).count(),
+            1
         );
         let report = root.join("saved.jsonl");
         c.start_export(report.clone());

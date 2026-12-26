@@ -1621,6 +1621,18 @@ fn damaged_mail_has_different_guidance_from_non_mail() {
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("10,000 inspected parts"), "{text}");
     assert!(!text.contains("256 MiB"), "{text}");
+    let output = invoke(
+        root.path(),
+        &["--check", "--format", "json", "--", "large.eml"],
+        None,
+    );
+    let item: serde_json::Value =
+        serde_json::from_slice(output.stdout.split(|byte| *byte == b'\n').nth(1).unwrap()).unwrap();
+    assert_eq!(item["error"]["code"], "LIMIT_EXCEEDED");
+    assert_eq!(
+        item["error"]["limit"],
+        serde_json::json!({"kind": "parts", "max": 10_000})
+    );
 }
 
 #[test]
@@ -1730,7 +1742,7 @@ fn mixed_protocol_results_keep_successful_copies_and_failure_status() {
         records[3],
         serde_json::json!({
             "type": "summary",
-            "counts": {"no_change": 0, "created": 1, "verified": 0, "planned": 0, "failed": 1, "stopped": 0, "uncertain": 0, "not_processed": 0},
+            "counts": {"no_change": 0, "created": 1, "verified": 0, "planned": 0, "refused": 1, "failed": 0, "stopped": 0, "uncertain": 0, "not_processed": 0},
             "interrupted": false,
             "collection_complete": true,
             "run_error": null,
@@ -1867,6 +1879,36 @@ fn malformed_headers_report_the_failing_direct_or_forwarded_section() {
 }
 
 #[test]
+fn long_status_rows_keep_both_absolute_paths_on_separate_lines() {
+    let root = root();
+    let folder = root.path().join("long-folder-".repeat(10));
+    fs::create_dir(&folder).unwrap();
+    let source = folder.join("mail.eml");
+    let destination = folder.join("mail.attachments-removed.eml");
+    fs::write(&source, INPUT).unwrap();
+    let shown_source = expected_display_path(&source);
+    let shown_destination = expected_display_path(&destination);
+    let result = invoke(
+        root.path(),
+        &["--check", "--", source.to_str().unwrap()],
+        None,
+    );
+    assert!(result.status.success());
+    let output = String::from_utf8(result.stdout).unwrap();
+    let row = output
+        .lines()
+        .find(|line| line.starts_with("Ready"))
+        .unwrap();
+    assert!(row.ends_with(&shown_source), "{output}");
+    assert!(
+        output.lines().any(|line| line
+            .trim_start()
+            .starts_with(&format!("→ {shown_destination}"))),
+        "{output}"
+    );
+}
+
+#[test]
 fn directory_at_copy_name_is_described_as_an_existing_entry() {
     let root = root();
     fs::write(root.path().join("mail.eml"), INPUT).unwrap();
@@ -1880,6 +1922,13 @@ fn directory_at_copy_name_is_described_as_an_existing_entry() {
         "{output}"
     );
     assert!(!output.contains("different file"), "{output}");
+    assert!(
+        output
+            .lines()
+            .any(|line| line.contains("mail.eml") && line.contains("1 attachment")),
+        "{output}"
+    );
+    assert!(!output.contains("report.pdf"), "{output}");
 
     let result = invoke(root.path(), &["--format", "json", "--", "mail.eml"], None);
     assert_eq!(result.status.code(), Some(1));

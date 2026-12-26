@@ -1,5 +1,6 @@
 //! Pure bounded MIME parsing, removal planning and exact-byte verification.
 #![forbid(unsafe_code)]
+mod admission;
 mod edit;
 mod grammar;
 mod message;
@@ -10,17 +11,14 @@ mod transfer;
 mod tree;
 #[cfg(test)]
 mod work_bounds;
+pub use admission::{AdmissionLimit, MimeBound};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 
-/// Largest admitted source message, in bytes. Equality is permitted.
-pub const MAX_MESSAGE_BYTES: usize = 256 * 1024 * 1024;
 // Payload scanning, copying and equality comparisons share this work-unit bound.
 pub(crate) const PREPARATION_CHUNK_BYTES: usize = 64 * 1024;
-/// Maximum inspected MIME entities in one message, including the root.
-pub const MAX_MESSAGE_PARTS: usize = 10_000;
 
 /// Per-run cooperative cancellation; independent of process-global signals.
 #[derive(Clone, Default, Debug)]
@@ -57,10 +55,8 @@ pub enum Refusal {
     NotEmail,
     /// A mailbox envelope contains several messages.
     MailboxFile,
-    /// The raw input exceeds the byte bound.
-    MessageTooLarge,
     /// An explicit resource admission bound was exceeded.
-    LimitExceeded,
+    LimitExceeded(AdmissionLimit),
     /// Independent authorization or candidate verification detected a defect.
     Internal,
 }
@@ -112,16 +108,23 @@ pub enum RemovalReason {
     Attachment,
     /// A file whose content is not needed to render the message.
     UnreferencedFile,
+    /// A named reference points at a part that mail clients cannot display there.
+    ReferencedNotShown,
 }
 impl RemovalReason {
     /// Canonical protocol removal reasons.
-    pub const ALL: &'static [Self] = &[Self::Attachment, Self::UnreferencedFile];
+    pub const ALL: &'static [Self] = &[
+        Self::Attachment,
+        Self::UnreferencedFile,
+        Self::ReferencedNotShown,
+    ];
 
     /// Canonical protocol name.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Attachment => "attachment",
             Self::UnreferencedFile => "unreferenced_file",
+            Self::ReferencedNotShown => "referenced_not_shown",
         }
     }
 }
@@ -322,6 +325,8 @@ pub struct Retention {
     pub opaque_compounds: usize,
     /// The root body lies outside the editable mixed envelope.
     pub opaque_root: bool,
+    /// Attachments preserved inside signed content, including omitted detail.
+    pub protected_attachments: usize,
 }
 
 impl PreparedMessage {
@@ -357,15 +362,15 @@ pub fn prepare_message(
     control: &RunControl,
 ) -> Result<Preparation, PreparationError> {
     control.checkpoint()?;
-    if input.len() > MAX_MESSAGE_BYTES {
-        return Err(error(
-            Refusal::MessageTooLarge,
-            "Raw message exceeds the admitted byte limit",
-        ));
+    if input.len() > MimeBound::MessageBytes.max() {
+        return Err(MimeBound::MessageBytes.refused());
     }
     let source = tree::parse(input, control)?;
     let policy = policy::classify(input, &source, control)?;
-    let retention = retention_summary(&policy.kept);
+    let retention = retention_summary(
+        &policy.kept,
+        source.nodes[0].opaque == Some(tree::OpaqueReason::Signed),
+    );
     if policy.removed.is_empty() {
         return Ok(Preparation::NoChange(UnchangedMessage {
             retention,
@@ -394,12 +399,16 @@ pub fn prepare_snapshot(
     prepare_message(&snapshot, control)
 }
 
-fn retention_summary(parts: &[KeptPart]) -> Retention {
-    let mut retention = Retention::default();
+fn retention_summary(parts: &[KeptPart], signed_root: bool) -> Retention {
+    let mut retention = Retention {
+        opaque_root: signed_root,
+        ..Retention::default()
+    };
     for part in parts {
         match part.reason {
             KeepReason::Referenced => retention.possible_resources += 1,
-            KeepReason::Protected | KeepReason::Encrypted | KeepReason::EncodedForward => {
+            KeepReason::Protected => retention.protected_attachments += 1,
+            KeepReason::Encrypted | KeepReason::EncodedForward => {
                 if part.section.is_empty() {
                     retention.opaque_root = true;
                 } else {
@@ -415,6 +424,7 @@ fn retention_summary(parts: &[KeptPart]) -> Retention {
     if retention.opaque_root {
         Retention {
             opaque_root: true,
+            protected_attachments: retention.protected_attachments,
             ..Retention::default()
         }
     } else {

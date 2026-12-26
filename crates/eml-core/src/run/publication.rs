@@ -20,6 +20,7 @@ pub(super) struct PublicationChecks {
     pub(super) mount_access:
         fn(&BoundDirectory) -> std::io::Result<crate::fs::PublicationCapability>,
     pub(super) capability: fn(&BoundDirectory) -> std::io::Result<crate::fs::PublicationCapability>,
+    pub(super) unsupported_folder: Option<fn(&BoundDirectory) -> bool>,
     pub(super) entry_creation_access:
         fn(&BoundDirectory, EntryToCreate) -> std::io::Result<crate::fs::PublicationCapability>,
 }
@@ -43,6 +44,15 @@ impl Default for PublicationChecks {
             probe: probe_destination,
             mount_access: BoundDirectory::publication_mount_access,
             capability: BoundDirectory::publication_capability,
+            #[cfg(target_os = "macos")]
+            unsupported_folder: Some(|directory| {
+                matches!(
+                    directory.publication_capability(),
+                    Ok(crate::fs::PublicationCapability::Unsupported)
+                )
+            }),
+            #[cfg(not(target_os = "macos"))]
+            unsupported_folder: None,
             entry_creation_access: BoundDirectory::entry_creation_access,
         }
     }
@@ -378,7 +388,7 @@ pub(super) fn verify_published_address(
     identity: Identity,
     source: &PreparedSource,
     confirmed: &mut bool,
-) -> Result<(), OperationFailure> {
+) -> Result<FileSignature, OperationFailure> {
     let finish = RunControl::default();
     binding
         .check_held(&finish, true)
@@ -454,12 +464,13 @@ pub(super) fn verify_published_address(
                 error,
             )
         })?;
-    check_existing_observation(compared.signature(), final_entry).map_err(final_address_error)?;
+    let signature = compared.signature();
+    check_existing_observation(signature, final_entry).map_err(final_address_error)?;
     compared.revalidate().map_err(|error| {
         final_address_error(existing_error(ExistingComparisonError::Existing(error)))
     })?;
     source_before_publication(source)?;
-    Ok(())
+    Ok(signature)
 }
 pub(super) fn publish_item<'a>(
     plan: &DestinationPlan<'_>,
@@ -518,7 +529,15 @@ pub(super) fn publish_item<'a>(
     if evidence.state != crate::fs::PublicationState::NotPublished {
         #[cfg(test)]
         (context.after_destination_sync)(plan, index);
-        evidence.record_address(plan, index, &binding, source);
+        if let Some(signature) = evidence.record_address(plan, index, &binding, source)
+            && let Some(entries) = &mut context.published_entries
+        {
+            entries.push(crate::published_copies::PublishedEntry::verified(
+                binding.directory(),
+                info.basename(),
+                signature,
+            ));
+        }
     }
     if evidence.confirmed
         && let Some(identity) = evidence.identity
@@ -878,15 +897,14 @@ impl PublicationEvidence {
         index: usize,
         binding: &crate::save_folder::DestinationBinding,
         source: &PreparedSource,
-    ) {
-        let Some(identity) = self.identity else {
-            return;
-        };
-        self.address = record_publication_address(
-            verify_published_address(plan, index, binding, identity, source, &mut self.confirmed),
-            &mut self.state,
-            &mut self.error,
-        );
+    ) -> Option<FileSignature> {
+        let identity = self.identity?;
+        let result =
+            verify_published_address(plan, index, binding, identity, source, &mut self.confirmed);
+        let signature = result.as_ref().ok().copied();
+        self.address =
+            record_publication_address(result.map(|_| ()), &mut self.state, &mut self.error);
+        signature
     }
     fn record_cleanup(&mut self, cleanup: &CleanupReceipt) {
         if (!matches!(

@@ -19,6 +19,8 @@ mod save_folder;
 #[cfg(any(unix, windows))]
 pub use item_record::{CopyAvailability, CopyPreview, SettledItem, save_folder_unavailable};
 #[cfg(any(unix, windows))]
+mod published_copies;
+#[cfg(any(unix, windows))]
 mod run;
 #[cfg(any(unix, windows))]
 mod session;
@@ -29,10 +31,10 @@ pub use existing_copy::{
 #[cfg(any(unix, windows))]
 pub use outcome::{
     AddressState, Counts, CreatedCopy, DeliveryFailure, DeliveryPhase, Event, EventSink,
-    ExistingCopy, ExistingObservation, FailureEffect, ItemEvent, ItemFailure, ItemOutcome,
-    KnownSource, MAX_NAMESPACE_EDGES, MessageMetadata, NamespaceObservation, NoChange, PlanAction,
-    PlannedCopy, ProblemClass, PublishedCopy, ReportPath, RunOutcome, RunResult, RunStart,
-    UnknownPublication,
+    ExistingCopy, ExistingObservation, FailureEffect, FolderRefusal, ItemEvent, ItemFailure,
+    ItemOutcome, KnownSource, MAX_NAMESPACE_EDGES, MessageMetadata, NamespaceObservation, NoChange,
+    PlanAction, PlannedCopy, ProblemClass, PublishedCopy, ReportPath, RunOutcome, RunResult,
+    RunStart, UnknownPublication,
 };
 #[cfg(any(unix, windows))]
 pub use run::{
@@ -87,7 +89,7 @@ pub mod product;
 /// Pure domain qualification shared by execution and report consumers.
 pub mod qualification;
 pub use eml_message::{
-    Filename, KeepReason, KeptPart, MAX_MESSAGE_BYTES, MAX_MESSAGE_PARTS, NoteFacts, Preparation,
+    AdmissionLimit, Filename, KeepReason, KeptPart, MimeBound, NoteFacts, Preparation,
     PreparationError, PreparedMessage, Refusal, RemovalReason, RemovedPart, Retention, RunControl,
     prepare_message,
 };

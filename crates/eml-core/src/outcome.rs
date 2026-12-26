@@ -618,6 +618,7 @@ pub struct Counts {
     pub(super) created: usize,
     pub(super) up_to_date: usize,
     pub(super) planned: usize,
+    pub(super) refused: usize,
     pub(super) failed: usize,
     pub(super) canceled: usize,
     pub(super) uncertain: usize,
@@ -640,7 +641,11 @@ impl Counts {
     pub fn planned(&self) -> usize {
         self.planned
     }
-    /// Started terminal failures.
+    /// Items refused by an input or destination constraint.
+    pub fn refused(&self) -> usize {
+        self.refused
+    }
+    /// Items with a failed required operation.
     pub fn failed(&self) -> usize {
         self.failed
     }
@@ -674,6 +679,16 @@ pub struct KnownSource {
     pub native: std::path::PathBuf,
     /// Request-derived source spelling for human display.
     pub display: std::path::PathBuf,
+}
+/// An unsupported save folder and the missing destinations it prevented.
+#[derive(Clone, Debug)]
+pub struct FolderRefusal {
+    /// Requested address of the observed directory.
+    pub directory: std::path::PathBuf,
+    /// Reason this directory cannot publish new copies.
+    pub error: OperationFailure,
+    /// Inventory positions left unprocessed by this refusal.
+    pub items: Vec<KnownSource>,
 }
 /// Discovery complete; emitted before terminal item events.
 #[derive(Clone, Debug)]
@@ -767,6 +782,7 @@ pub struct RunOutcome {
     pub(super) collection_complete: bool,
     pub(super) interrupted: bool,
     pub(super) run_error: Option<OperationFailure>,
+    pub(super) folder_refusals: Vec<FolderRefusal>,
     pub(super) additional_folder_loss: Option<OperationFailure>,
     pub(super) delivery_failure: Option<DeliveryFailure>,
 }
@@ -825,6 +841,10 @@ impl RunOutcome {
     pub fn run_error(&self) -> Option<&OperationFailure> {
         self.run_error.as_ref()
     }
+    /// Unsupported save folders that blocked missing destinations at admission.
+    pub fn folder_refusals(&self) -> &[FolderRefusal] {
+        &self.folder_refusals
+    }
     /// Additional root loss observed independently of the primary run failure.
     pub fn additional_folder_loss(&self) -> Option<&OperationFailure> {
         self.additional_folder_loss.as_ref()
@@ -856,8 +876,10 @@ impl RunOutcome {
         if self.interrupted {
             RunResult::Interrupted
         } else if self.total == 0
+            || self.counts.refused > 0
             || self.counts.failed > 0
             || self.counts.uncertain > 0
+            || !self.folder_refusals.is_empty()
             || self.run_error.is_some()
             || self.delivery_failure.is_some()
         {

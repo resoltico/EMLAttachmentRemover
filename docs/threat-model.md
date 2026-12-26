@@ -113,7 +113,8 @@ Check uses read-only observations to predict whether copies can be saved. macOS
 can report an unsupported exclusive rename from volume attributes. Linux has no
 read-only query for exclusive rename support. Unix checks mount write status
 and directory permissions for the predicted first probe on each filesystem,
-including the configured save folder. macOS checks the right to add a file for
+including the configured save folder when it can be used for publication.
+macOS checks the right to add a file for
 a probe or flat copy and the right to add a subdirectory for the next missing
 mirror. Create enforces rights that Check cannot determine, including inherited
 ACLs of missing directories and whether it can rename and remove private probe
@@ -123,10 +124,12 @@ remain eligible. Existing copies still go through read-only byte and address
 checks, including in directories blocked for further writes. For missing
 copies, Windows checks whether the volume is read-only and leaves ACL
 enforcement to Create. Missing or inaccurate capability facts, including on
-network filesystems, can limit this prediction. Create uses a private
+network filesystems, can limit this prediction. A known unsupported destination leaves
+emails with missing copies unprocessed before MIME preparation. Create uses a private
 publication probe when an eligible missing copy first needs a destination filesystem.
-No-change sources trigger no capability probes, target inspection, staged writes
-or synchronization. They make no claim on a copy name. The run still checks an
+No-change sources trigger no write probes, staged writes or synchronization.
+They make no claim on a copy name. The run can observe a missing copy at an
+unsupported save folder before inspecting the email, and still checks an
 explicit save root and protects observed source identities.
 
 Retained HTML and text can contain unsafe content or remote references. MIME body

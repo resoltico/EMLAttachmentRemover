@@ -2,14 +2,15 @@
 use eml_core::{
     Event, EventSink,
     catalog::{
-        HeadlineMode, Outcome, OutcomeFacts, RemovalMode, Removals, Severity, classify, fields,
-        format_bytes,
+        HeadlineMode, Outcome, OutcomeFacts, Removals, Severity, classify, fields, format_bytes,
     },
 };
 use eml_protocol::{BoundedEventBuffer, MAX_LINE_BYTES};
 use std::io::{self, Write};
 const LABEL_WIDTH: usize = 24;
 const HUMAN_PART_LIMIT: usize = 32;
+const HUMAN_NAME_CHARACTERS: usize = 120;
+const ITEM_HEADER_WRAP: usize = 240;
 const PATH_COLUMN: usize = LABEL_WIDTH + 1;
 pub(crate) struct HumanSink<W> {
     writer: W,
@@ -43,6 +44,14 @@ impl<W: Write> EventSink for HumanSink<W> {
             ));
         }
         let result = (|| {
+            if let Event::Summary(summary) = &event {
+                for refusal in summary.folder_refusals() {
+                    let mut buffer = BoundedEventBuffer::new(MAX_LINE_BYTES);
+                    writeln!(&mut buffer, "{}", refusal.error.explanation())?;
+                    write_error(&mut buffer, &refusal.error)?;
+                    self.deliver(buffer.bytes())?;
+                }
+            }
             let mut buffer = BoundedEventBuffer::new(MAX_LINE_BYTES);
             write_human(&mut buffer, &event, self.checking)?;
             self.deliver(buffer.bytes())?;
@@ -204,12 +213,22 @@ fn write_item(
     value: &eml_core::ItemEvent<'_>,
     checking: bool,
 ) -> io::Result<()> {
-    use eml_core::catalog::{Locale, Message};
+    use eml_core::{
+        ItemOutcome,
+        catalog::{Locale, Message},
+        display::DisplayText,
+    };
+    let count_only = matches!(
+        value.result,
+        ItemOutcome::Refused(_) | ItemOutcome::Failed(_)
+    );
     let facts = OutcomeFacts::from(&value.result);
     let data = value.result.metadata();
     let outcome = Outcome::from(&value.result);
     let failure = value.result.failure().map(|item| item.error());
-    write_label(writer, outcome.label_for(failure), value.source.display)?;
+    let label = outcome.label_for(failure);
+    let source = eml_core::display::DisplayPath::new(value.source.display).to_string();
+    write_label(writer, label, &source)?;
     let conflict = failure.is_some_and(|error| {
         matches!(
             error.code(),
@@ -218,45 +237,57 @@ fn write_item(
                 | eml_core::ErrorCode::SourceDestinationAlias
         )
     });
+    let detail = if let Some(data) = data {
+        let source_size = format_bytes(data.source_bytes);
+        let count = data.removal_count();
+        if count == 0 {
+            format!(" · {source_size}")
+        } else {
+            let removals = Removals { attachments: count }.counts();
+            if count_only || outcome.severity() == Severity::Failure {
+                format!(" · {removals} · {source_size}")
+            } else {
+                format!(
+                    " · {removals} · {source_size} → {}",
+                    format_bytes(data.copy_bytes)
+                )
+            }
+        }
+    } else if let ItemOutcome::NoChange(facts) = &value.result {
+        format!(" · {}", format_bytes(facts.source_bytes))
+    } else {
+        String::new()
+    };
     if (conflict
         || (outcome.severity() != Severity::Failure
             && data.is_some_and(|d| d.removal_count() != 0)))
         && let Some(path) = value.destination
     {
-        write!(
-            writer,
-            " → {}",
-            eml_core::display::DisplayPath::new(path.display)
-        )?;
-    }
-    if let Some(data) = data {
-        if data.removal_count() == 0 || outcome.severity() == Severity::Failure {
-            write!(writer, " · {}", format_bytes(data.source_bytes))?;
+        let destination = eml_core::display::DisplayPath::new(path.display).to_string();
+        let width = label.chars().count().max(LABEL_WIDTH)
+            + source.chars().count()
+            + destination.chars().count()
+            + detail.chars().count()
+            + 4;
+        if width > ITEM_HEADER_WRAP {
+            write!(writer, "\n{:PATH_COLUMN$}→ {destination}", "")?;
         } else {
-            write!(
-                writer,
-                " · {} · {} → {}",
-                (Removals {
-                    attachments: data.removal_count()
-                })
-                .counts(),
-                format_bytes(data.source_bytes),
-                format_bytes(data.copy_bytes)
-            )?;
+            write!(writer, " → {destination}")?;
         }
     }
-    if let eml_core::ItemOutcome::NoChange(facts) = &value.result {
-        write!(writer, " · {}", format_bytes(facts.source_bytes))?;
-    }
-    writeln!(writer)?;
-    if let Some(data) = data {
+    writeln!(writer, "{detail}")?;
+    if let Some(data) = data.filter(|_| !count_only) {
         for part in data.removed.iter().take(HUMAN_PART_LIMIT) {
-            let name = eml_core::catalog::part_name(part);
+            let name =
+                eml_core::catalog::part_name(part).with_character_limit(HUMAN_NAME_CHARACTERS);
             write!(writer, "{:PATH_COLUMN$}{name}", "")?;
+            if let Some(reason) = eml_core::catalog::removed_reason(part.reason) {
+                write!(writer, " ({reason})")?;
+            }
             writeln!(writer, " · {}", format_bytes(part.bytes))?;
         }
     }
-    if let Some(data) = data
+    if let Some(data) = data.filter(|_| !count_only)
         && data.removal_count() > data.removed.len().min(HUMAN_PART_LIMIT)
     {
         writeln!(
@@ -269,8 +300,11 @@ fn write_item(
         )?;
     }
     let meaning = classify(&facts);
-    if let Some(data) = data {
-        if meaning.removal_mode != RemovalMode::Selected {
+    if let Some(data) = data.filter(|_| !count_only) {
+        if matches!(
+            value.result,
+            ItemOutcome::Created(..) | ItemOutcome::Planned(_)
+        ) {
             let message = Message::SizeChange {
                 bytes: data.size_change_bytes(),
             };
@@ -281,7 +315,10 @@ fn write_item(
                 message.render(Locale::English)
             )?;
         }
-        if data.stripped_fields.iter().any(|field| {
+        if matches!(
+            value.result,
+            ItemOutcome::Created(..) | ItemOutcome::Verified(..) | ItemOutcome::Planned(_)
+        ) && data.stripped_fields.iter().any(|field| {
             matches!(
                 field.rsplit(':').next(),
                 Some(
@@ -323,21 +360,32 @@ fn write_item(
         }
         write_item_cleanup(writer, &facts.cleanup, failure.error().cleanup())?;
     }
+    if count_only {
+        return Ok(());
+    }
     if value.result.attachments_kept() {
         writeln!(
             writer,
             "{:PATH_COLUMN$}{}",
             "",
-            Message::AttachmentsKept.render(Locale::English)
+            Message::AttachmentsKept {
+                protected: value
+                    .result
+                    .retention()
+                    .map_or(0, |facts| facts.protected_attachments),
+            }
+            .render(Locale::English)
         )?;
     }
     for part in value.result.kept().iter().take(HUMAN_PART_LIMIT) {
         let name = part
             .filename
             .as_ref()
-            .map(eml_core::Filename::to_string_lossy);
-        let name =
-            eml_core::display::DisplayText::new(name.as_deref().unwrap_or(&part.content_type));
+            .map_or_else(
+                || DisplayText::new(&part.content_type),
+                DisplayText::filename,
+            )
+            .with_character_limit(HUMAN_NAME_CHARACTERS);
         let message = Message::Kept {
             name,
             reason: part.reason,
@@ -438,7 +486,7 @@ mod tests {
         }
     }
     #[test]
-    fn genuine_failure_events_do_not_adjust_human_or_json_counts() {
+    fn a_refusal_is_counted_in_the_headline_and_its_own_json_field() {
         let root = root();
         fs::write(
             root.path().join("a.eml"),
@@ -448,7 +496,7 @@ mod tests {
         let req = request(root.path(), RunMode::Check);
         let mut human = HumanSink::new(Vec::new());
         let outcome = run(&req, &RunControl::default(), &mut human).unwrap();
-        assert_eq!(outcome.counts().failed(), 1);
+        assert_eq!(outcome.counts().refused(), 1);
         assert!(
             String::from_utf8(human.into_inner())
                 .unwrap()
@@ -463,7 +511,8 @@ mod tests {
             .collect();
         assert_eq!(records[1]["outcome"], "refused");
         assert_eq!(records[1]["error"]["code"], "MALFORMED");
-        assert_eq!(records[2]["counts"]["failed"], 1);
+        assert_eq!(records[2]["counts"]["refused"], 1);
+        assert_eq!(records[2]["counts"]["failed"], 0);
         assert_eq!(records[2]["counts"]["not_processed"], 0);
         root.close().unwrap();
     }
@@ -569,13 +618,8 @@ mod tests {
     }
 }
 
-fn write_label(writer: &mut impl Write, label: &str, source: &std::path::Path) -> io::Result<()> {
-    write!(
-        writer,
-        "{:<LABEL_WIDTH$} {}",
-        label,
-        eml_core::display::DisplayPath::new(source)
-    )
+fn write_label(writer: &mut impl Write, label: &str, source: &str) -> io::Result<()> {
+    write!(writer, "{label:<LABEL_WIDTH$} {source}")
 }
 #[cfg(test)]
 #[path = "../tests/support/human_labels.rs"]

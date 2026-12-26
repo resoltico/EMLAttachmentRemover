@@ -96,6 +96,31 @@ fn row(name: &str, index: usize) -> serde_json::Value {
 }
 
 #[test]
+fn mime_limit_applies_only_to_limit_exceeded() {
+    let original = row("mime-limit-refusal", 1);
+    for (code, limit) in [
+        ("LIMIT_EXCEEDED", serde_json::Value::Null),
+        ("MALFORMED", original["error"]["limit"].clone()),
+        (
+            "LIMIT_EXCEEDED",
+            serde_json::json!({"kind": "nesting", "max": 0}),
+        ),
+        (
+            "LIMIT_EXCEEDED",
+            serde_json::json!({"kind": "unknown", "max": 64}),
+        ),
+    ] {
+        let mut item = original.clone();
+        item["error"]["code"] = code.into();
+        item["error"]["limit"] = limit;
+        assert!(decode_record(&serde_json::to_vec(&item).unwrap()).is_err());
+    }
+    let mut missing = original;
+    missing["error"].as_object_mut().unwrap().remove("limit");
+    assert!(decode_record(&serde_json::to_vec(&missing).unwrap()).is_err());
+}
+
+#[test]
 fn maps_required_values_and_current_version_are_enforced() {
     let original = row("created", 1);
     for key in [
@@ -179,6 +204,107 @@ fn incomplete_detail_counts_and_batch_counts_are_refused() {
         batch.trim_end().to_owned(),
     ] {
         assert!(validate_batch(invalid.as_bytes()).is_err());
+    }
+}
+
+#[test]
+fn folder_refusal_groups_claim_only_unique_unattempted_positions() {
+    let wire = fixture("unsupported-save-folders");
+    let wire = std::str::from_utf8(&wire).unwrap();
+    assert!(validate_run(wire.as_bytes()).is_ok());
+    let lines: Vec<_> = wire.split_inclusive('\n').collect();
+    let interrupted = wire
+        .replace("\"interrupted\":false", "\"interrupted\":true")
+        .replace("\"result\":\"failure\"", "\"result\":\"interrupted\"");
+    assert!(validate_run(interrupted.as_bytes()).is_ok());
+
+    for (before, after) in [
+        (
+            "\"type\":\"folder_refused_source\",\"ordinal\":1,\"index\":2",
+            "\"type\":\"folder_refused_source\",\"ordinal\":1,\"index\":0",
+        ),
+        (
+            "\"type\":\"folder_refused_source\",\"ordinal\":2,\"index\":3",
+            "\"type\":\"folder_refused_source\",\"ordinal\":2,\"index\":0",
+        ),
+        (
+            "\"type\":\"folder_refused_source\",\"ordinal\":2,\"index\":3",
+            "\"type\":\"folder_refused_source\",\"ordinal\":2,\"index\":1",
+        ),
+        (
+            "\"type\":\"folder_refused_source\",\"ordinal\":2,\"index\":3",
+            "\"type\":\"folder_refused_source\",\"ordinal\":2,\"index\":4",
+        ),
+        (
+            "\"type\":\"folder_refused_source\",\"ordinal\":2,\"index\":3",
+            "\"type\":\"folder_refused_source\",\"ordinal\":1,\"index\":3",
+        ),
+        (
+            "\"type\":\"folder_refusal\",\"ordinal\":2",
+            "\"type\":\"folder_refusal\",\"ordinal\":3",
+        ),
+        ("\"count\":2", "\"count\":0"),
+        ("\"count\":2", "\"count\":4"),
+        (
+            "\"code\":\"DESTINATION_UNSUPPORTED\"",
+            "\"code\":\"STAGE_FAILED\"",
+        ),
+        ("\"phase\":\"admission\"", "\"phase\":\"stage\""),
+        ("\"result\":\"failure\"", "\"result\":\"success\""),
+        ("\"result\":\"failure\"", "\"result\":\"interrupted\""),
+        ("\"interrupted\":false", "\"interrupted\":true"),
+        ("\"total\":4", "\"total\":32769"),
+    ] {
+        let invalid = wire.replace(before, after);
+        assert_ne!(invalid, wire);
+        assert!(validate_run(invalid.as_bytes()).is_err(), "{after}");
+    }
+
+    let later_item = lines[1].replace("\"index\":1", "\"index\":4");
+    let larger_start = lines[0].replace("\"total\":4", "\"total\":5");
+    let larger_summary = lines[7].replace("\"no_change\":1", "\"no_change\":2");
+    let item_after_folders = [
+        larger_start.as_str(),
+        &lines[1..7].concat(),
+        later_item.as_str(),
+        larger_summary.as_str(),
+    ]
+    .concat();
+    for invalid in [
+        lines[..7].concat(),
+        [lines[..6].concat(), lines[7].to_owned()].concat(),
+        [lines[..2].concat(), lines[3..].concat()].concat(),
+        item_after_folders,
+    ] {
+        assert!(validate_run(invalid.as_bytes()).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn folder_refusal_groups_restart_for_each_batch_run() {
+    let batch = fixture("batch-report");
+    let batch = std::str::from_utf8(&batch).unwrap();
+    let header = batch.split_inclusive('\n').next().unwrap();
+    let wire = fixture("unsupported-save-folders");
+    let first = std::str::from_utf8(&wire).unwrap();
+    let second = first.replacen(
+        "\"run\":{\"kind\":\"check\",\"ordinal\":1}",
+        "\"run\":{\"kind\":\"check\",\"ordinal\":2}",
+        1,
+    );
+    assert_ne!(first, second);
+    assert!(validate_batch([header, first, &second].concat().as_bytes()).is_ok());
+}
+
+#[test]
+fn a_refused_item_cannot_be_counted_as_a_failed_item() {
+    let wire = fixture("mailbox-file");
+    let wire = std::str::from_utf8(&wire).unwrap();
+    assert!(validate_run(wire.as_bytes()).is_ok());
+    for replacement in ["\"failed\":0,", "\"refused\":0,\"failed\":1,"] {
+        let invalid = wire.replace("\"refused\":1,\"failed\":0,", replacement);
+        assert_ne!(invalid, wire);
+        assert!(validate_run(invalid.as_bytes()).is_err());
     }
 }
 

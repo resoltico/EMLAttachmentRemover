@@ -19,11 +19,5 @@ encoded_bytes = 559
 decoded_bytes = 256
 reason = "attachment"
 
-[[kept]]
-section = ""
-content_type = "multipart/mixed"
-encoded_bytes = 46
-reason = "preamble"
-
 [warning]
 attachments_kept = false

@@ -164,6 +164,7 @@ impl EventSink for Sink {
                         + c.created()
                         + c.up_to_date()
                         + c.planned()
+                        + c.refused()
                         + c.failed()
                         + c.canceled()
                         + c.uncertain()
@@ -443,7 +444,7 @@ fn same_run_output_identity_names_its_winner_even_when_bytes_match() {
     )
     .unwrap();
     assert_eq!(outcome.counts().created(), 1, "{:?}", sink.items);
-    assert_eq!(outcome.counts().failed(), 1);
+    assert_eq!(outcome.counts().refused(), 1);
     assert_eq!(outcome.counts().up_to_date(), 0);
     assert_eq!(
         sink.items[1].code,
@@ -481,7 +482,7 @@ fn matching_copy_observed_after_planning_reserves_its_identity() {
     .unwrap();
     assert_eq!(outcome.counts().created(), 1);
     assert_eq!(outcome.counts().up_to_date(), 1, "{:?}", sink.items);
-    assert_eq!(outcome.counts().failed(), 1);
+    assert_eq!(outcome.counts().refused(), 1);
     assert_eq!(
         sink.items[2].code,
         Some((ErrorCode::DestinationCollision, ErrorPhase::Existing))
@@ -896,7 +897,7 @@ fn exact_copy_names_choose_the_first_contender_in_run_order() {
             let outcome = run(&request, &RunControl::default(), &mut sink).unwrap();
             let counts = outcome.counts();
             assert_eq!(counts.no_change(), usize::from(clean));
-            assert_eq!(counts.failed(), usize::from(!clean));
+            assert_eq!(counts.refused(), usize::from(!clean));
             assert_eq!(counts.created(), 2);
             assert!(
                 sink.items
@@ -1062,7 +1063,7 @@ fn native_unicode_case_alias_names_the_first_created_copy() {
             assert_eq!(fs::read_dir(scratch.path().join("out")).unwrap().count(), 0);
         } else {
             assert_eq!(outcome.counts().created(), 1);
-            assert_eq!(outcome.counts().failed(), 1);
+            assert_eq!(outcome.counts().refused(), 1);
             assert_eq!(
                 sink.items[1].code,
                 Some((ErrorCode::DestinationExists, ErrorPhase::Existing))
@@ -1137,13 +1138,13 @@ fn native_case_equivalence_preserves_mirror_reservations_and_decides_file_winner
                 };
                 let outcome = run(&request, &RunControl::default(), &mut sink).unwrap();
                 if equivalent && (established || mirror && reports_case_equivalence) {
-                    assert_eq!(outcome.counts().failed(), 2);
+                    assert_eq!(outcome.counts().refused(), 2);
                     assert!(sink.items.iter().all(|item| {
                         item.code == Some((ErrorCode::DestinationCollision, ErrorPhase::Admission))
                     }));
                 } else if equivalent && mode == RunMode::Create {
                     assert_eq!(outcome.counts().created(), 1, "{:?}", sink.items);
-                    assert_eq!(outcome.counts().failed(), 1);
+                    assert_eq!(outcome.counts().refused(), 1);
                     let expected = if mirror {
                         (ErrorCode::DestinationCollision, ErrorPhase::Admission)
                     } else {
@@ -1329,7 +1330,7 @@ fn apfs_unicode_alias_groups_leave_disjoint_edits_available() {
                             ..Sink::default()
                         };
                         let outcome = run(&request, &RunControl::default(), &mut sink).unwrap();
-                        let failed = outcome.counts().failed();
+                        let refused = outcome.counts().refused();
                         let compatibility_only = left == "alpha";
                         if compatibility_only {
                             assert!(!aliases, "native APFS kept modifier A distinct");
@@ -1343,7 +1344,7 @@ fn apfs_unicode_alias_groups_leave_disjoint_edits_available() {
                         let later_refused =
                             aliases && !established && !mirror && mode == RunMode::Create;
                         assert_eq!(
-                            failed,
+                            refused,
                             2 * usize::from(both_fail) + usize::from(later_refused),
                             "{left:?} {right:?} {mirror} {established} {reverse}: {:?}",
                             sink.items
@@ -1364,7 +1365,7 @@ fn apfs_unicode_alias_groups_leave_disjoint_edits_available() {
                             outcome.counts().created()
                                 + outcome.counts().up_to_date()
                                 + outcome.counts().planned(),
-                            3 - failed
+                            3 - refused
                         );
                         if mode == RunMode::Check {
                             assert_eq!(targets[2].exists(), established);

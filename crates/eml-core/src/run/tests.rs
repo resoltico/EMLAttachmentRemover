@@ -6,6 +6,236 @@ const EDIT_INPUT: &[u8] =
 const EDIT_COPY: &[u8] =
     include_bytes!("../../../../tests/contract/mime/golden/01-gmail-attachment.eml");
 
+#[derive(Default)]
+struct ObservedItems(Vec<usize>);
+
+impl EventSink for ObservedItems {
+    fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
+        if let Event::Item(item) = event {
+            self.0.push(item.index);
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn folder_unsupported_groups_missing_copies_and_preserves_matching_and_supported_rows() {
+    thread_local! {
+        static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    let root = tempfile::tempdir().unwrap();
+    let blocked = root.path().join("a-unsupported");
+    let working = root.path().join("b-supported");
+    fs::create_dir(&blocked).unwrap();
+    fs::create_dir(&working).unwrap();
+    let originals = [
+        blocked.join("a.eml"),
+        blocked.join("b.eml"),
+        blocked.join("c.eml"),
+        working.join("d.eml"),
+    ];
+    for source in &originals {
+        fs::write(source, EDIT_INPUT).unwrap();
+    }
+    let matching = blocked.join("c.attachments-removed.eml");
+    fs::write(&matching, EDIT_COPY).unwrap();
+    let modified = fs::metadata(&matching).unwrap().modified().unwrap();
+    let checks = PublicationChecks {
+        unsupported_folder: Some(|directory| {
+            CHECKS.set(CHECKS.get() + 1);
+            directory.requested_path().ends_with("a-unsupported")
+        }),
+        classification_progress: |index, _, _| {
+            assert!(index >= 2, "a blocked source reached MIME preparation");
+        },
+        ..PublicationChecks::default()
+    };
+    for mode in [RunMode::Check, RunMode::Create] {
+        CHECKS.set(0);
+        let request = RunRequest::from_absolute(
+            originals.to_vec(),
+            crate::OutputLocation::BesideSource,
+            mode,
+        )
+        .unwrap();
+        let mut events = ObservedItems::default();
+        let result = run_inner(
+            &request,
+            &RunControl::default(),
+            &mut events,
+            false,
+            &checks,
+        )
+        .unwrap();
+        assert_eq!(CHECKS.get(), 2);
+        assert_eq!(events.0, [2, 3]);
+        assert_eq!(result.counts().not_processed(), 2);
+        assert_eq!(result.counts().refused(), 0);
+        assert_eq!(result.result(), crate::RunResult::Failure);
+        let [refusal] = result.folder_refusals() else {
+            panic!("expected one directory refusal");
+        };
+        assert!(refusal.directory.ends_with("a-unsupported"));
+        assert_eq!(refusal.error.code(), ErrorCode::DestinationUnsupported);
+        assert_eq!(
+            refusal
+                .items
+                .iter()
+                .map(|item| item.index)
+                .collect::<Vec<_>>(),
+            [0, 1]
+        );
+        if mode == RunMode::Check {
+            assert_eq!(result.counts().planned(), 2);
+        } else {
+            assert_eq!(result.counts().created(), 1);
+            assert_eq!(result.counts().up_to_date(), 1);
+        }
+        assert!(!blocked.join("a.attachments-removed.eml").exists());
+        assert!(!blocked.join("b.attachments-removed.eml").exists());
+        assert_eq!(fs::read(&matching).unwrap(), EDIT_COPY);
+        assert_eq!(
+            fs::metadata(&matching).unwrap().modified().unwrap(),
+            modified
+        );
+    }
+}
+
+#[test]
+fn folder_unsupported_during_guard_rejects_all_writes_before_publication() {
+    let root = tempfile::tempdir().unwrap();
+    let changed = root.path().join("changed");
+    fs::create_dir(&changed).unwrap();
+    let originals = [root.path().join("a.eml"), changed.join("b.eml")];
+    for source in &originals {
+        fs::write(source, EDIT_INPUT).unwrap();
+    }
+    let mut request = RunRequest::from_absolute(
+        originals.to_vec(),
+        crate::OutputLocation::BesideSource,
+        RunMode::Check,
+    )
+    .unwrap();
+    let control = RunControl::default();
+    let (_, review) = check_review(&request, &control, &mut ObservedItems::default()).unwrap();
+    request.mode = RunMode::Create;
+    let checks = PublicationChecks {
+        unsupported_folder: Some(|directory| directory.requested_path().ends_with("changed")),
+        probe: |_, _| panic!("the guarded run must refuse before probing"),
+        ..PublicationChecks::default()
+    };
+    let GuardedRun::ReviewRequired(Some(failure)) = run_guarded(
+        &request,
+        &review.unwrap(),
+        &control,
+        &mut ObservedItems::default(),
+        &checks,
+    )
+    .unwrap() else {
+        panic!("an approved destination no longer supports publishing");
+    };
+    assert_eq!(failure.code(), ErrorCode::DestinationUnsupported);
+    assert!(
+        failure
+            .unsupported_save_folder_path()
+            .unwrap()
+            .ends_with("changed")
+    );
+    assert!(!root.path().join("a.attachments-removed.eml").exists());
+    assert!(!changed.join("b.attachments-removed.eml").exists());
+}
+
+#[test]
+fn folder_unsupported_uses_the_mirrors_closest_bound_parent() {
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("input");
+    let output = root.path().join("output");
+    let sources = [
+        input.join("unsupported/deeper/a.eml"),
+        input.join("supported/b.eml"),
+    ];
+    for source in &sources {
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(source, EDIT_INPUT).unwrap();
+    }
+    let unsupported = output.join("input/unsupported");
+    let supported = output.join("input/supported");
+    fs::create_dir_all(&unsupported).unwrap();
+    fs::create_dir_all(&supported).unwrap();
+    let request = RunRequest::from_absolute(
+        vec![input],
+        crate::OutputLocation::Directory(output),
+        RunMode::Create,
+    )
+    .unwrap();
+    let checks = PublicationChecks {
+        unsupported_folder: Some(|directory| directory.requested_path().ends_with("unsupported")),
+        ..PublicationChecks::default()
+    };
+    let result = run_inner(
+        &request,
+        &RunControl::default(),
+        &mut ObservedItems::default(),
+        false,
+        &checks,
+    )
+    .unwrap();
+    let [refusal] = result.folder_refusals() else {
+        panic!("expected one directory refusal");
+    };
+    assert!(refusal.directory.ends_with(Path::new("input/unsupported")));
+    assert_eq!(refusal.items.len(), 1);
+    assert!(
+        refusal.items[0]
+            .native
+            .ends_with("unsupported/deeper/a.eml")
+    );
+    assert!(!unsupported.join("deeper").exists());
+    assert_eq!(
+        fs::read(supported.join("b.attachments-removed.eml")).unwrap(),
+        EDIT_COPY
+    );
+    assert_eq!(result.counts().not_processed(), 1);
+    assert_eq!(result.counts().created(), 1);
+}
+
+#[test]
+fn folder_admission_interruption_does_not_stop_the_previous_email() {
+    thread_local! {
+        static STOP: std::cell::RefCell<Option<RunControl>> = const { std::cell::RefCell::new(None) };
+    }
+    let root = tempfile::tempdir().unwrap();
+    let stop = root.path().join("stop");
+    fs::create_dir(&stop).unwrap();
+    let originals = [root.path().join("a.eml"), stop.join("b.eml")];
+    for source in &originals {
+        fs::write(source, EDIT_INPUT).unwrap();
+    }
+    let request = RunRequest::from_absolute(
+        originals.to_vec(),
+        crate::OutputLocation::BesideSource,
+        RunMode::Check,
+    )
+    .unwrap();
+    let control = RunControl::default();
+    STOP.replace(Some(control.clone()));
+    let checks = PublicationChecks {
+        unsupported_folder: Some(|directory| {
+            if directory.requested_path().ends_with("stop") {
+                STOP.take().unwrap().request_stop();
+            }
+            false
+        }),
+        ..PublicationChecks::default()
+    };
+    let mut events = ObservedItems::default();
+    let result = run_inner(&request, &control, &mut events, false, &checks).unwrap();
+    assert!(result.interrupted());
+    assert!(events.0.is_empty());
+    assert_eq!(result.counts().not_processed(), 2);
+    assert_eq!(result.counts().canceled(), 0);
+}
+
 #[test]
 fn publication_checkpoint_reports_a_requested_stop_in_its_own_phase() {
     let control = RunControl::default();
@@ -502,7 +732,7 @@ fn mirrored_destinations_probe_once_per_filesystem_for_eligible_edits() {
     .unwrap();
     assert_eq!(sink.rejected, 2);
     assert_eq!(result.counts().created(), 3);
-    assert_eq!(result.counts().failed(), 2);
+    assert_eq!(result.counts().refused(), 2);
     PROBED.with_borrow(|observed| assert_eq!(observed.as_slice(), [0, 1]));
     assert_eq!(
         std::fs::read_dir(root.join(Path::new("out/inbox/refusing")))
@@ -763,7 +993,9 @@ fn check_admission_predicts_each_publication_capability() {
                 assert_eq!((error.code(), error.phase()), (code, ErrorPhase::Admission));
                 assert!(error.explanation().contains(wording));
                 assert_eq!(result.totals().plans, crate::catalog::PlanCounts::default());
-                assert_eq!(result.counts().failed(), 1);
+                let refused = usize::from(code == ErrorCode::DestinationUnsupported);
+                assert_eq!(result.counts().refused(), refused);
+                assert_eq!(result.counts().failed(), 1 - refused);
             }
             None => assert_eq!(result.counts().planned(), 1),
         }
@@ -1219,6 +1451,7 @@ fn save_folder_loss_after_qualification_preserves_final_create_receipts() {
             interrupted: false,
             run_error: None,
             additional_folder_loss: None,
+            folder_refusals: Vec::new(),
             delivery_failure: None,
         };
         let mut sink = Qualified(false);
@@ -1819,6 +2052,7 @@ fn item_terminal_observations_keep_interruption_and_prior_source_folder_loss() {
         interrupted: false,
         run_error: None,
         additional_folder_loss: None,
+        folder_refusals: Vec::new(),
         delivery_failure: None,
     };
     let mut outcome = new_outcome();
@@ -1891,6 +2125,7 @@ fn no_change_never_reaches_destination_admission_inspection_or_writes() {
         probe: |_, _| panic!("publication probe"),
         mount_access: |_| panic!("mount access probe"),
         capability: |_| panic!("read-only capability probe"),
+        unsupported_folder: None,
         entry_creation_access: |_, _| panic!("creation access check"),
     };
     for mode in [RunMode::Check, RunMode::Create] {
@@ -2238,6 +2473,73 @@ fn guarded_cohort_rejects_late_edits_before_probe_or_binding() {
             BINDINGS.set(0);
         }
     }
+}
+
+#[test]
+fn continue_skips_counting_only_unchanged_copies_published_by_the_batch() {
+    #[derive(Default)]
+    struct Skipped(usize);
+    impl EventSink for Skipped {
+        fn emit(&mut self, event: Event<'_>) -> std::io::Result<()> {
+            if let Event::Start(start) = event {
+                self.0 = start.skipped.reserved_name;
+            }
+            Ok(())
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path();
+    for name in ["01.eml", "02.eml"] {
+        fs::write(input.join(name), EDIT_INPUT).unwrap();
+    }
+    fs::write(input.join("old.attachments-removed.eml"), EDIT_COPY).unwrap();
+    let request = RunRequest::from_absolute(
+        vec![input.to_owned()],
+        crate::OutputLocation::BesideSource,
+        RunMode::Create,
+    )
+    .unwrap();
+    let control = RunControl::default();
+    let GuardedRun::Executed(execution) = run_reviewed(
+        &request,
+        &approved(&request),
+        &control,
+        &mut ReviewSink {
+            stop_after_copy: Some(&control),
+            events: 0,
+        },
+    )
+    .unwrap() else {
+        panic!("initial approval should execute");
+    };
+    let (stopped, approval) = *execution;
+    assert!(stopped.interrupted());
+    assert_eq!(stopped.counts().created(), 1);
+    let mut skipped = Skipped::default();
+    let GuardedRun::Executed(execution) =
+        run_reviewed(&request, &approval, &RunControl::default(), &mut skipped).unwrap()
+    else {
+        panic!("continuation should execute");
+    };
+    let (continued, approval) = *execution;
+    assert_eq!(skipped.0, 1, "the one copy that predated this batch");
+    assert_eq!(continued.counts().created(), 1);
+    assert_eq!(continued.counts().up_to_date(), 1);
+
+    let own = input.join("01.attachments-removed.eml");
+    fs::rename(&own, input.join("moved.attachments-removed.eml")).unwrap();
+    fs::write(&own, EDIT_COPY).unwrap();
+    let GuardedRun::Executed(execution) =
+        run_reviewed(&request, &approval, &RunControl::default(), &mut skipped).unwrap()
+    else {
+        panic!("both destinations still have the expected bytes");
+    };
+    assert_eq!(
+        skipped.0, 3,
+        "the pre-existing, renamed and replacement entries"
+    );
+    assert_eq!(execution.0.counts().up_to_date(), 2);
 }
 
 #[test]

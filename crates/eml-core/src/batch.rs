@@ -142,7 +142,9 @@ pub struct Batch<C = ()> {
     pub pending: Option<Kind>,
     sequence: u64,
     control: Option<RunControl>,
+    rechecking_count: Option<usize>,
     saved_copies: std::collections::BTreeMap<PathBuf, crate::SettledItem>,
+    published_copies: Option<crate::published_copies::PublishedCopies>,
     revision: u64,
     working_directory: Option<PathBuf>,
     completed_runs: Vec<RecordedRun<C>>,
@@ -179,7 +181,9 @@ impl<C> Batch<C> {
             pending: Some(Kind::Check),
             sequence: 0,
             control: None,
+            rechecking_count: None,
             saved_copies: std::collections::BTreeMap::new(),
+            published_copies: None,
             revision: 0,
             working_directory: Some(request.working_directory),
             completed_runs: Vec::new(),
@@ -263,7 +267,14 @@ impl<C> Batch<C> {
                 .as_ref()
                 .expect("started batch has control")
                 .clone(),
-            approval,
+            approval: approval.map(|mut approval| {
+                if let Some(history) = &self.published_copies
+                    && !approval.published_copies.same_batch(history)
+                {
+                    Arc::make_mut(&mut approval).published_copies = history.clone();
+                }
+                approval
+            }),
             report_kind: self.report_kind(kind),
             report_ordinal: self.next_report_ordinal(),
         });
@@ -561,6 +572,7 @@ impl<C> Batch<C> {
         self.previous_create = None;
         self.previous_check = None;
         self.saved_copies.clear();
+        self.published_copies = None;
         self.completed_runs.clear();
         self.recorded_bytes = 0;
         self.report_exhausted = false;
@@ -570,6 +582,7 @@ impl<C> Batch<C> {
     pub fn change_destination(&mut self, destination: Option<PathBuf>) -> Option<Effect> {
         self.destination = destination;
         self.saved_copies.clear();
+        self.published_copies = None;
         self.retain_check_capture();
         self.recheck()
     }
@@ -610,6 +623,11 @@ impl<C> Batch<C> {
             return None;
         }
         let kind = self.pending.take()?;
+        self.rechecking_count = if kind == Kind::Create && self.approval().is_some() {
+            self.with_copy_observations(|start, _| start.map(|start| start.email_count))
+        } else {
+            None
+        };
         self.touch();
         self.sequence = self
             .sequence
@@ -634,8 +652,6 @@ impl<C> Batch<C> {
                 if self.create.is_some() {
                     self.previous_create = self.create.take();
                 }
-                self.review_changed = false;
-                self.rejection = None;
                 self.create = slot;
             }
         }
@@ -677,6 +693,7 @@ impl<C> Batch<C> {
         self.touch();
         self.active = None;
         self.control = None;
+        self.rechecking_count = None;
         self.retain_run(kind, generation, &completion);
         let before_inventory = completion
             .report
@@ -709,6 +726,11 @@ impl<C> Batch<C> {
             }
         }
         if kind == Kind::Create && (!self.guarded || !before_inventory) {
+            self.review_changed = false;
+            self.rejection = None;
+            if let Some(approval) = &completion.approval {
+                self.published_copies = Some(approval.published_copies.clone());
+            }
             completion.report.with_report(|report| {
                 for item in report.items() {
                     if self.saved_copies.len() >= crate::MAX_COLLECTED_ITEMS {
@@ -740,6 +762,56 @@ impl<C> Batch<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn continue_ticket_keeps_the_batch_history_across_a_fresh_check() {
+        struct Sink;
+        impl crate::EventSink for Sink {
+            fn emit(&mut self, _: crate::Event<'_>) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("a.eml");
+        std::fs::write(
+            &source,
+            include_bytes!("../../../tests/contract/mime/inputs/01-gmail-attachment.eml"),
+        )
+        .unwrap();
+        let mut batch = Batch::<()>::default();
+        batch.replace_inputs(vec![source]);
+        let history = crate::published_copies::PublishedCopies::default();
+        batch.published_copies = Some(history.clone());
+        let (kind, generation, ticket) = batch.begin().unwrap();
+        let ticket = ticket.unwrap();
+        let (_, new_approval) =
+            crate::check_review(&ticket.request, &ticket.control, &mut Sink).unwrap();
+        let new_approval = new_approval.unwrap();
+        assert!(!new_approval.published_copies.same_batch(&history));
+        batch.settle(
+            kind,
+            generation,
+            Completion {
+                state: RunState::Completed,
+                failure: None,
+                report: RunRecordHandle::default(),
+                capture: Capture::Unavailable,
+                approval: Some(Arc::new(new_approval)),
+            },
+            false,
+        );
+        batch.remove();
+        let (_, _, ticket) = batch.begin().unwrap();
+        assert!(
+            ticket
+                .unwrap()
+                .approval
+                .unwrap()
+                .published_copies
+                .same_batch(&history)
+        );
+    }
 
     #[test]
     fn pending_create_after_a_settled_check_is_not_ready() {

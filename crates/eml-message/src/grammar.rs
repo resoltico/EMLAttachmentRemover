@@ -1,5 +1,5 @@
 //! MIME control grammar; shared immutable syntax, never policy eligibility.
-use crate::{PreparationError, Refusal, error};
+use crate::{MimeBound, PreparationError, Refusal, error};
 use base64::Engine;
 use std::collections::BTreeMap;
 
@@ -18,12 +18,6 @@ fn malformed() -> PreparationError {
     error(
         Refusal::Malformed,
         "Invalid interpreted MIME control grammar",
-    )
-}
-fn limit() -> PreparationError {
-    error(
-        Refusal::LimitExceeded,
-        "MIME control resource limit exceeded",
     )
 }
 fn token(byte: u8) -> bool {
@@ -52,8 +46,8 @@ fn comment(value: &[u8]) -> Result<&[u8], PreparationError> {
             }
             b'(' => {
                 depth += 1;
-                if depth > 32 {
-                    return Err(limit());
+                if depth > MimeBound::CommentNesting.max() {
+                    return Err(MimeBound::CommentNesting.refused());
                 }
             }
             b')' => {
@@ -117,8 +111,8 @@ pub(crate) fn structured(
 ) -> Result<Structured, PreparationError> {
     let mut cursor = 0;
     let first = read_token(value, &mut cursor)?;
-    if media && first.len() > 127 {
-        return Err(limit());
+    if media && first.len() > MimeBound::MediaTokenBytes.max() {
+        return Err(MimeBound::MediaTokenBytes.refused());
     }
     let primary = if media {
         cfws(value, &mut cursor)?;
@@ -127,8 +121,8 @@ pub(crate) fn structured(
         }
         cursor += 1;
         let second = read_token(value, &mut cursor)?;
-        if second.len() > 127 {
-            return Err(limit());
+        if second.len() > MimeBound::MediaTokenBytes.max() {
+            return Err(MimeBound::MediaTokenBytes.refused());
         }
         format!(
             "{}/{}",
@@ -146,10 +140,13 @@ pub(crate) fn structured(
     let mut trailing = &value[cursor..];
     while let Some((_, rest)) = trailing.split_first() {
         let (piece, next) = rest.split_at(parameter_end(rest)?);
-        *parameter_total = parameter_total.checked_add(1).ok_or_else(limit)?;
-        if parameters.len() >= 256 || *parameter_total > 32_768 {
-            return Err(limit());
+        if parameters.len() >= MimeBound::Parameters.max() {
+            return Err(MimeBound::Parameters.refused());
         }
+        if *parameter_total >= MimeBound::TotalParameters.max() {
+            return Err(MimeBound::TotalParameters.refused());
+        }
+        *parameter_total += 1;
         parameters.push(parameter(piece));
         trailing = next;
     }
@@ -171,8 +168,8 @@ fn parameter_end(value: &[u8]) -> Result<usize, PreparationError> {
             b'"' if comments == 0 => quote = !quote,
             b'(' if !quote => {
                 comments += 1;
-                if comments > 32 {
-                    return Err(limit());
+                if comments > MimeBound::CommentNesting.max() {
+                    return Err(MimeBound::CommentNesting.refused());
                 }
             }
             b')' if !quote && comments > 0 => comments -= 1,
@@ -441,12 +438,9 @@ fn parameter_form(suffix: &[u8]) -> Result<Option<(Form, usize, bool)>, Preparat
         }
         let mut index = 0usize;
         for digit in digits {
-            index = index
-                .checked_mul(10)
-                .and_then(|n| n.checked_add((digit - b'0') as usize))
-                .ok_or_else(limit)?;
-            if index >= 128 {
-                return Err(limit());
+            index = index * 10 + usize::from(digit - b'0');
+            if index > MimeBound::ContinuationIndex.max() {
+                return Err(MimeBound::ContinuationIndex.refused());
             }
         }
         (Form::Continuation, index, starred)
@@ -464,13 +458,14 @@ pub(crate) fn transfer(value: &[u8]) -> Result<String, PreparationError> {
     Ok(parsed.primary)
 }
 fn encoded_word(tail: &[u8]) -> Option<(usize, String)> {
-    // RFC 2047 words have a 75-byte maximum. Bounded lookahead prevents
-    // repeated malformed prefixes from rescanning an entire long filename.
-    let tail = &tail[..tail.len().min(75)];
-    if !tail.starts_with(b"=?") {
-        return None;
-    }
-    let charset_end = tail[2..].iter().position(|byte| *byte == b'?')? + 2;
+    // Some clients use overlength encoded words in filename parameters.
+    // Bound the charset probe and stop the payload scan at the first '?',
+    // so a malformed word cannot scan over later encoded-word prefixes.
+    let prefix = tail.strip_prefix(b"=?")?;
+    let charset_end = prefix[..prefix.len().min(75)]
+        .iter()
+        .position(|byte| *byte == b'?')?
+        + 2;
     if charset_end == 2 || !tail[2..charset_end].iter().all(|byte| token(*byte)) {
         return None;
     }
@@ -479,7 +474,10 @@ fn encoded_word(tail: &[u8]) -> Option<(usize, String)> {
         return None;
     }
     let content = charset_end + 3;
-    let end = tail[content..].windows(2).position(|pair| pair == b"?=")? + content;
+    let end = memchr::memchr(b'?', &tail[content..])? + content;
+    if tail.get(end + 1) != Some(&b'=') {
+        return None;
+    }
     let payload = &tail[content..end];
     if payload.is_empty()
         || payload
@@ -635,7 +633,9 @@ fn media_tokens_enforce_inclusive_bounds() {
         assert!(matches!(
             structured(value.as_bytes(), true, &mut 0),
             Err(PreparationError::Refused {
-                kind: Refusal::LimitExceeded,
+                kind: Refusal::LimitExceeded(crate::AdmissionLimit::Source(
+                    MimeBound::MediaTokenBytes
+                )),
                 ..
             })
         ));
@@ -693,7 +693,7 @@ fn parameter_comment_scan_accepts_exactly_the_nesting_limit() {
     assert!(matches!(
         parameter_end(nested(33).as_bytes()),
         Err(PreparationError::Refused {
-            kind: Refusal::LimitExceeded,
+            kind: Refusal::LimitExceeded(crate::AdmissionLimit::Source(MimeBound::CommentNesting)),
             ..
         })
     ));

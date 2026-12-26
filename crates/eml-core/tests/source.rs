@@ -2,7 +2,8 @@
 #![cfg(any(unix, windows))]
 use eml_core::fs::{BoundFile, BoundFileError};
 use eml_core::{
-    ErrorCode, ErrorPhase, MAX_MESSAGE_BYTES, RunControl, SourcePreparationError, prepare_source,
+    AdmissionLimit, ErrorCode, ErrorPhase, MimeBound, RunControl, SourcePreparationError,
+    prepare_source,
 };
 use std::{
     fs,
@@ -142,11 +143,13 @@ fn immutable_prepared_bytes_do_not_claim_permanent_source_stability() {
 }
 #[test]
 fn actual_eof_at_raw_limit_is_admitted_but_one_byte_more_is_refused() {
+    let max = 256 * 1024 * 1024;
+    assert_eq!(MimeBound::MessageBytes.max(), max);
     for extra in [0, 1] {
         let root = root();
         let path = root.path().join("source.eml");
         let mut writer = fs::File::create_new(&path).unwrap();
-        writer.set_len((MAX_MESSAGE_BYTES + extra) as u64).unwrap();
+        writer.set_len((max + extra) as u64).unwrap();
         let header = b"Content-Type: text/plain\r\n\r\n";
         writer.write_all(header).unwrap();
         drop(writer);
@@ -157,17 +160,23 @@ fn actual_eof_at_raw_limit_is_admitted_but_one_byte_more_is_refused() {
             let eml_core::SourcePreparation::NoChange(facts) = result.unwrap() else {
                 panic!("expected no change")
             };
-            assert_eq!(facts.source_bytes, MAX_MESSAGE_BYTES as u64);
+            assert_eq!(facts.source_bytes, max as u64);
             assert_eq!(facts.retention, eml_core::Retention::default());
         } else {
             let error = failure(result);
             assert_eq!(error.code(), ErrorCode::LimitExceeded);
             assert_eq!(error.phase(), ErrorPhase::Prepare);
+            assert!(matches!(
+                error,
+                SourcePreparationError::Preparation(eml_core::PreparationError::Refused {
+                    kind: eml_core::Refusal::LimitExceeded(AdmissionLimit::Source(
+                        MimeBound::MessageBytes
+                    )),
+                    ..
+                })
+            ));
         }
-        assert_eq!(
-            fs::metadata(&path).unwrap().len(),
-            (MAX_MESSAGE_BYTES + extra) as u64
-        );
+        assert_eq!(fs::metadata(&path).unwrap().len(), (max + extra) as u64);
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
         root.close().unwrap();
     }

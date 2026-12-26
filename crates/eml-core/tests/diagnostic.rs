@@ -1,5 +1,5 @@
 //! Expectations come from the hand-reviewed protocol contract, not enum output.
-use eml_core::{ErrorCode, ErrorPhase, PreparationError, Refusal};
+use eml_core::{AdmissionLimit, ErrorCode, ErrorPhase, MimeBound, PreparationError, Refusal};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[test]
@@ -49,7 +49,10 @@ fn every_code_and_allowed_or_disallowed_phase_matches_the_contract_table() {
 fn preparation_classification_is_exhaustive_and_preserves_domain_diagnostics() {
     for (kind, expected) in [
         (Refusal::Malformed, ErrorCode::Malformed),
-        (Refusal::LimitExceeded, ErrorCode::LimitExceeded),
+        (
+            Refusal::LimitExceeded(AdmissionLimit::Source(MimeBound::Parts)),
+            ErrorCode::LimitExceeded,
+        ),
         (Refusal::Internal, ErrorCode::Internal),
     ] {
         let error = PreparationError::Refused {

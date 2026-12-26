@@ -166,7 +166,8 @@ fn report_uses_current_protocol_from_real_core() {
         assert_eq!(summary.counts.created, u32::from(!existing));
         assert_eq!(summary.counts.verified, u32::from(existing));
         assert_eq!(summary.counts.no_change, 1);
-        assert_eq!(summary.counts.failed, 1);
+        assert_eq!(summary.counts.refused, 1);
+        assert_eq!(summary.counts.failed, 0);
         assert_eq!(summary.counts.not_processed, 0);
         assert_eq!(summary.result, records::ResultValue::Failure);
         assert!(summary.collection_complete);

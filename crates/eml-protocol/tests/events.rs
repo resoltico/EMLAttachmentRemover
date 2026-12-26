@@ -76,6 +76,7 @@ fn replaced_destination_mirror_reports_a_wire_address_error_without_a_publicatio
             "phase": "address",
             "detail": "Destination parent differs from its planned binding",
             "section": null,
+            "limit": null,
         })
     );
     assert_eq!(events[2]["publication"]["state"], "not_published");

@@ -12,13 +12,35 @@ use std::{
 #[derive(Default)]
 struct Scope {
     targets: Vec<usize>,
-    ids: BTreeMap<Vec<u8>, Vec<usize>>,
-    locations: BTreeMap<Vec<u8>, Vec<usize>>,
+    ids: BTreeMap<Vec<u8>, Targets>,
+    locations: BTreeMap<Vec<u8>, Targets>,
     path_tails: BTreeMap<Vec<u8>, Vec<usize>>,
-    verbatim: Option<(AhoCorasick, Vec<Vec<u8>>)>,
+    verbatim: Option<(AhoCorasick, Vec<Option<Vec<u8>>>)>,
     longest: usize,
     #[cfg(test)]
     work: std::cell::Cell<usize>,
+}
+
+#[derive(Default)]
+struct Targets {
+    entities: Vec<usize>,
+    reported_possible: bool,
+}
+
+impl Targets {
+    fn possible(&mut self, found: &mut Vec<(usize, Reference)>) {
+        if !std::mem::replace(&mut self.reported_possible, true) {
+            found.extend(self.entities.iter().map(|&id| (id, Reference::Possible)));
+        }
+    }
+
+    fn confirmed(self, found: &mut Vec<(usize, Reference)>) {
+        found.extend(
+            self.entities
+                .into_iter()
+                .map(|id| (id, Reference::Confirmed)),
+        );
+    }
 }
 
 impl Scope {
@@ -28,6 +50,7 @@ impl Scope {
             self.ids
                 .entry(value.to_ascii_lowercase())
                 .or_default()
+                .entities
                 .push(id);
         }
         if let Some(value) = entity
@@ -36,7 +59,11 @@ impl Scope {
             .filter(|value| !value.is_empty())
         {
             self.longest = self.longest.max(value.len());
-            self.locations.entry(value.clone()).or_default().push(id);
+            self.locations
+                .entry(value.clone())
+                .or_default()
+                .entities
+                .push(id);
             let tail = path_tail(value).unwrap_or(value);
             self.path_tails.entry(tail.to_vec()).or_default().push(id);
         }
@@ -56,7 +83,7 @@ impl Scope {
         let Ok(matcher) = AhoCorasick::new(&patterns) else {
             return false;
         };
-        self.verbatim = Some((matcher, patterns));
+        self.verbatim = Some((matcher, patterns.into_iter().map(Some).collect()));
         true
     }
 
@@ -64,10 +91,10 @@ impl Scope {
         &mut self,
         bytes: &[u8],
         resolve_tails: bool,
-        found: &mut Vec<usize>,
+        found: &mut Vec<(usize, Reference)>,
         control: &RunControl,
     ) -> Result<bool, PreparationError> {
-        if let Some((matcher, patterns)) = &self.verbatim {
+        if let Some((matcher, patterns)) = &mut self.verbatim {
             // Search overlapping windows so cancellation is bounded even when
             // a page contains no matches. Cap reporting work and conservatively
             // keep resources if a dense set of overlapping URLs exceeds it.
@@ -90,11 +117,12 @@ impl Scope {
                         // result may still start in this window.
                         continue;
                     }
-                    if let Some(mut entities) = self
-                        .locations
-                        .remove(patterns[matched.pattern().as_usize()].as_slice())
-                    {
-                        found.append(&mut entities);
+                    if let Some(pattern) = patterns[matched.pattern().as_usize()].take() {
+                        #[cfg(test)]
+                        self.work.set(self.work.get() + pattern.len());
+                        if let Some(targets) = self.locations.get_mut(&pattern) {
+                            targets.possible(found);
+                        }
                     }
                 }
             }
@@ -159,7 +187,7 @@ fn prefixed(bytes: &[u8], prefix: &[u8]) -> bool {
 struct Scanner<'a, 'b> {
     bytes: &'a [u8],
     scope: &'b mut Scope,
-    found: &'b mut Vec<usize>,
+    found: &'b mut Vec<(usize, Reference)>,
     resolve_tails: bool,
     control: &'b RunControl,
 }
@@ -194,7 +222,12 @@ impl Scanner<'_, '_> {
         Ok(offset)
     }
 
-    fn cid(&mut self, start: usize, limit: usize) -> Result<usize, PreparationError> {
+    fn cid(
+        &mut self,
+        start: usize,
+        limit: usize,
+        property_value: bool,
+    ) -> Result<usize, PreparationError> {
         let mut tail = start + 4;
         if tail < limit && self.bytes.get(tail) == Some(&b'<') {
             tail += 1;
@@ -203,8 +236,12 @@ impl Scanner<'_, '_> {
         // A percent-encoded token can occupy up to three bytes per ID octet.
         if end - tail <= self.scope.longest.saturating_mul(3) {
             let normalized = percent_decode(&self.bytes[tail..end]);
-            if let Some(mut entities) = self.scope.ids.remove(&normalized) {
-                self.found.append(&mut entities);
+            if property_value {
+                if let Some(targets) = self.scope.ids.remove(&normalized) {
+                    targets.confirmed(self.found);
+                }
+            } else if let Some(targets) = self.scope.ids.get_mut(&normalized) {
+                targets.possible(self.found);
             }
         }
         Ok(end)
@@ -213,14 +250,15 @@ impl Scanner<'_, '_> {
     fn location(&mut self, value: &[u8]) {
         let value = value.trim_ascii();
         if value.len() <= self.scope.longest
-            && let Some(mut entities) = self.scope.locations.remove(value)
+            && let Some(targets) = self.scope.locations.remove(value)
         {
-            self.found.append(&mut entities);
+            targets.confirmed(self.found);
         }
         if self.resolve_tails {
             let tail = path_tail(value).unwrap_or(value);
-            if let Some(mut entities) = self.scope.path_tails.remove(tail) {
-                self.found.append(&mut entities);
+            if let Some(entities) = self.scope.path_tails.remove(tail) {
+                self.found
+                    .extend(entities.into_iter().map(|id| (id, Reference::Possible)));
             }
         }
     }
@@ -252,7 +290,7 @@ impl Scanner<'_, '_> {
         while index < end {
             let position = self.find_in(index, end, |byte| matches!(byte, b'c' | b'C'))?;
             index = if prefixed(&self.bytes[position..end], b"cid:") {
-                self.cid(position, end)?
+                self.cid(position, end, true)?
             } else {
                 position + 1
             };
@@ -272,7 +310,7 @@ impl Scanner<'_, '_> {
             self.scope.work.set(self.scope.work.get() + 1);
             let tail = &self.bytes[index..];
             if prefixed(tail, b"cid:") {
-                index = self.cid(index, self.bytes.len())?;
+                index = self.cid(index, self.bytes.len(), false)?;
                 continue;
             }
             let separated = index == 0
@@ -469,7 +507,7 @@ fn scan_entity(
     entity: &Entity,
     scope: &mut Scope,
     resolve_tails: bool,
-    found: &mut Vec<usize>,
+    found: &mut Vec<(usize, Reference)>,
     control: &RunControl,
 ) -> Result<bool, PreparationError> {
     let raw = &input[entity.payload.clone()];
@@ -495,15 +533,29 @@ fn html_or_css(entity: &Entity) -> bool {
     matches!(entity.media.as_str(), "text/html" | "text/css")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Reference {
+    Absent,
+    Possible,
+    Confirmed,
+}
+
+impl Reference {
+    pub(crate) fn may_be_used(self) -> bool {
+        self != Self::Absent
+    }
+}
+
 pub(crate) fn resolve(
     input: &[u8],
     tree: &Tree,
     initial: &[bool],
     control: &RunControl,
-) -> Result<Vec<bool>, PreparationError> {
+) -> Result<Vec<Reference>, PreparationError> {
     let size = tree.nodes.len();
     let mut scopes = BTreeMap::<usize, Scope>::new();
-    let mut queue = VecDeque::new();
+    let mut confirmed = VecDeque::new();
+    let mut possible = VecDeque::new();
     let mut inherited_base = vec![false; size];
     for (id, entity) in tree.nodes.iter().enumerate() {
         control.checkpoint()?;
@@ -516,20 +568,26 @@ pub(crate) fn resolve(
                 tree.nodes[parent].scope == entity.scope && inherited_base[parent]
             });
         if initial[id] && html_or_css(entity) {
-            queue.push_back(id);
+            confirmed.push_back(id);
         }
     }
-    let mut referenced = vec![false; size];
+    let mut referenced = vec![Reference::Absent; size];
     for scope in scopes.values_mut() {
         if !scope.build_verbatim() {
             for id in scope.targets.drain(..) {
-                referenced[id] = true;
+                referenced[id] = Reference::Possible;
             }
         }
     }
     let mut scanned = vec![false; size];
     let mut found = Vec::new();
-    while let Some(id) = queue.pop_front() {
+    // Scan confirmed paths first. A stylesheet reached only through a
+    // possible link cannot confirm anything it points to.
+    while let Some((id, evidence)) = confirmed
+        .pop_front()
+        .map(|id| (id, Reference::Confirmed))
+        .or_else(|| possible.pop_front().map(|id| (id, Reference::Possible)))
+    {
         control.checkpoint()?;
         if std::mem::replace(&mut scanned[id], true) {
             continue;
@@ -546,14 +604,21 @@ pub(crate) fn resolve(
             || entity.has_field("content-base");
         if !scan_entity(input, entity, scope, base, &mut found, control)? {
             for target in scope.targets.drain(..) {
-                referenced[target] = true;
+                if referenced[target] == Reference::Absent {
+                    referenced[target] = Reference::Possible;
+                }
             }
         }
-        for target in found.drain(..) {
-            if !std::mem::replace(&mut referenced[target], true)
-                && tree.nodes[target].media == "text/css"
-            {
-                queue.push_back(target);
+        for (target, observed) in found.drain(..) {
+            let previous = referenced[target];
+            let next = previous.max(observed.min(evidence));
+            referenced[target] = next;
+            if next > previous && tree.nodes[target].media == "text/css" {
+                match next {
+                    Reference::Confirmed => confirmed.push_back(target),
+                    Reference::Possible => possible.push_back(target),
+                    Reference::Absent => (),
+                }
             }
         }
     }
@@ -588,6 +653,55 @@ mod tests {
     }
 
     #[test]
+    fn a_stylesheet_mentioned_in_prose_cannot_confirm_its_references() {
+        let message = concat!(
+            "Content-Type: multipart/related; boundary=X\r\n\r\n",
+            "--X\r\nContent-Type: text/html\r\n\r\n<p>/theme.css</p>\r\n",
+            "--X\r\nContent-Type: text/css; name=theme.css\r\nContent-Location: /theme.css\r\n\r\n",
+            ".item{background:url(cid:file@example.test)}\r\n",
+            "--X\r\nContent-Type: application/pdf; name=file.pdf\r\nContent-ID: <file@example.test>\r\n\r\nfile\r\n--X--\r\n",
+        );
+        let control = RunControl::default();
+        for (markup, expected) in [
+            ("<p>/theme.css</p>", crate::RemovalReason::UnreferencedFile),
+            (
+                "<link href='/theme.css'>",
+                crate::RemovalReason::ReferencedNotShown,
+            ),
+        ] {
+            let input = message.replace("<p>/theme.css</p>", markup);
+            let tree = tree::parse(input.as_bytes(), &control).unwrap();
+            let result = policy::classify(input.as_bytes(), &tree, &control).unwrap();
+            assert_eq!(result.removed.len(), 1);
+            assert_eq!(result.removed[0].reason, expected);
+        }
+    }
+
+    #[test]
+    fn overlapping_verbatim_hits_only_lookup_each_location_once() {
+        let mut scope = Scope::default();
+        let location = vec![b'/'; 512];
+        scope.longest = location.len();
+        scope.locations.insert(
+            location,
+            Targets {
+                entities: vec![0],
+                ..Targets::default()
+            },
+        );
+        assert!(scope.build_verbatim());
+        let body = vec![b'/'; PREPARATION_CHUNK_BYTES];
+        let mut found = Vec::new();
+        assert!(
+            scope
+                .scan(&body, false, &mut found, &RunControl::default())
+                .unwrap()
+        );
+        assert_eq!(found, [(0, Reference::Possible)]);
+        assert!(scope.work.get() <= 2 * body.len() + 512);
+    }
+
+    #[test]
     fn location_and_cid_matching_work_grows_with_input_and_index_bytes() {
         let mut scope = Scope::default();
         let mut index_bytes = 0;
@@ -595,7 +709,13 @@ mod tests {
             let value = format!("/asset/{id:04}.png").into_bytes();
             index_bytes += value.len();
             scope.longest = scope.longest.max(value.len());
-            scope.locations.insert(value, vec![id]);
+            scope.locations.insert(
+                value,
+                Targets {
+                    entities: vec![id],
+                    ..Targets::default()
+                },
+            );
         }
         assert!(scope.build_verbatim());
         let mut html = vec![b'x'; 1024 * 1024];
@@ -608,7 +728,10 @@ mod tests {
                 .scan(&html, false, &mut found, &RunControl::default())
                 .unwrap()
         );
-        assert_eq!(found, [8032]);
+        assert_eq!(
+            found,
+            [(8032, Reference::Possible), (8032, Reference::Confirmed)]
+        );
         assert!(scope.work.get() <= 2 * (html.len() + index_bytes));
     }
 }

@@ -25,9 +25,10 @@ operational paths. [Input and execution limits](architecture.md#execution)
 ## Events
 
 The CLI streams one `start`, item records with their detail when requested,
-optional residual-file observations and a terminal `summary`. A saved desktop
-batch prepends `batch` and concatenates the complete observed run streams in
-order. The `batch.runs` count equals the number of complete streams. Every
+optional residual-file observations, optional save-folder refusal groups and a
+terminal `summary`. A saved desktop batch prepends `batch` and concatenates the
+complete observed run streams in order. The `batch.runs` count equals the number
+of complete streams. Every
 `start.run` has a `kind` of `check`, `create` or `continue` and a one-based
 `ordinal`. A standalone CLI run has ordinal one.
 
@@ -39,6 +40,8 @@ order. The `batch.runs` count equals the number of complete streams. Every
 | `removal_detail` | `index`, `offset`, `part` |
 | `kept_detail` | `index`, `offset`, `part` |
 | `residue` | `directory`, `count`, `paths` |
+| `folder_refusal` | `ordinal`, `directory`, `error`, `count` |
+| `folder_refused_source` | `ordinal`, `index`, `source` |
 | `summary` | `counts`, `interrupted`, `collection_complete`, `run_error`, `additional_folder_loss`, `result` |
 
 | `outcome` | Additional item fields |
@@ -53,7 +56,9 @@ order. The `batch.runs` count equals the number of complete streams. Every
 Candidate facts include `source_bytes`, `copy_bytes`, signed `size_change_bytes`
 (copy minus source), `removal_count`, `removed_bytes`, `omitted_removals`,
 `removed`, `stripped_fields`, `note` and kept facts. The note reports `entries`
-and `bytes`. Kept facts are `kept_count`, `omitted_kept`, `kept` and
+and `bytes`. Removal reasons are `attachment`, `unreferenced_file` and
+`referenced_not_shown`. The last reason identifies a removed part whose
+reference remains because a mail client can't show the part there. Kept facts are `kept_count`, `omitted_kept`, `kept` and
 `attachments_kept`. `removed_bytes` measures entity spans independently of the
 copy size change. A copy can grow because of its removal note. Parts carry a
 source section path, content type, filename, encoded length and reason. Removed
@@ -69,10 +74,24 @@ when bounded detail is exhausted. Aggregate counts remain exact. A residue
 record gives the count observed for a planned directory and up to 64 paths with
 byte lengths. Residue is reported without deleting it.
 
+When a save directory cannot safely publish copies, one `folder_refusal`
+record reports its path and `DESTINATION_UNSUPPORTED` admission diagnostic.
+Each group has a one-based `ordinal` within the run and is followed by exactly
+`count` `folder_refused_source` records with that ordinal. Each group has at
+least one source. The record gives each source's original discovery index and
+path. These positions have
+no `item` record and count toward `not_processed`. Groups follow any item,
+detail and residue records, so their indices can precede settled item indices.
+Any folder refusal makes the summary result `failure` or `interrupted`.
+
 `skipped` contains `hidden`, `link`, `reserved_name` and `other_extension` from
-walked directories. `counts` includes `created`, `verified`, `planned`,
-`no_change`, `failed`, `stopped`, `uncertain` and `not_processed`. Refusals count
-toward `failed`. An item index identifies a discovered source and can have gaps.
+walked directories. During Continue, `reserved_name` excludes unchanged
+entries the batch published at those destinations. `counts` includes
+`created`, `verified`, `planned`,
+`no_change`, `refused`, `failed`, `stopped`, `uncertain` and `not_processed`.
+Each count matches the corresponding item outcome. `not_processed` also counts
+discovered positions without an item record. An item index identifies a
+discovered source and can have gaps.
 `no_change` is successful and has no destination or publication fields.
 
 Publication and existing-copy receipts retain independent identity, address,
@@ -108,6 +127,17 @@ diagnostic. The table below defines the allowed pairs. The owned record
 decoder checks record structure and preserves the code string. Applications
 validating diagnostic pairs can use the core code and phase declarations.
 
+Every error object has a `limit` field. It is null for errors other than
+`LIMIT_EXCEEDED`. For that code it contains `{kind, max}` with the inclusive
+maximum. Source limit kinds are `message_bytes`, `parts`, `nesting`,
+`header_bytes`, `total_header_bytes`, `header_fields`, `total_header_fields`,
+`comment_nesting`, `media_token_bytes`, `parameters`, `total_parameters`
+and `continuation_index`. The `total_` limits count across the message.
+For `copy_growth`, the source fit but the copy would
+exceed an inspection limit, and `max` is the maximum of the bound the copy hit.
+The [MIME preparation bounds](../crates/eml-message/src/admission.rs) define
+their units and values.
+
 <!-- error-vocabulary:start -->
 | Code | Allowed phases |
 |---|---|
@@ -141,8 +171,7 @@ validating diagnostic pairs can use the core code and phase declarations.
 <!-- error-vocabulary:end -->
 
 `MAILBOX_FILE` refuses an mbox envelope containing several messages before writing.
-A single message with a From envelope remains supported. Removal reasons are
-`attachment` and `unreferenced_file`. See the [MIME policy](mime.md).
+A single message with a From envelope remains supported. See the [MIME policy](mime.md).
 
 On Unix, `SIGINT`, `SIGTERM` and `SIGHUP` request a stop. A second delivered
 termination request exits immediately with status 130.

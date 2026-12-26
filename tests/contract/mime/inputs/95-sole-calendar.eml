@@ -1,0 +1,13 @@
+From: a@example.org
+Subject: c
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="m"
+
+--m
+Content-Type: text/calendar; method=REQUEST; name="invite.ics"
+Content-Disposition: attachment; filename="invite.ics"
+
+BEGIN:VCALENDAR
+END:VCALENDAR
+
+--m--

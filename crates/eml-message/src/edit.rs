@@ -1,7 +1,7 @@
 //! Source-bound MIME editing and independent consequence checks.
 use crate::{
-    MAX_MESSAGE_BYTES, NoteAnchor, NoteFacts, PREPARATION_CHUNK_BYTES, PreparationError, Refusal,
-    RemovedPart, RunControl, error, note,
+    AdmissionLimit, MimeBound, NoteAnchor, NoteFacts, PREPARATION_CHUNK_BYTES, PreparationError,
+    Refusal, RemovedPart, RunControl, error, note,
     policy::{self, Policy},
     tree::{self, Body, Entity, OpaqueReason, Span, Tree},
 };
@@ -42,10 +42,10 @@ fn internal() -> PreparationError {
     )
 }
 
-fn headroom() -> PreparationError {
+fn headroom(bound: MimeBound) -> PreparationError {
     error(
-        Refusal::LimitExceeded,
-        "The verified copy would exceed the MIME admission limits",
+        Refusal::LimitExceeded(AdmissionLimit::CopyGrowth(bound)),
+        "The verified copy would exceed a MIME preparation bound",
     )
 }
 
@@ -145,8 +145,8 @@ impl Projection {
     }
 
     fn materialize(&self, input: &[u8], control: &RunControl) -> Result<Vec<u8>, PreparationError> {
-        if self.len > MAX_MESSAGE_BYTES {
-            return Err(headroom());
+        if self.len > MimeBound::MessageBytes.max() {
+            return Err(headroom(MimeBound::MessageBytes));
         }
         let mut candidate = Vec::with_capacity(self.len);
         for fragment in &self.fragments {
@@ -604,7 +604,7 @@ fn verified_references(
         })
         .collect();
     for (id, node) in source.nodes.iter().enumerate() {
-        if !source_policy.referenced[id] || !policy::renderable(&node.media) {
+        if !source_policy.referenced[id].may_be_used() || !policy::renderable(&node.media) {
             continue;
         }
         let Some(field) = node
@@ -624,7 +624,7 @@ fn verified_references(
         let target = by_field
             .get(&(offset + field.span.start - source_span.start))
             .ok_or_else(internal)?;
-        if !candidate_policy.referenced[*target] {
+        if !candidate_policy.referenced[*target].may_be_used() {
             return Err(internal());
         }
     }
@@ -664,9 +664,9 @@ pub(crate) fn prepare(
     let candidate = tree::parse(&bytes, control).map_err(|error| match error {
         PreparationError::Interrupted => error,
         PreparationError::Refused {
-            kind: Refusal::LimitExceeded | Refusal::MessageTooLarge,
+            kind: Refusal::LimitExceeded(AdmissionLimit::Source(bound)),
             ..
-        } => headroom(),
+        } => headroom(bound),
         PreparationError::Refused { .. } => internal(),
     })?;
     let remaining = policy::classify(&bytes, &candidate, control)?;
@@ -747,7 +747,7 @@ mod tests {
         assert!(matches!(
             prepare_message(source.as_bytes(), &control),
             Err(PreparationError::Refused {
-                kind: Refusal::LimitExceeded,
+                kind: Refusal::LimitExceeded(AdmissionLimit::CopyGrowth(MimeBound::Nesting)),
                 ..
             }),
         ));

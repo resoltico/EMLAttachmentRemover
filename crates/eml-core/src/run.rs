@@ -31,6 +31,7 @@ struct RunContext {
     admitted: Option<Cohort>,
     reserved_outputs: HashSet<Identity>,
     published_outputs: HashMap<Identity, usize>,
+    published_entries: Option<Vec<crate::published_copies::PublishedEntry>>,
     publication_directories: crate::save_folder::PublicationDirectories,
     admitted_removals: RemovalBudget,
     admitted_kept: RemovalBudget,
@@ -56,6 +57,7 @@ impl RunContext {
             admitted: None,
             reserved_outputs: HashSet::new(),
             published_outputs: HashMap::new(),
+            published_entries: None,
             publication_directories: crate::save_folder::PublicationDirectories::default(),
             admitted_removals: RemovalBudget::default(),
             admitted_kept: RemovalBudget::default(),
@@ -487,7 +489,8 @@ fn emit_item(
             outcome.interrupted = true;
         }
         ItemOutcome::Uncertain(_) => outcome.counts.uncertain += 1,
-        ItemOutcome::Refused(_) | ItemOutcome::Failed(_) => outcome.counts.failed += 1,
+        ItemOutcome::Refused(_) => outcome.counts.refused += 1,
+        ItemOutcome::Failed(_) => outcome.counts.failed += 1,
     }
     outcome.presentation.observe(
         Some(crate::catalog::Outcome::from(&result)),
@@ -595,7 +598,12 @@ fn run_with_review(
     publication_checks: &PublicationChecks,
     review: &mut Review<'_>,
 ) -> Result<RunOutcome, InvalidRequest> {
-    let sources = crate::collection::collect(request, control, preview_missing_output)?;
+    let sources = match review {
+        Review::Guard { approved, .. } => {
+            crate::collection::collect_continuation(request, control, &approved.published_copies)?
+        }
+        _ => crate::collection::collect(request, control, preview_missing_output)?,
+    };
     run_collected(request, control, sink, publication_checks, review, sources)
 }
 
@@ -653,6 +661,7 @@ fn run_collected(
             .or(sources.output_failure.as_ref())
             .cloned(),
         additional_folder_loss: None,
+        folder_refusals: Vec::new(),
         delivery_failure: None,
     };
     if total == 0
@@ -660,11 +669,7 @@ fn run_collected(
         && sources.state() == CollectionState::Collected
         && !control.is_stopped()
     {
-        outcome.run_error = Some(OperationFailure::new(
-            ErrorCode::NoInputs,
-            ErrorPhase::Collection,
-            "Discovery found no work items",
-        ));
+        outcome.run_error = Some(OperationFailure::no_inputs(sources.skipped().reserved_name));
     }
     if !matches!(review, Review::Guard { .. })
         && !emit_start(
@@ -679,51 +684,61 @@ fn run_collected(
         return Ok(outcome);
     }
     let mut classified: Vec<_> = (0..total).map(|_| None).collect();
-    let mut classifying = None;
     let mut admitted_kept = RemovalBudget::default();
-    let plan = crate::destination::plan_edits(sources, control, true, |sources, index| {
-        classifying = None;
-        let known = if let Review::Guard { approved, .. } = review {
-            approved.preflight_source(sources, index, control, || {
-                classifying = Some(index);
-                #[cfg(test)]
-                approval_work::read();
-            })
-        } else {
-            None
-        };
-        let classification = known.unwrap_or_else(|| {
-            let prepared = open_source(sources, index, control).and_then(|(file, signature)| {
-                crate::source::prepare_source_observed(
-                    file,
-                    signature,
-                    control,
-                    false,
-                    || classifying = Some(index),
+    let mut plan = crate::destination::plan_edits(
+        sources,
+        control,
+        true,
+        publication_checks.unsupported_folder,
+        |sources, index| {
+            let mut started = false;
+            let known = if let Review::Guard { approved, .. } = review {
+                approved.preflight_source(sources, index, control, || {
+                    started = true;
                     #[cfg(test)]
-                    |phase| (publication_checks.classification_progress)(index, phase, control),
-                )
-                .map_err(preparation_failure)
-            });
-            match prepared {
-                Ok(SourcePreparation::Edited(_)) => Classification::Edit,
-                Ok(SourcePreparation::NoChange(mut facts)) => {
-                    let count = detail_prefix(&facts.kept, &mut admitted_kept, kept_bytes).len();
-                    facts.kept.truncate(count);
-                    facts.kept.shrink_to_fit();
-                    Classification::NoChange(facts)
+                    approval_work::read();
+                })
+            } else {
+                None
+            };
+            let classification = known.unwrap_or_else(|| {
+                let prepared =
+                    open_source(sources, index, control).and_then(|(file, signature)| {
+                        crate::source::prepare_source_observed(
+                            file,
+                            signature,
+                            control,
+                            false,
+                            || started = true,
+                            #[cfg(test)]
+                            |phase| {
+                                (publication_checks.classification_progress)(index, phase, control)
+                            },
+                        )
+                        .map_err(preparation_failure)
+                    });
+                match prepared {
+                    Ok(SourcePreparation::Edited(_)) => Classification::Edit,
+                    Ok(SourcePreparation::NoChange(mut facts)) => {
+                        let count =
+                            detail_prefix(&facts.kept, &mut admitted_kept, kept_bytes).len();
+                        facts.kept.truncate(count);
+                        facts.kept.shrink_to_fit();
+                        Classification::NoChange(facts)
+                    }
+                    Err(error) => Classification::Refused(error),
                 }
-                Err(error) => Classification::Refused(error),
+            });
+            let editable = matches!(classification, Classification::Edit);
+            classified[index] = Some(classification);
+            #[cfg(test)]
+            if started {
+                (publication_checks.classification_progress)(index, ErrorPhase::Admission, control);
             }
-        });
-        let editable = matches!(classification, Classification::Edit);
-        classified[index] = Some(classification);
-        #[cfg(test)]
-        if classifying == Some(index) {
-            (publication_checks.classification_progress)(index, ErrorPhase::Admission, control);
-        }
-        editable
-    });
+            crate::destination::EditObservation { editable, started }
+        },
+    );
+    outcome.folder_refusals = std::mem::take(&mut plan.folder_refusals);
     outcome.residue = plan.residue().to_vec();
     outcome.mirrors_into_source_tree = plan.mirrors_into_source_tree();
     outcome.possible_copy_aliases = request.mode == RunMode::Check && plan.possible_copy_aliases();
@@ -779,11 +794,11 @@ fn run_collected(
                 Some(Classification::NoChange(facts)) => ItemOutcome::NoChange(facts),
                 Some(Classification::Refused(item))
                     if item.error().code() != ErrorCode::Interrupted
-                        || classifying == Some(index) =>
+                        || plan.interrupted_item == Some(index) =>
                 {
                     ItemOutcome::from_failure(item)
                 }
-                Some(Classification::Edit) if classifying == Some(index) => {
+                Some(Classification::Edit) if plan.interrupted_item == Some(index) => {
                     ItemOutcome::from_failure(failure(interrupted(ErrorPhase::Admission)))
                 }
                 _ => continue,
@@ -805,6 +820,7 @@ fn run_collected(
         context.reviewed = Some(HashMap::new());
     }
     if let Review::Guard { approved, .. } = review {
+        context.published_entries = Some(Vec::new());
         context
             .publication_directories
             .track_reviewed_mirrors(&approved.mirrors);
@@ -843,6 +859,9 @@ fn run_collected(
         }
         if plan.state() != DestinationPlanState::Complete {
             break;
+        }
+        if plan.records()[index].folder_refused() {
+            continue;
         }
         if let Err(error) = rebind_source_root(plan.sources(), index, ErrorPhase::Read) {
             outcome.observe_folder_loss(error);
@@ -965,7 +984,13 @@ fn run_collected(
             }
         }
         Review::Guard { state, .. } => {
-            **state = GuardState::Executed(context.publication_directories.reviewed_mirrors());
+            **state = GuardState::Executed(
+                context.publication_directories.reviewed_mirrors(),
+                context
+                    .published_entries
+                    .take()
+                    .expect("guard records publication history"),
+            );
         }
         Review::None => {}
     }
@@ -980,12 +1005,13 @@ fn admit_destination_for(
     checks: &PublicationChecks,
     mode: RunMode,
 ) -> Result<(), OperationFailure> {
-    admit_output_root(plan, context, control, checks, mode)?;
+    admit_output_root(plan, parent, context, control, checks, mode)?;
     checks.admit(parent, mode, context, control)
 }
 
 fn admit_output_root(
     plan: &DestinationPlan<'_>,
+    parent: &BoundDirectory,
     context: &mut RunContext,
     control: &RunControl,
     checks: &PublicationChecks,
@@ -994,7 +1020,17 @@ fn admit_output_root(
     let slot = usize::from(mode == RunMode::Create);
     if plan.sources().output.is_some() && context.output_admission[slot].is_none() {
         let rebound = plan.rebind_output_root()?;
-        let checked = checks.admit(&rebound, mode, context, control);
+        // A complete mirror can be on a different mount. Only the directory
+        // used for publication must provide the rename primitive.
+        let checked = if rebound.identity().filesystem() != parent.identity().filesystem()
+            && checks
+                .unsupported_folder
+                .is_some_and(|check| check(&rebound))
+        {
+            Ok(())
+        } else {
+            checks.admit(&rebound, mode, context, control)
+        };
         context.output_admission[slot] =
             Some(checked.clone().map_err(OperationFailure::without_cleanup));
         checked?;

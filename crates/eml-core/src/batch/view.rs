@@ -75,6 +75,8 @@ pub struct Row {
     pub copy: Option<PathBuf>,
     /// The prior Create lies outside the active run’s inventory.
     pub historical: bool,
+    /// A guarded Create found new source evidence since the approved Check.
+    pub changed_after_check: bool,
 }
 impl Row {
     /// Construct a settled row from observed outcome facts.
@@ -86,13 +88,20 @@ impl Row {
             kind,
             copy,
             historical: false,
+            changed_after_check: false,
         }
+    }
+
+    /// Status marker retained until the renewed Check is accepted for Create.
+    pub fn review_change_label(&self) -> Option<&'static str> {
+        self.changed_after_check
+            .then_some(crate::catalog::SOURCE_CHANGED_AFTER_CHECK)
     }
 
     /// Presentation severity, retaining any stronger outcome diagnostic.
     pub fn severity(&self) -> Severity {
         let severity = self.status.severity();
-        if self.item.attachments_kept && !severity.is_problem() {
+        if (self.item.attachments_kept || self.changed_after_check) && !severity.is_problem() {
             Severity::Warning
         } else {
             severity
@@ -102,6 +111,12 @@ impl Row {
     /// Whether this row belongs in the problems filter.
     pub fn is_problem(&self) -> bool {
         self.severity().is_problem()
+    }
+
+    /// Short status when a protection kept attachments and no copy is needed.
+    pub fn attachment_warning_label(&self) -> Option<&'static str> {
+        (self.status == RowStatus::Settled(Outcome::NoChange) && self.item.attachments_kept)
+            .then_some(crate::catalog::ATTACHMENTS_KEPT)
     }
 }
 fn rows<C>(batch: &Batch<C>) -> Vec<Row> {
@@ -177,10 +192,19 @@ fn rows<C>(batch: &Batch<C>) -> Vec<Row> {
         };
         handle.with_report(|report| {
             if !previous && let Some(start) = report.start() {
+                let blocked: std::collections::HashSet<_> = report
+                    .summary()
+                    .into_iter()
+                    .flat_map(crate::RunOutcome::folder_refusals)
+                    .flat_map(|refusal| &refusal.items)
+                    .map(|item| item.index)
+                    .collect();
                 for source in start.known.iter() {
                     let key = source.native.clone();
                     order.insert(key.clone(), (kind, source.index));
-                    let status = if kind == Kind::Create {
+                    let status = if blocked.contains(&source.index) {
+                        RowStatus::WaitingForSaveFolder
+                    } else if kind == Kind::Create {
                         if batch.state() == State::Removing && report.copying == Some(source.index)
                         {
                             RowStatus::Copying
@@ -230,6 +254,7 @@ fn rows<C>(batch: &Batch<C>) -> Vec<Row> {
                             status,
                             copy: None,
                             historical: false,
+                            changed_after_check: false,
                         },
                     );
                 }
@@ -267,6 +292,7 @@ fn rows<C>(batch: &Batch<C>) -> Vec<Row> {
                         status,
                         copy: None,
                         historical: false,
+                        changed_after_check: false,
                     }
                 } else {
                     batch.project_item(item, kind, copy)
@@ -280,6 +306,11 @@ fn rows<C>(batch: &Batch<C>) -> Vec<Row> {
         });
     }
     let mut result: Vec<Row> = rows.into_values().collect();
+    if batch.review_changes_pending() {
+        for row in &mut result {
+            row.changed_after_check = batch.changed_review_source(&row.key);
+        }
+    }
     let current_kind = if batch.create.is_some() {
         Kind::Create
     } else {
@@ -299,7 +330,9 @@ fn rows<C>(batch: &Batch<C>) -> Vec<Row> {
 }
 
 fn run_failure<C>(batch: &Batch<C>) -> Option<OperationFailure> {
-    if let Some(rejection) = &batch.rejection {
+    if batch.review_changes_pending()
+        && let Some(rejection) = &batch.rejection
+    {
         return Some(rejection.clone());
     }
     let slot = batch.displayed_run()?;
@@ -327,11 +360,11 @@ fn banner<C>(batch: &Batch<C>) -> String {
     if slot.launch_error {
         return "Couldn’t start processing. Try again.".into();
     }
-    if batch.review_changed {
-        return match run_failure(batch) {
-            Some(error) => format!("{} {}", crate::catalog::REVIEW_CHANGED, error.explanation()),
-            None => crate::catalog::REVIEW_CHANGED.into(),
-        };
+    if batch.review_changes_pending() {
+        return batch.rejection.as_ref().map_or_else(
+            || crate::catalog::REVIEW_NEEDED.into(),
+            OperationFailure::review_rejection_explanation,
+        );
     }
     if let Some(error) = run_failure(batch) {
         return if batch.create.is_none() {
@@ -347,7 +380,17 @@ fn banner<C>(batch: &Batch<C>) -> String {
     {
         return crate::catalog::RUN_INCOMPLETE.into();
     }
-    String::new()
+    slot.report.as_ref().map_or_else(String::new, |handle| {
+        handle.with_report(|report| {
+            report
+                .summary()
+                .into_iter()
+                .flat_map(crate::RunOutcome::folder_refusals)
+                .map(|refusal| refusal.error.explanation())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+    })
 }
 
 /// Label of the action that renews a save-folder review.
@@ -372,6 +415,8 @@ pub struct BatchView {
     pub rows: Vec<Row>,
     /// Count of rows in the problems filter, including attachment warnings.
     pub problem_count: usize,
+    /// Summary of emails with attachments-kept warnings in the batch.
+    pub attachment_warning_summary: Option<String>,
     /// Outcome totals spanning the active batch.
     pub totals: BatchTotals,
     /// Copy bytes minus original bytes for the successfully saved copies.
@@ -385,13 +430,68 @@ pub struct BatchView {
 }
 
 impl<C> Batch<C> {
+    fn review_changes_pending(&self) -> bool {
+        self.review_changed
+            && !self.active.is_some_and(|(kind, _)| {
+                kind == Kind::Create
+                    && self
+                        .create
+                        .as_ref()
+                        .and_then(|slot| slot.report.as_ref())
+                        .is_some_and(|handle| handle.with_report(|report| report.start().is_some()))
+            })
+    }
+
+    fn changed_review_source(&self, source: &std::path::Path) -> bool {
+        self.rejection.as_ref().is_some_and(|error| {
+            error
+                .changed_review_sources()
+                .binary_search_by(|path| path.as_path().cmp(source))
+                .is_ok()
+        })
+    }
+
+    /// Progress while a guarded Create rechecks its approved inventory before saving.
+    pub fn rechecking_before_save(&self) -> Option<String> {
+        if self.state() != State::Removing {
+            return None;
+        }
+        let count = self.rechecking_count?;
+        if self
+            .create
+            .as_ref()?
+            .report
+            .as_ref()
+            .is_some_and(|handle| handle.with_report(|report| report.start().is_some()))
+        {
+            return None;
+        }
+        use crate::catalog::{Locale, Plural, format_count};
+        let plural = Plural::of(Locale::English, count);
+        let count = format_count(count);
+        Some(match plural {
+            Plural::One => format!("Rechecking {count} email before saving…"),
+            _ => format!("Rechecking {count} emails before saving…"),
+        })
+    }
+
     /// Compute the full view without waiting on filesystem or worker actions.
     pub fn view(&self) -> BatchView {
         let rows = self.rows();
         let totals = self.totals(&rows);
+        let warning_count = rows
+            .iter()
+            .filter(|row| row.item.attachments_kept && row.severity() == Severity::Warning)
+            .count();
         BatchView {
             size_change_bytes: self.size_change_bytes(&rows),
             problem_count: rows.iter().filter(|row| row.is_problem()).count(),
+            attachment_warning_summary: (warning_count > 0).then(|| {
+                format!(
+                    "{} with attachments kept",
+                    crate::catalog::format_count(warning_count)
+                )
+            }),
             rows,
             totals,
             state: self.state(),
@@ -414,7 +514,11 @@ impl<C> Batch<C> {
         {
             return Row::observed(previous.clone(), kind, copy);
         }
-        Row::observed(item.clone(), kind, copy)
+        let mut row = Row::observed(item.clone(), kind, copy);
+        if kind == Kind::Check && self.review_changed {
+            row.changed_after_check = self.changed_review_source(&row.key);
+        }
+        row
     }
 
     /// Aggregate outcomes from the latest run and prior successful creates.

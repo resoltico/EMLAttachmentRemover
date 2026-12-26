@@ -470,7 +470,7 @@ mod tests {
     };
     #[test]
     fn failure_context_controls_labels_and_run_verdicts() {
-        use crate::{ErrorCode, ErrorPhase, OperationFailure, Refusal};
+        use crate::{AdmissionLimit, ErrorCode, ErrorPhase, MimeBound, OperationFailure, Refusal};
         use std::path::PathBuf;
 
         let failed = |code| OperationFailure::new(code, ErrorPhase::Read, "Synthetic read failure");
@@ -490,7 +490,9 @@ mod tests {
             ErrorPhase::Prepare,
             "Synthetic MIME refusal",
         )
-        .for_message(Refusal::LimitExceeded);
+        .for_message(Refusal::LimitExceeded(AdmissionLimit::Source(
+            MimeBound::Parts,
+        )));
         assert!(limit.explanation().contains("10,000 inspected parts"));
         assert!(
             limit
@@ -1093,9 +1095,26 @@ pub(crate) fn operation_explanation(
         ErrorCode, ErrorPhase, Refusal, display::DisplayPath, failure::FailureContext as Context,
     };
     match context {
+        Context::OnlyExistingCopies(count) => {
+            let count = format_count(*count);
+            format!("Only existing copies were found ({count}). Select the original emails.")
+        }
         Context::ReviewSource(path) => {
             let path = DisplayPath::new(path);
-            format!("The Check result changed for {path}. No copies were made. Check the selection again.")
+            format!("The Check result changed for {path}. No copies were written. Review the updated Check, then press Remove Attachments again.")
+        }
+        Context::ChangedReviewSources(paths) => {
+            let Some(first) = paths.first() else {
+                return REVIEW_NEEDED.into();
+            };
+            let name = DisplayPath::new(first.file_name().map_or(first.as_path(), std::path::Path::new));
+            match super::Plural::of(super::Locale::English, paths.len()) {
+                super::Plural::One => format!("{name} changed after Check. No copies were written. Review the updated Check, then press Remove Attachments again."),
+                super::Plural::Zero | super::Plural::Two | super::Plural::Few | super::Plural::Many | super::Plural::Other => {
+                    let count = format_count(paths.len());
+                    format!("{count} emails changed after Check, including {name}. No copies were written. Review the updated Check, then press Remove Attachments again.")
+                }
+            }
         }
         Context::LostSaveFolder(path) => {
             let path = DisplayPath::new(path);
@@ -1116,6 +1135,10 @@ pub(crate) fn operation_explanation(
         Context::SaveFolder(path) if failure.code() == ErrorCode::OutputSeparationUnverified => {
             let path = DisplayPath::new(path);
             format!("The run couldn’t confirm that the save folder {path} is outside the selected source trees.")
+        }
+        Context::UnsupportedSaveFolder(path) => {
+            let path = DisplayPath::new(path);
+            format!("The drive for {path} can’t save copies safely because it doesn’t support no-overwrite renames. Save the copies to another drive, then copy them across.")
         }
         Context::SaveFolder(path) | Context::SaveFolderLink(path) => failure.native_error().map_or_else(
             || output_folder_unavailable(path),
@@ -1165,9 +1188,10 @@ pub(crate) fn operation_explanation(
                 "Line {line} of the headers in MIME part {section} isn’t a valid header. No copy was made."
             )
         }
-        Context::Message(refusal, Some(section))
-            if !matches!(refusal, Refusal::MessageTooLarge | Refusal::LimitExceeded) =>
-        {
+        Context::Message(Refusal::LimitExceeded(limit), section) => {
+            mime_limit_explanation(*limit, section.as_deref())
+        }
+        Context::Message(_, Some(section)) => {
             let remedy = Outcome::Failed(failure.code()).explanation();
             format!("The refusal concerns MIME part {section}. {remedy}")
         }
@@ -1179,17 +1203,6 @@ pub(crate) fn operation_explanation(
         }
         Context::Message(Refusal::NotEmail, _) => {
             "This file isn’t an email. It may be empty or a different kind of file.".into()
-        }
-        Context::Message(Refusal::MessageTooLarge, _) => {
-            let limit = crate::MAX_MESSAGE_BYTES / (1024 * 1024);
-            format!("This email is larger than the {limit} MiB limit.")
-        }
-        Context::Message(Refusal::LimitExceeded, section) => {
-            let parts = format_count(crate::MAX_MESSAGE_PARTS);
-            match section {
-                Some(section) => format!("The refusal concerns MIME part {section}. A message can have up to {parts} inspected parts."),
-                None => format!("This email exceeds a MIME preparation limit. A message can have up to {parts} inspected parts."),
-            }
         }
         Context::DepthLimit => {
             let limit = format_count(crate::MAX_WALK_DEPTH);
@@ -1234,6 +1247,52 @@ pub(crate) fn operation_explanation(
             }
             RunFailure(failure.code()).explanation().into()
         }
+    }
+}
+
+fn mime_limit_explanation(limit: crate::AdmissionLimit, section: Option<&str>) -> String {
+    use crate::{AdmissionLimit, MimeBound};
+    let bound = match limit {
+        AdmissionLimit::Source(bound) | AdmissionLimit::CopyGrowth(bound) => bound,
+    };
+    let max = format_count(bound.max());
+    let explanation = match bound {
+        MimeBound::MessageBytes => {
+            let mib = bound.max() / (1024 * 1024);
+            format!("The message size limit is {mib} MiB.")
+        }
+        MimeBound::Parts => format!("A message can have up to {max} inspected parts."),
+        MimeBound::Nesting => format!("MIME parts can be nested up to {max} levels deep."),
+        MimeBound::HeaderBytes => format!("A MIME part can have up to {max} bytes of headers."),
+        MimeBound::TotalHeaderBytes => {
+            format!("A message can have up to {max} bytes of headers across its MIME parts.")
+        }
+        MimeBound::HeaderFields => format!("A MIME part can have up to {max} header fields."),
+        MimeBound::TotalHeaderFields => {
+            format!("A message can have up to {max} header fields across its MIME parts.")
+        }
+        MimeBound::CommentNesting => {
+            format!("A MIME header comment can be nested up to {max} levels deep.")
+        }
+        MimeBound::MediaTokenBytes => {
+            format!("Each token of the MIME media type can be up to {max} bytes long.")
+        }
+        MimeBound::Parameters => format!("A MIME header field can have up to {max} parameters."),
+        MimeBound::TotalParameters => {
+            format!("A message can have up to {max} parameters across its MIME header fields.")
+        }
+        MimeBound::ContinuationIndex => {
+            format!("The highest index for a MIME parameter continuation is {max}.")
+        }
+    };
+    match (limit, section) {
+        (AdmissionLimit::CopyGrowth(_), _) => {
+            format!("The removal copy would exceed a MIME preparation limit. {explanation}")
+        }
+        (AdmissionLimit::Source(_), Some(section)) => {
+            format!("The refusal concerns MIME part {section}. {explanation}")
+        }
+        (AdmissionLimit::Source(_), None) => explanation,
     }
 }
 
@@ -1322,13 +1381,21 @@ impl Removals {
         attachment_count(self.attachments)
     }
     /// Fallback chip when individual names are unavailable.
-    pub fn chip(counts: Option<Self>) -> String {
+    pub fn chip(counts: Option<Self>, kept: usize) -> String {
         match counts {
+            None | Some(Self { attachments: 0 }) if kept > 0 => String::new(),
             None => "—".into(),
             Some(Self { attachments: 0, .. }) => "None".into(),
             Some(counts) => counts.counts(),
         }
     }
+}
+/// Short status for mail whose attachments stayed because of a protection.
+pub const ATTACHMENTS_KEPT: &str = "Attachments kept";
+
+/// Count label for retained parts.
+pub fn kept_chip(kept: usize) -> Option<String> {
+    (kept > 0).then(|| format!("{} kept", format_count(kept)))
 }
 /// Observed Check actions, independent of how many sources were discovered.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2078,8 +2145,17 @@ pub(crate) fn blocks_copy(error: Option<crate::ErrorCode>) -> bool {
             )
         )
 }
-/// Explain why a guarded attempt needs another explicit decision.
-pub const REVIEW_CHANGED: &str = "The inputs or save folder changed. This attempt wrote no copies. Review the current Check before removing attachments.";
+pub(crate) fn review_save_folder_unavailable(path: &std::path::Path) -> String {
+    let folder = crate::display::DisplayPath::new(path);
+    format!(
+        "The save folder {folder} is unavailable. No copies were written. Reconnect it or choose another folder, then press Check Again."
+    )
+}
+
+/// Explain why a guarded attempt needs an updated Check.
+pub const REVIEW_NEEDED: &str = "The inputs or save folder changed after Check. No copies were written. Review the updated Check, then press Remove Attachments again.";
+/// Row label identifying a source that changed after Check.
+pub const SOURCE_CHANGED_AFTER_CHECK: &str = "Changed after Check";
 
 /// Repeat an interrupted removal for the same selection.
 pub const CONTINUE_COPY: &str = "Continue";
@@ -2256,7 +2332,20 @@ pub(crate) fn request_path_error(
 }
 
 /// Spoken label with separate sentences for the name, status and removal counts.
-pub fn accessible_email_label(name: &str, status: &str, removals: Option<Removals>) -> String {
+pub fn accessible_email_label(
+    name: &str,
+    status: &str,
+    removals: Option<Removals>,
+    kept: usize,
+) -> String {
+    if let Some(kept) = kept_chip(kept) {
+        return match removals {
+            Some(count) if count.attachments > 0 => {
+                format!("{name}. {status}. {} to remove. {kept}.", count.counts())
+            }
+            _ => format!("{name}. {status}. {kept}."),
+        };
+    }
     match removals {
         Some(count) => {
             let count = count.counts();

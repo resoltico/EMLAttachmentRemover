@@ -166,7 +166,7 @@ fn budget(prefix_bytes: usize, line_break: &str) -> usize {
 }
 
 fn omitted_line(total: usize, entries: usize) -> String {
-    format!("- … and {} more removed parts", total - entries)
+    format!("- … and {} more not listed", total - entries)
 }
 
 pub(crate) fn render(parts: &[RemovedPart], line_break: &str) -> Rendered {
@@ -315,7 +315,7 @@ mod tests {
         assert_eq!(rendered.facts.entries, MAX_ENTRIES);
         let text = std::str::from_utf8(&rendered.bytes).unwrap();
         assert_eq!(text.matches("- sha256:").count(), MAX_ENTRIES);
-        assert!(text.ends_with("- … and 1 more removed parts\r"));
+        assert!(text.ends_with("- … and 1 more not listed\r"));
         assert!(text.split('\r').all(|line| line.len() < MAX_LINE_BYTES));
         assert!(verify(&rendered.bytes, &parts, rendered.facts, "\r"));
     }

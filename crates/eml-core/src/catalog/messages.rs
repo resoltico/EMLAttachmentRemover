@@ -1,6 +1,6 @@
 //! Structured English messages for retained content and size changes.
 #![deny(clippy::wildcard_enum_match_arm)]
-use crate::{KeepReason, display::DisplayText};
+use crate::{KeepReason, RemovalReason, display::DisplayText};
 
 /// Language used for human-facing text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -49,7 +49,10 @@ pub enum Message<'a> {
         reason: KeepReason,
     },
     /// Attachment-like content was preserved by a protection.
-    AttachmentsKept,
+    AttachmentsKept {
+        /// Attachments that were kept to preserve their signature.
+        protected: usize,
+    },
     /// The edited message's outer signature fields no longer apply.
     SignatureRemoved,
     /// A planned copy will omit obsolete signature fields.
@@ -67,7 +70,18 @@ impl Message<'_> {
         match locale {
             Locale::English => match self {
                 Self::Kept { name, reason } => format!("Kept: {name} ({})", kept_reason(*reason)),
-                Self::AttachmentsKept => "Attachments kept".to_owned(),
+                Self::AttachmentsKept { protected: 0 } => "Some attachments were kept.".to_owned(),
+                Self::AttachmentsKept { protected } => {
+                    let count = super::format_count(*protected);
+                    match Plural::of(locale, *protected) {
+                        Plural::One => {
+                            format!("{count} attachment was kept so the signature stays valid.")
+                        }
+                        Plural::Zero | Plural::Two | Plural::Few | Plural::Many | Plural::Other => {
+                            format!("{count} attachments were kept so the signature stays valid.")
+                        }
+                    }
+                }
                 Self::SignatureWillBeRemoved => {
                     "Signature headers will be removed from the copy.".to_owned()
                 }
@@ -77,9 +91,9 @@ impl Message<'_> {
                 Self::SizeChange { bytes } => {
                     let size = super::format_bytes(bytes.unsigned_abs());
                     if *bytes > 0 {
-                        format!("Copy is {size} larger (removal note).")
+                        format!("{size} larger (removal note).")
                     } else {
-                        format!("{size} saved.")
+                        format!("{size} smaller.")
                     }
                 }
             },
@@ -90,12 +104,22 @@ impl Message<'_> {
 fn kept_reason(reason: KeepReason) -> &'static str {
     match reason {
         KeepReason::Referenced => "shown in the message",
-        KeepReason::Protected => "inside a signed part",
+        KeepReason::Protected => "kept so the signature stays valid",
         KeepReason::Encrypted => "encrypted; contents can’t be checked",
         KeepReason::EncodedForward => "inside a forwarded message that can’t be edited",
         KeepReason::Calendar => "calendar invitation",
         KeepReason::Report => "part of a delivery report",
         KeepReason::Preamble => "text before the first part",
         KeepReason::Epilogue => "text after the last part",
+    }
+}
+
+/// Additional explanation for a removed part whose reference will remain in the copy.
+pub fn removed_reason(reason: RemovalReason) -> Option<&'static str> {
+    match reason {
+        RemovalReason::ReferencedNotShown => {
+            Some("referenced by the message, but can’t be shown there")
+        }
+        RemovalReason::Attachment | RemovalReason::UnreferencedFile => None,
     }
 }

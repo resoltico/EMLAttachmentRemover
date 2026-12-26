@@ -1,0 +1,7 @@
+protects = "Report the MIME entity nesting bound for an over-deep original."
+outcome = "refused"
+refusal = "LIMIT_EXCEEDED"
+
+[limit]
+kind = "nesting"
+max = 64
