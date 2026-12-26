@@ -39,6 +39,8 @@
 
 ### Contributors
 
+- Full CI packages the Apple Silicon app and tests the CLI installer in one Mac job. Release checks reuse exact archives and the verified Corresponding Source.
+- Weekly mutation reconciliation retains an attempt-specific diagnostic log, including failed attempts.
 - Plain Git checkout builds show the source revision. Builds without source identity display an unknown revision. [Build setup](CONTRIBUTING.md)
 - `cargo xtask dist` builds the CLI and app on macOS and the CLI on other supported hosts. [Release checks](docs/release.md)
 - Use Python 3.11 or later to qualify CLI archives against per-case TOML expectations and byte-exact MIME copies. [Release checks](docs/release.md)

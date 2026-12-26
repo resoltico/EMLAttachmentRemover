@@ -134,10 +134,21 @@ The desktop uses one batch with automatic read-only previews. See the
 Native Finder/Dock, file panels and appearance are manual checks.
 
 The regular PR tier runs lint, native Rust checks on Intel macOS, Linux x86-64
-and Windows x64, and Linux CLI archive smoke. Changes to `install/`, `xtask/`,
-`.github/`, `crates/eml-gui/` or `Cargo.lock` also qualify the full packaging
-matrix. Main and release qualification use the full tier. Merge CI restores
-caches and saves them only on main. Cache keys include the developer-tool pins.
+and Windows x64, and Linux CLI archive smoke. Changes to build inputs,
+app packaging, CI, or the archive qualification harness select the full
+matrix. [Tier selection](scripts/ci-scope.sh) lists the inputs. Full CI runs Linux archive smoke as part of installer qualification.
+The native Apple Silicon job packages and signs the app and stages the CLI in
+the same allocation it uses for installer tests. Intel app packaging runs
+separately to leave time for a cold build. Mac archive uploads are scoped by
+run attempt and happen before installer tests or optional cache writes, so
+completed archives remain available when a subsequent step fails. A cancelled
+qualification job still fails the aggregate gate.
+
+Main uses the full tier. Release keeps the full native tests and source
+verification, then qualifies its own exact packages. Merge CI restores caches
+and saves them only on main. Cache keys include the developer-tool pins. Mac
+installer jobs reserve time for required work and bound optional cache uploads.
+Only newer runs for the same pull request supersede an in-flight CI run.
 Linux development tests and releases use Ubuntu 26.04 with separate GNU test
 and musl archive targets.
 Weekly mutation shards share locked crate archives seeded by the inventory job.
@@ -296,9 +307,13 @@ Weekly uses the normal workspace lints. A bounded diagnostic run can use
 `--cap-lints=true` to see which lint-blocked mutants reach tests. The cap also
 disables the compiler's long-running constant evaluation lint. See the
 [cargo-mutants lint policy](https://mutants.rs/lints.html).
-Missing or unusable evidence fails coverage separately. GitHub's check
-annotations can confirm runner communication loss when an artifact is absent.
-Every available shard uploads `mutants.out` for investigation.
+Missing or unusable evidence fails coverage separately. The evidence job rejects
+downloaded artifacts with mismatched digests. GitHub's check annotations can
+confirm runner communication loss when an artifact is absent. Every available
+shard uploads `mutants.out` for investigation. The evidence job retains an
+attempt-specific `weekly-mutation-diagnostics` artifact for 14 days with the
+reconciliation outcome and exit code. Use the job conclusion to determine
+whether reconciliation passed.
 Wait for the next scheduled run on updated code. For a retry of the same
 revision, the owner can re-run all jobs. A failed-jobs or individual-job retry
 leaves successful jobs' evidence in the earlier attempt.
