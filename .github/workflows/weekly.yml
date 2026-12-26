@@ -36,7 +36,7 @@ jobs:
         id: tools
         shell: bash
         run: cargo xtask tool-versions >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-fuzz@${{ steps.tools.outputs.cargo_fuzz }}
       - run: rustup toolchain install ${{ steps.tools.outputs.fuzz_compiler }} --profile minimal
@@ -96,7 +96,7 @@ jobs:
       - name: Read tool versions
         id: tools
         run: cargo xtask tool-versions >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-mutants@${{ steps.tools.outputs.cargo_mutants }}
       - name: Discover the locked mutation selection
@@ -130,7 +130,7 @@ jobs:
           key: cargo-mutation-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - name: Native prerequisites
         run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libwayland-dev pkg-config
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-mutants@${{ needs.inventory.outputs.cargo_mutants }}
       - name: Mutate product code against all product tests
