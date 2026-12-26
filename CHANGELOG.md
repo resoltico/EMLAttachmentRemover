@@ -2,11 +2,14 @@
 
 ## [Unreleased]
 
+## [13.0.0] - 2026-12-26
+
 ### Action required
 
-- Use `--check` in scripts that preview copies. Update JSON integrations to protocol 3 with `check`, tagged outcomes, limit details and separate failed and refused counts. [Protocol](docs/protocol.md)
+- Use `--check` in scripts that preview copies. Update JSON integrations to protocol 3, including the `check` request field, tagged outcomes, limit details and separate failed and refused counts.
 - Update copy consumers to use `.attachments-removed.eml`. Regenerate copies from the original emails to apply the new removal policy.
-- Obtain fresh originals for Windows emails with download marks above 64 KiB before saving copies on volumes that preserve those marks. [Copy behavior](docs/copy-behavior.md)
+- Obtain fresh originals for Windows emails with download marks above 64 KiB before saving copies on volumes that preserve those marks.
+- Complete Check before using Remove Attachments in the app. Review Check again when changed inputs or copy plans require approval.
 
 ### Changes
 
@@ -15,12 +18,12 @@
 - CLI attachment names use up to 120 characters, long status rows wrap before the destination, and failures show counts when known.
 - Check and Create report an unsupported save folder once and skip emails that would need a new copy there.
 - The app shows how many emails it is rechecking before it starts saving copies.
-- The app marks emails that changed after Check. Review the refreshed Check, then press Remove Attachments again.
+- The app marks emails that changed after Check.
 - The app shows kept attachment counts in rows and counts warning rows in the batch summary.
 - Use **Check Again** after restoring a missing save folder. The app keeps the attachment facts on screen while recovering the batch.
-- Save Report exports a complete desktop batch, including runs before Continue. Start Over keeps the batch visible while asking whether to save its report. [Protocol](docs/protocol.md)
+- Save Report exports a complete desktop batch, including runs before Continue. Start Over keeps the batch visible while asking whether to save its report.
 - Use `*` or `?` in the last part of a Windows command-line path to select matching emails.
-- JSON Lines output escapes non-ASCII characters, so paths and names survive a legacy console encoding. [Protocol](docs/protocol.md)
+- JSON Lines output escapes non-ASCII characters, so paths and names survive a legacy console encoding. [Protocol 3][protocol-13]
 
 ### Fixed
 
@@ -31,8 +34,8 @@
 - A refused file leaves unrelated emails available for processing. An unreadable subfolder no longer blocks copies to a disjoint save folder.
 - Copy names use the stored filename spelling. Long stems shortened for the save folder include a digest so distinct stems remain distinct.
 - On a case-insensitive save folder, the first contender saves its copy and later aliases are refused with the existing name.
-- Local Windows FAT32 and exFAT support saving copies. Download marks remain on the originals. [Copy behavior](docs/copy-behavior.md)
-- A byte-identical existing copy counts as done when the filesystem permits its verification. [Copy behavior](docs/copy-behavior.md)
+- Local Windows FAT32 and exFAT support saving copies. Download marks remain on the originals. [Copy behavior][copy-13]
+- A byte-identical existing copy counts as done when the filesystem permits its verification.
 - Continue includes this batch’s earlier copies in the saved total without counting them as existing copies skipped.
 - The problems filter keeps the same label while active.
 - An unavailable save folder leaves the completed report available. Report details distinguish preparation, publication and cleanup failures.
@@ -42,10 +45,15 @@
 - Full CI packages the Apple Silicon app and tests the CLI installer in one Mac job. Release checks reuse exact archives and the verified Corresponding Source.
 - Weekly mutation reconciliation retains an attempt-specific diagnostic log, including failed attempts.
 - Hosted lint retries transient actionlint downloads and verifies the archive checksum before extraction.
-- Plain Git checkout builds show the source revision. Builds without source identity display an unknown revision. [Build setup](CONTRIBUTING.md)
-- `cargo xtask dist` builds the CLI and app on macOS and the CLI on other supported hosts. [Release checks](docs/release.md)
-- Use Python 3.11 or later to qualify CLI archives against per-case TOML expectations and byte-exact MIME copies. [Release checks](docs/release.md)
-- Run the full gate locally with `cargo xtask ci`. Hosted PR checks select packaging verification based on changed paths. [Checks](CONTRIBUTING.md#checks)
+- Plain Git checkout builds show the source revision. Builds without source identity display an unknown revision.
+- `cargo xtask dist` builds the CLI and app on macOS and the CLI on other supported hosts. [Release checks][release-13]
+- Use Python 3.11 or later to qualify CLI archives against per-case TOML expectations and byte-exact MIME copies.
+- Run the full gate locally with `cargo xtask ci`. Hosted PR checks select packaging verification based on changed paths. [Checks][checks-13]
+
+[protocol-13]: https://github.com/resoltico/EMLAttachmentRemover/blob/v13.0.0/docs/protocol.md
+[copy-13]: https://github.com/resoltico/EMLAttachmentRemover/blob/v13.0.0/docs/copy-behavior.md
+[release-13]: https://github.com/resoltico/EMLAttachmentRemover/blob/v13.0.0/docs/release.md
+[checks-13]: https://github.com/resoltico/EMLAttachmentRemover/blob/v13.0.0/CONTRIBUTING.md#checks
 
 ## [12.0.1] - 2026-12-18
 
