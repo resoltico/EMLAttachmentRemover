@@ -144,6 +144,13 @@ run attempt and happen before installer tests or optional cache writes, so
 completed archives remain available when a subsequent step fails. A cancelled
 qualification job still fails the aggregate gate.
 
+If GitHub cancels a CI job before assigning a runner, confirm the job's check
+annotation says it was not acquired by a runner. In that run, re-run the
+specific job by selecting **Re-run job** or running `gh run rerun --job JOB_ID`
+with the numeric ID from the job URL. GitHub reruns that job and its dependents
+with the original revision. Investigate jobs that started and failed using the
+logs for that attempt. [GitHub CLI reference](https://cli.github.com/manual/gh_run_rerun)
+
 Main uses the full tier. Release keeps the full native tests and source
 verification, then qualifies its own exact packages. Merge CI restores caches
 and saves them only on main. Cache keys include the developer-tool pins. Mac

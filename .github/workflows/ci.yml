@@ -92,8 +92,8 @@ jobs:
           base="https://github.com/rhysd/actionlint/releases/download/v${VERSION}"
           mkdir -p "$RUNNER_TEMP/actionlint"
           cd "$RUNNER_TEMP/actionlint"
-          curl --fail --silent --show-error --location "$base/$archive" -o "$archive"
-          curl --fail --silent --show-error --location "$base/actionlint_${VERSION}_checksums.txt" -o checksums.txt
+          curl --fail --silent --show-error --location --retry 3 "$base/$archive" -o "$archive"
+          curl --fail --silent --show-error --location --retry 3 "$base/actionlint_${VERSION}_checksums.txt" -o checksums.txt
           grep "  $archive$" checksums.txt | sha256sum -c -
           tar -xzf "$archive" actionlint
           echo "$RUNNER_TEMP/actionlint" >> "$GITHUB_PATH"
