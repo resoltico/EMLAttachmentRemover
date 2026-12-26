@@ -81,7 +81,7 @@ jobs:
         id: tools
         shell: bash
         run: cargo xtask tool-versions >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
           tool: cargo-deny@${{ steps.tools.outputs.cargo_deny }},shellcheck@${{ steps.tools.outputs.shellcheck }}
       - name: Install pinned actionlint from its upstream release
@@ -186,7 +186,7 @@ jobs:
           restore-keys: cargo-install-${{ env.TARGET_TRIPLE }}-
       - id: tools
         run: cargo xtask tool-versions >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
           tool: cargo-about@${{ steps.tools.outputs.cargo_about }}
       - name: Smoke the exact Linux CLI archive
@@ -269,7 +269,7 @@ jobs:
           else
             cargo run --locked -p xtask --target "$TARGET_TRIPLE" -- tool-versions >> "$GITHUB_OUTPUT"
           fi
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         if: matrix.target != 'x86_64-apple-darwin'
         with:
           tool: cargo-about@${{ steps.tools.outputs.cargo_about }}
