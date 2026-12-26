@@ -18,6 +18,8 @@ concurrency:
 jobs:
   qualification:
     uses: ./.github/workflows/ci.yml
+    with:
+      release-qualification: true
   cli:
     needs: qualification
     strategy:
@@ -131,8 +133,63 @@ jobs:
           path: ${{ runner.temp }}/macos-release/
           if-no-files-found: error
           retention-days: 30
+  checksums:
+    needs: [qualification, cli, macos]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: cli-*
+          path: target/dist
+          digest-mismatch: error
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: macos-release-*
+          path: target/macos-parts
+          digest-mismatch: error
+      - name: Collect only the macOS release archives
+        run: cp target/macos-parts/macos-release-{aarch64,x86_64}-apple-darwin/dist/* target/dist/
+      - name: Require the verified source artifact ID
+        env:
+          SOURCE_ARTIFACT_ID: ${{ needs.qualification.outputs.source-artifact-id }}
+        run: |
+          if [[ ! "$SOURCE_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Qualification did not supply a valid Corresponding Source artifact ID." >&2
+            exit 1
+          fi
+      - name: Download the verified Corresponding Source
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.qualification.outputs.source-artifact-id }}
+          path: target/dist
+          digest-mismatch: error
+      - name: Hash the complete release archive set
+        run: |
+          python3 install/prepare-installers.py --revision "$GITHUB_SHA" --output-dir target/dist
+          (
+            cd target/dist
+            archives=( *.tar.gz *.zip )
+            # Six CLI archives, two Mac apps and matching vendored source.
+            [[ "${#archives[@]}" -eq 9 ]] || { echo "Expected nine release archives" >&2; exit 1; }
+            sha256sum -- "${archives[@]}" install.sh install.ps1 > SHA256SUMS
+          )
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: installer-files
+          path: |
+            target/dist/SHA256SUMS
+            target/dist/install.sh
+            target/dist/install.ps1
+          if-no-files-found: error
+          retention-days: 30
   floor-smoke:
-    needs: macos
+    name: Qualify macOS floor (${{ matrix.runner }})
+    needs: checksums
     strategy:
       fail-fast: false
       matrix:
@@ -171,50 +228,17 @@ jobs:
           scripts/smoke-cli.sh target/smoke/emlattachmentremover tests/contract/mime
           scripts/smoke-macos-app.sh "target/smoke/EML Attachment Remover.app" \
             tests/contract/mime/inputs/01-gmail-attachment.eml "target/macos-release/document-probe/eml-gui-document-probe" "$EXPECTED_ARCH"
-  checksums:
-    needs: [cli, macos, floor-smoke]
-    runs-on: ubuntu-26.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          pattern: cli-*
-          path: target/dist
-          digest-mismatch: error
-          merge-multiple: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          pattern: macos-release-*
-          path: target/macos-parts
-          digest-mismatch: error
-      - name: Collect only the macOS release archives
-        run: cp target/macos-parts/macos-release-{aarch64,x86_64}-apple-darwin/dist/* target/dist/
-      - run: rustup target add x86_64-unknown-linux-musl
-      - name: Capture matching Corresponding Source with locked dependencies
-        run: cargo xtask source --verify --out target/dist
-      - name: Hash the complete release archive set
+      - name: Stage only the macOS release archives
         run: |
-          python3 install/prepare-installers.py --revision "$GITHUB_SHA" --output-dir target/dist
-          (
-            cd target/dist
-            archives=( *.tar.gz *.zip )
-            # Six CLI archives, two Mac apps and matching vendored source.
-            [[ "${#archives[@]}" -eq 9 ]] || { echo "Expected nine release archives" >&2; exit 1; }
-            sha256sum -- "${archives[@]}" install.sh install.ps1 > SHA256SUMS
-          )
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+          mkdir -p release
+          cp target/macos-release/dist/* release/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: installer-files
-          path: |
-            target/dist/SHA256SUMS
-            target/dist/install.sh
-            target/dist/install.ps1
-            target/dist/emlattachmentremover-source-*.tar.gz
-          if-no-files-found: error
-          retention-days: 30
+          path: release
+          digest-mismatch: error
+      - name: Install, update and uninstall the exact macOS release
+        run: bash install/install_test.sh "$PWD/release"
   install:
     name: Qualify installer (${{ matrix.runner }})
     needs: checksums
@@ -226,31 +250,17 @@ jobs:
           - { runner: ubuntu-26.04-arm, artifact: cli-aarch64-unknown-linux-musl, target: aarch64-unknown-linux-musl }
           - { runner: windows-2022, artifact: cli-x86_64-pc-windows-msvc }
           - { runner: windows-11-arm, artifact: cli-aarch64-pc-windows-msvc }
-          - { runner: macos-15, artifact: macos-release-aarch64-apple-darwin }
-          - { runner: macos-15-intel, artifact: macos-release-x86_64-apple-darwin }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: runner.os != 'macOS'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: ${{ matrix.artifact }}
           path: release
           digest-mismatch: error
-      - if: runner.os == 'macOS'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: ${{ matrix.artifact }}
-          path: target/macos-release
-          digest-mismatch: error
-      - name: Stage only the macOS release archives
-        if: runner.os == 'macOS'
-        run: |
-          mkdir -p release
-          cp target/macos-release/dist/* release/
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: installer-files
@@ -264,9 +274,6 @@ jobs:
         env:
           TARGET_TRIPLE: ${{ matrix.target }}
         run: bash scripts/smoke-linux-release.sh "$PWD/release" "$TARGET_TRIPLE" "$GITHUB_SHA" --include-alpine
-      - name: Install, update and uninstall the exact macOS release
-        if: runner.os == 'macOS'
-        run: bash install/install_test.sh "$PWD/release"
       - name: Install, update and uninstall the exact Windows release
         if: runner.os == 'Windows'
         shell: pwsh
@@ -275,7 +282,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   draft:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [checksums, install]
+    needs: [qualification, checksums, floor-smoke, install]
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -330,6 +337,12 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: installer-files
+          path: target/dist
+          digest-mismatch: error
+      - name: Download the verified Corresponding Source
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.qualification.outputs.source-artifact-id }}
           path: target/dist
           digest-mismatch: error
       - name: Verify the downloaded release archives before attesting

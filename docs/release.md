@@ -179,8 +179,9 @@ runtime dependency on the other repository.
 
 The regular PR tier runs lint, native Rust checks on Intel macOS, Linux x86-64
 and Windows x64, and Linux CLI archive smoke. Changes to CI, installer or build
-machinery, the GUI or `Cargo.lock` also run the packaging tier. Main and release
-qualification use the full tier. [CI workflow](../.github/workflows/ci.yml)
+machinery, the GUI or `Cargo.lock` also run the packaging tier. Main uses the
+full tier. Release runs lint and the full native Rust test matrix, then
+qualifies the archives it builds for the draft. [CI workflow](../.github/workflows/ci.yml)
 
 The `v12.0.0` tag exists. Its release run was cancelled, and no 12.0.0 release was
 published. [Cancelled release run](https://github.com/resoltico/EMLAttachmentRemover/actions/runs/50236301058)
@@ -221,16 +222,20 @@ gh run list --workflow release.yml --branch "$tag" --event push --commit "$revis
 
 The tagged Release workflow builds nine archives. Six are CLI archives for
 macOS, Linux and Windows on both supported CPUs. Two are Mac app ZIPs. The
-ninth is the matching vendored Corresponding Source archive. It stages both
-standalone installers and hashes the eleven files into `SHA256SUMS`. All six
-native installer jobs qualify those same files. The draft job verifies the
-manifest again and attests all twelve assets, including `SHA256SUMS`, before
-creating the draft. The workflow uses an existing tag. Branch dispatches produce
-diagnostic build and smoke artifacts.
+ninth is the vendored Corresponding Source archive verified by qualification.
+The checksums and draft jobs download that archive by artifact ID from the
+same run. Release stages both standalone installers and hashes the eleven
+files into `SHA256SUMS`. All six native installer jobs qualify the published
+scripts against their native archives and the release manifest. The draft
+job verifies the manifest again and attests all twelve assets, including
+`SHA256SUMS`, before creating the draft. The workflow uses an existing tag.
+Branch dispatches produce diagnostic build and smoke artifacts.
 
-The Release workflow smokes the exact Mac archives on `macos-15` and
-`macos-15-intel`, with native architecture, signature and source-identity
-checks. CLI smoke checks independently curated edited copies, successful
+The Release workflow uses one macOS 15 runner per architecture for both
+smoke and installer qualification. Each downloads the exact archives and
+installer files from the same run and verifies the artifact digests. The
+smoke checks include native architecture, signature and source identity.
+CLI smoke checks independently curated edited copies, successful
 no-change results without output, typed refusals, and original bytes, file
 identity, modification time, POSIX permission mode and the Windows read-only
 attribute. It checks ordinary
@@ -264,11 +269,12 @@ arrive. Manual Finder and Dock checks are separate.
 For a runner assignment or artifact download failure, re-run the specific job
 in the original Release run. The same source SHA and successful jobs' artifacts
 remain in use. The CLI packages, the paired Mac archive and document-probe
-artifacts, and the installer files are retained for 30 days. Floor smoke and
-installer qualification can resume from those artifacts, and the draft job
-rechecks the complete SHA256SUMS before attesting. A missing, expired or
-digest-mismatched artifact fails the job. If a draft already exists, inspect
-its tagged source and uploaded digests before taking any publication action.
+artifacts, the Corresponding Source archive and the installer files are
+retained for 30 days. Re-running a macOS floor job repeats smoke and installer
+qualification from those artifacts. The draft job rechecks the complete
+`SHA256SUMS` before attesting. A missing, expired or digest-mismatched artifact
+fails the job. If a draft already exists, inspect its tagged source and
+uploaded digests before taking any publication action.
 
 ### Verify the draft and test the Mac apps
 

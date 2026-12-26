@@ -68,42 +68,68 @@ fn full_ci_uses_the_pr_merge_base_and_counts_removed_qualification_inputs() {
     let moved = tier("upstream");
     assert!(moved.status.success());
     assert_eq!(moved.stdout, b"true\n");
+    for path in [
+        "Cargo.toml",
+        "rust-toolchain.toml",
+        ".cargo/config.toml",
+        "artwork/app-icon/EML.icns",
+        "legal/NOTICE",
+        "scripts/smoke-linux-release.sh",
+        "tests/contract/mime/inputs/fixture.eml",
+    ] {
+        git(root, &["switch", "-qC", "build-input", "baseline"]);
+        put(root, path, "A changed qualification input.\n");
+        git(root, &["add", "."]);
+        git(root, &["commit", "-qm", "change qualification input"]);
+        let result = tier("upstream");
+        assert!(result.status.success(), "{path}");
+        assert_eq!(result.stdout, b"true\n", "{path}");
+    }
     assert!(!tier("missing-revision").status.success());
 }
 
 #[test]
 fn ci_result_only_accepts_skipped_jobs_that_were_excluded_by_the_tier() {
-    let results = [
-        "success", "success", "success", "success", "success", "success", "success",
-    ];
-    let check = |full, jobs: &[&str]| {
+    let check = |full, release, jobs: &[&str]| {
         Command::new("bash")
             .arg(script("ci-scope.sh"))
-            .args(["require", full])
+            .args(["require", full, release])
             .args(jobs)
             .output()
             .unwrap()
             .status
             .success()
     };
-    assert!(check("true", &results));
-    assert!(!check("", &results));
-    assert!(!check("false", &results));
-    for (index, _) in results.iter().enumerate() {
-        let mut skipped = results;
-        skipped[index] = "skipped";
-        assert!(!check("true", &skipped));
+    let modes = [
+        (
+            "false",
+            "false",
+            ["success", "skipped", "skipped", "skipped"],
+        ),
+        (
+            "true",
+            "false",
+            ["skipped", "success", "success", "success"],
+        ),
+        ("true", "true", ["skipped", "skipped", "skipped", "success"]),
+    ];
+    for (full, release, tail) in modes {
+        let mut results = ["success"; 7];
+        results[3..].copy_from_slice(&tail);
+        assert!(check(full, release, &results));
+        for (index, expected) in results.into_iter().enumerate() {
+            for unexpected in ["success", "skipped", "failure", "cancelled", ""] {
+                if unexpected != expected {
+                    let mut incorrect = results;
+                    incorrect[index] = unexpected;
+                    assert!(!check(full, release, &incorrect));
+                }
+            }
+        }
+        assert!(!check("", release, &results));
+        assert!(!check(full, "", &results));
+        assert!(!check("false", "true", &results));
     }
-    let mut minimal = results;
-    minimal[4..].fill("skipped");
-    assert!(check("false", &minimal));
-    for (index, _) in minimal.iter().enumerate() {
-        let mut cancelled = minimal;
-        cancelled[index] = "cancelled";
-        assert!(!check("false", &cancelled));
-    }
-    minimal[0] = "failure";
-    assert!(!check("false", &minimal));
 }
 
 #[test]

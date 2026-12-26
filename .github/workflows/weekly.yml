@@ -171,13 +171,41 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        id: evidence-download
         with:
           pattern: mutation-*-${{ github.run_id }}-${{ github.run_attempt }}
           path: mutation-evidence
+          digest-mismatch: error
       - name: Reconcile results for this attempt
-        if: always()
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
+          DOWNLOAD_OUTCOME: ${{ steps.evidence-download.outcome }}
         run: |
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" > mutation-jobs.json || rm -f mutation-jobs.json
-          python3 scripts/check-mutation-campaign.py verify mutation-evidence mutation-jobs.json
+          summary="$RUNNER_TEMP/mutation-diagnostics.txt"
+          printf 'Mutation campaign diagnostics\nRevision %s, run %s, attempt %s\n\n' \
+            "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$summary"
+          status=0
+          if [[ "$DOWNLOAD_OUTCOME" == success ]]; then
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" > mutation-jobs.json || rm -f mutation-jobs.json
+            python3 scripts/check-mutation-campaign.py verify mutation-evidence mutation-jobs.json >> "$summary" 2>&1 || status=$?
+          else
+            printf 'Evidence download ended with %s. See the download step for details.\n' "$DOWNLOAD_OUTCOME" >> "$summary"
+            status=2
+          fi
+          case "$status" in
+            0) result='Complete: no survivors or timeouts' ;;
+            1) result='Failed: see reconciliation output' ;;
+            *) result='Incomplete: evidence could not be reconciled' ;;
+          esac
+          printf '\nReconciliation: %s (exit %s)\n' "$result" "$status" >> "$summary"
+          cat "$summary"
+          exit "$status"
+      - name: Retain mutation diagnostics
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: weekly-mutation-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mutation-diagnostics.txt
+          if-no-files-found: error
+          retention-days: 14

@@ -7,14 +7,23 @@ on:
   merge_group:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      release-qualification:
+        description: The release workflow qualifies the exact packages separately
+        type: boolean
+        default: false
+    outputs:
+      source-artifact-id:
+        description: Verified Corresponding Source artifact for this run
+        value: ${{ jobs.source.outputs.artifact-id }}
 permissions:
   contents: read
 defaults:
   run:
     shell: bash
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   CARGO_TERM_COLOR: never
   EML_SOURCE_REVISION: ${{ github.sha }}
@@ -24,6 +33,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       full: ${{ steps.select.outputs.full }}
+      packaging: ${{ steps.select.outputs.packaging }}
       test_runners: ${{ steps.select.outputs.test_runners }}
     steps:
       - if: github.event_name == 'pull_request'
@@ -36,6 +46,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
+          RELEASE: ${{ inputs.release-qualification }}
         run: |
           full=true
           if [[ "$EVENT" == pull_request ]]; then
@@ -45,7 +56,11 @@ jobs:
           if [[ "$full" == true ]]; then
             runners+=',"ubuntu-26.04-arm","windows-11-arm"'
           fi
-          printf 'full=%s\ntest_runners=[%s]\n' "$full" "$runners" >> "$GITHUB_OUTPUT"
+          packaging=false
+          if [[ "$full" == true && "$RELEASE" != true ]]; then
+            packaging=true
+          fi
+          printf 'full=%s\npackaging=%s\ntest_runners=[%s]\n' "$full" "$packaging" "$runners" >> "$GITHUB_OUTPUT"
   lint:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -151,6 +166,8 @@ jobs:
             target
           key: ${{ steps.cache.outputs.cache-primary-key }}
   linux-smoke:
+    needs: tier
+    if: needs.tier.outputs.full == 'false'
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     env:
@@ -179,13 +196,9 @@ jobs:
           bash scripts/smoke-linux-release.sh "$RUNNER_TEMP/dist" "$TARGET_TRIPLE" "$GITHUB_SHA" --cli-only
   app:
     needs: tier
-    if: needs.tier.outputs.full == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [aarch64-apple-darwin, x86_64-apple-darwin]
-    # The static app archive checks work on Intel for either target. Native
-    # Apple Silicon execution remains covered by the release floor smoke.
+    if: needs.tier.outputs.packaging == 'true'
+    # Apple Silicon packaging shares its native installer job below. Intel app
+    # packaging stays separate to leave time for a cold build and installer tests.
     runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
@@ -193,42 +206,31 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        id: cache
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-app-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'xtask/tools.toml') }}
+          key: cargo-install-x86_64-apple-darwin-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'xtask/tools.toml') }}
           restore-keys: |
-            cargo-app-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-
-            cargo-app-${{ runner.os }}-${{ runner.arch }}-
+            cargo-install-x86_64-apple-darwin-
       - name: Read tool versions
         id: tools
         shell: bash
         run: cargo xtask tool-versions >> "$GITHUB_OUTPUT"
       - name: Install pinned notices generator with its CLI feature on Intel Mac
-        run: cargo install --locked --version '${{ steps.tools.outputs.cargo_about }}' --features cli cargo-about
-      - run: rustup target add ${{ matrix.target }}
-      - run: cargo xtask dist --app --target ${{ matrix.target }} --out "$RUNNER_TEMP/dist"
+        run: cargo install --locked --version '${{ steps.tools.outputs.cargo_about }}' --features cli --target-dir target/cargo-about cargo-about
+      - run: cargo xtask dist --app --target x86_64-apple-darwin --out "$RUNNER_TEMP/dist"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: app-${{ matrix.target }}-${{ github.sha }}
+          name: app-x86_64-apple-darwin-${{ github.sha }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/dist/*
           if-no-files-found: error
           retention-days: 7
-      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ steps.cache.outputs.cache-primary-key }}
   install:
     needs: tier
-    if: needs.tier.outputs.full == 'true'
-    name: CLI install (${{ matrix.runner }})
+    if: needs.tier.outputs.packaging == 'true'
+    name: Package and install (${{ matrix.runner }})
     strategy:
       fail-fast: false
       matrix:
@@ -244,6 +246,9 @@ jobs:
     env:
       TARGET_TRIPLE: ${{ matrix.target }}
     steps:
+      - name: Record macOS cache budget start
+        if: runner.os == 'macOS' && github.ref == 'refs/heads/main'
+        run: printf 'MACOS_CACHE_START=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -270,7 +275,7 @@ jobs:
           tool: cargo-about@${{ steps.tools.outputs.cargo_about }}
       - name: Install pinned notices generator with its CLI feature on Intel Mac
         if: matrix.target == 'x86_64-apple-darwin'
-        run: cargo install --locked --version '${{ steps.tools.outputs.cargo_about }}' --features cli cargo-about
+        run: cargo install --locked --version '${{ steps.tools.outputs.cargo_about }}' --features cli --target-dir target/cargo-about cargo-about
       - name: Tools for Linux archive and installer checks
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y binutils zsh fish
@@ -281,8 +286,19 @@ jobs:
           cargo xtask dist --cli --target "$TARGET_TRIPLE" --out "$RUNNER_TEMP/dist"
           python3 install/prepare-test-release.py "$RUNNER_TEMP/dist" --revision "$GITHUB_SHA"
           bash scripts/smoke-linux-release.sh "$RUNNER_TEMP/dist" "$TARGET_TRIPLE" "$GITHUB_SHA" --include-alpine
+      - name: Build and verify the native Apple Silicon app and CLI archives
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: cargo xtask dist --cli --app --target "$TARGET_TRIPLE" --out "$RUNNER_TEMP/dist"
+      - name: Retain the verified Apple Silicon archives before installer tests
+        if: matrix.target == 'aarch64-apple-darwin'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-aarch64-archives-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dist/*
+          if-no-files-found: error
+          retention-days: 7
       - name: Build the native CLI release archive
-        if: runner.os != 'Linux'
+        if: runner.os != 'Linux' && matrix.target != 'aarch64-apple-darwin'
         run: cargo run --locked -p xtask --target "$TARGET_TRIPLE" -- dist --cli --target "$TARGET_TRIPLE" --out "$RUNNER_TEMP/dist"
       - name: Prepare and test the macOS installation
         if: runner.os == 'macOS'
@@ -297,7 +313,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./install/install_test.ps1 -Dist "$env:RUNNER_TEMP/dist"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+      - name: Check time for the optional macOS cache upload
+        id: cache-budget
+        if: runner.os == 'macOS' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          # Reserve at least four minutes of the 20-minute job for a one-minute upload and cleanup.
+          if (( $(date +%s) - ${MACOS_CACHE_START:-0} < 16 * 60 )); then
+            echo 'available=true' >> "$GITHUB_OUTPUT"
+          fi
+      - if: >-
+          github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' &&
+          (runner.os != 'macOS' || steps.cache-budget.outputs.available == 'true')
+        timeout-minutes: ${{ runner.os == 'macOS' && 1 || 20 }}
+        continue-on-error: ${{ runner.os == 'macOS' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
@@ -309,6 +337,8 @@ jobs:
     needs: tier
     if: needs.tier.outputs.full == 'true'
     name: Verify Corresponding Source archive
+    outputs:
+      artifact-id: ${{ steps.archive.outputs.artifact-id }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
@@ -319,11 +349,12 @@ jobs:
       - name: Archive and independently verify Corresponding Source
         run: cargo xtask source --verify --out "$RUNNER_TEMP/source-dist"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: archive
         with:
           name: corresponding-source
           path: ${{ runner.temp }}/source-dist/emlattachmentremover-source-*.tar.gz
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ inputs.release-qualification && 30 || 7 }}
   ci-ok:
     if: always()
     needs: [tier, lint, test, linux-smoke, app, install, source]
@@ -336,6 +367,7 @@ jobs:
       - name: Require each selected job to succeed
         env:
           FULL: ${{ needs.tier.outputs.full }}
+          RELEASE: ${{ inputs.release-qualification || false }}
           TIER: ${{ needs.tier.result }}
           LINT: ${{ needs.lint.result }}
           TEST: ${{ needs.test.result }}
@@ -343,4 +375,4 @@ jobs:
           APP: ${{ needs.app.result }}
           INSTALL: ${{ needs.install.result }}
           SOURCE: ${{ needs.source.result }}
-        run: bash scripts/ci-scope.sh require "$FULL" "$TIER" "$LINT" "$TEST" "$SMOKE" "$APP" "$INSTALL" "$SOURCE"
+        run: bash scripts/ci-scope.sh require "$FULL" "$RELEASE" "$TIER" "$LINT" "$TEST" "$SMOKE" "$APP" "$INSTALL" "$SOURCE"
