@@ -1886,20 +1886,24 @@ fn long_status_rows_keep_both_absolute_paths_on_separate_lines() {
     let source = folder.join("mail.eml");
     let destination = folder.join("mail.attachments-removed.eml");
     fs::write(&source, INPUT).unwrap();
-    let source = source.to_str().unwrap();
-    let destination = destination.to_str().unwrap();
-    let result = invoke(root.path(), &["--check", "--", source], None);
+    let shown_source = expected_display_path(&source);
+    let shown_destination = expected_display_path(&destination);
+    let result = invoke(
+        root.path(),
+        &["--check", "--", source.to_str().unwrap()],
+        None,
+    );
     assert!(result.status.success());
     let output = String::from_utf8(result.stdout).unwrap();
     let row = output
         .lines()
         .find(|line| line.starts_with("Ready"))
         .unwrap();
-    assert!(row.ends_with(source), "{output}");
+    assert!(row.ends_with(&shown_source), "{output}");
     assert!(
-        output
-            .lines()
-            .any(|line| line.trim_start().starts_with(&format!("→ {destination}"))),
+        output.lines().any(|line| line
+            .trim_start()
+            .starts_with(&format!("→ {shown_destination}"))),
         "{output}"
     );
 }
