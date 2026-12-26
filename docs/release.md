@@ -183,9 +183,6 @@ machinery, the GUI or `Cargo.lock` also run the packaging tier. Main uses the
 full tier. Release runs lint and the full native Rust test matrix, then
 qualifies the archives it builds for the draft. [CI workflow](../.github/workflows/ci.yml)
 
-The `v12.0.0` tag exists. Its release run was cancelled, and no 12.0.0 release was
-published. [Cancelled release run](https://github.com/resoltico/EMLAttachmentRemover/actions/runs/50236301058)
-
 1. Confirm the workspace version and review the release notes. Move the
    `Unreleased` bullets into a single dated `## [VERSION] - YYYY-MM-DD` entry
    and leave an empty `Unreleased` above it. The draft uses that entry from the
@@ -196,10 +193,11 @@ published. [Cancelled release run](https://github.com/resoltico/EMLAttachmentRem
    Track both by commit SHA. A branch build or a manually dispatched CI run
    adds another run and does not qualify the tagged assets.
    [CI workflow](../.github/workflows/ci.yml) · [Release workflow](../.github/workflows/release.yml)
-3. Complete the manual Mac checks below using the tagged Release workflow's
-   app archives. Start as soon as the build jobs upload the archives while
-   downstream jobs run. Once the draft is available, compare the archives
-   you tested with the corresponding draft assets by SHA-256.
+3. Complete the manual Apple Silicon checks below using the tagged Release
+   workflow's app archive. Start as soon as the build job uploads it while
+   downstream jobs run. Once the draft is available, compare the archive you
+   tested with the corresponding draft asset by SHA-256. Use the tagged
+   GitHub Actions Intel floor job for Intel qualification.
 4. Confirm successful main CI and tagged Release runs for the same commit.
    Review the draft, its notes and the complete asset set. Verify the draft's
    checksums and attestations.
@@ -270,7 +268,7 @@ For a runner assignment or artifact download failure, re-run the specific job
 in the original Release run. The same source SHA and successful jobs' artifacts
 remain in use. The CLI packages, the paired Mac archive and document-probe
 artifacts, the Corresponding Source archive and the installer files are
-retained for 30 days. Re-running a macOS floor job repeats smoke and installer
+retained for 30 days. Re-running **Qualify macOS floor** repeats smoke and installer
 qualification from those artifacts. The draft job rechecks the complete
 `SHA256SUMS` before attesting. A missing, expired or digest-mismatched artifact
 fails the job. If a draft already exists, inspect its tagged source and
@@ -292,8 +290,12 @@ for asset in ./*; do
 done
 ```
 
-On Intel and Apple Silicon, manually check the downloaded ad hoc app's
-[first launch](../README.md#manual-downloads) and these interactions:
+The tagged workflow qualifies both architectures on native macOS 15 and
+provides the Intel release evidence. Record the scope of the Intel floor
+job alongside the Apple Silicon interactive results.
+
+On Apple Silicon, manually check the downloaded ad hoc app's
+[first launch](../README.md#desktop-app) and these interactions:
 
 - Drop files onto the window and onto the Dock icon. Use Finder's Open With
   for an email and a folder, including launch with the app closed.

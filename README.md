@@ -1,6 +1,6 @@
 # EML Attachment Remover
 
-Make separate copies of `.eml` emails with attachments removed while keeping the message text and pictures used in the message. Each copy includes a note listing what was removed. The originals stay unchanged. If an email has nothing to remove, the app leaves it alone.
+Work with emails saved as `.eml` files. EML Attachment Remover makes separate copies with attachments removed while keeping message text and pictures displayed in the message. It leaves signed or encrypted content intact. Each copy includes a note listing what was removed. The originals stay unchanged, and an email with nothing to remove produces no copy.
 
 ## Desktop app
 
@@ -26,6 +26,8 @@ If the save folder becomes unavailable, restore it or choose another folder, the
 
 Use the [CLI installer](docs/INSTALL.md) or extract the [matching archive](#downloads). On macOS and Linux, run `./emlattachmentremover --help` from the extracted folder. On Windows, use `.\emlattachmentremover.exe --help` in PowerShell.
 
+These examples assume the installer put the CLI on your PATH. If you extracted an archive, use the executable path shown above in place of `emlattachmentremover`.
+
 Preview an email, then save a copy next to the original:
 
 ```sh
@@ -39,7 +41,7 @@ To mirror a folder into an existing save folder:
 emlattachmentremover --output-dir copies -- mail-folder
 ```
 
-The default copy name is `message.attachments-removed.eml`. An identical existing copy can be verified without overwriting it. Add `--format json` for machine-readable results and `--full-detail` to stream attachment detail. [Request and report format](docs/protocol.md)
+The default copy name is `message.attachments-removed.eml`. An identical existing copy can be verified without overwriting it. Add `--format json` for machine-readable results and `--full-detail` to write available attachment details as separate records. [Request and report format](docs/protocol.md)
 
 In Windows PowerShell 5.1, set UTF-8 before capturing human output:
 
@@ -51,7 +53,7 @@ Ctrl-C requests a cooperative stop. A second interrupt forces exit. Completed co
 
 ## Downloads
 
-Choose the archive for your platform and CPU from [Releases](https://github.com/resoltico/EMLAttachmentRemover/releases) and verify its checksum with the release's `SHA256SUMS`. **Apple menu → About This Mac** shows a **Chip** entry on Apple Silicon and a **Processor** entry on Intel. [Archive verification](docs/release.md#verify-the-draft-and-test-the-mac-apps)
+Choose the archive for your platform and CPU from [Releases](https://github.com/resoltico/EMLAttachmentRemover/releases). **Apple menu → About This Mac** shows a **Chip** entry on Apple Silicon and a **Processor** entry on Intel.
 
 | Product | Archive |
 |---|---|
@@ -64,7 +66,19 @@ Choose the archive for your platform and CPU from [Releases](https://github.com/
 | CLI, Windows x64 | `emlattachmentremover-VERSION-windows-x86_64.zip` |
 | CLI, Windows ARM64 | `emlattachmentremover-VERSION-windows-aarch64.zip` |
 
-Linux CLI archives link statically. Windows CLI builds target Windows 10 or later. These guides describe this checkout. For an older download, use the documentation at its release tag.
+Both Mac products require macOS 15 or later. Linux CLI archives link statically. Windows CLI builds target Windows 10 or later. These guides describe this checkout. For a different release, use the documentation at its tag.
+
+### Verify a download
+
+Download `SHA256SUMS` from the same release as your archive. In a terminal opened to the download folder, replace `ARCHIVE` with the exact filename and run the command for your platform.
+
+| Platform | Command |
+|---|---|
+| macOS | `shasum -a 256 "ARCHIVE"` |
+| Linux | `sha256sum "ARCHIVE"` |
+| Windows PowerShell | `Get-FileHash -Algorithm SHA256 -LiteralPath 'ARCHIVE'` |
+
+Open `SHA256SUMS` in a text editor. Find the line naming your exact archive and compare its hash with the command output. Uppercase and lowercase letters in the hash are equivalent. Extract the archive after the hashes match. If they differ, download both files again from the same release.
 
 ## Develop and redistribute
 

@@ -15,8 +15,9 @@ scans also skip entries with the Hidden attribute. To include a hidden
 directory, select it directly.
 
 A selected path that does not exist or cannot name a file or folder fails
-on its own. A path whose contents cannot be determined, such as an
-inaccessible folder, stops the run and reports incomplete discovery.
+on its own. An inaccessible subfolder is a failed item and makes discovery
+incomplete. Unrelated work can proceed when the save folder's separation
+from the selected folders can be verified.
 
 Folder walks compare names without regard to case and order digit runs
 numerically. The report counts excluded entries. An explicit file selection
@@ -88,7 +89,7 @@ the usual read-only checks, and other save folders remain eligible.
 | Native input path data | 4 MiB |
 | Directory walk | 100,000 entries and 64 levels |
 | Combined source and planned destination path data | 8 MiB per run |
-| Default report removal details | 20,000 entries and 6 MiB of variable metadata per run |
+| Attachment report details | 20,000 entries and 6 MiB of variable metadata per run |
 
 An edit’s planned destination counts toward the path budget. Hidden branches
 needed to check the save folder’s separation have their own examination budget.
@@ -96,9 +97,10 @@ An incomplete separation check stops publication. The [MIME policy](mime.md)
 describes the limits inside each email.
 
 A large report may omit individual attachment details while retaining exact
-counts and byte totals. Use the CLI with `--format json --full-detail` to stream
-the complete attachment detail. Desktop Save Report exports the bounded report
-for its current run. See the [protocol](protocol.md#events).
+counts and byte totals. Use `--format json --full-detail` to stream available
+details as separate records within the same limits. Desktop Save Report
+exports the observed batch, including runs before Continue, subject to a
+256 MiB export limit. See the [protocol](protocol.md#events).
 
 ## Stop, retry and recover
 
