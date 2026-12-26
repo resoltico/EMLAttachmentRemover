@@ -193,10 +193,11 @@ qualifies the archives it builds for the draft. [CI workflow](../.github/workflo
    Track both by commit SHA. A branch build or a manually dispatched CI run
    adds another run and does not qualify the tagged assets.
    [CI workflow](../.github/workflows/ci.yml) · [Release workflow](../.github/workflows/release.yml)
-3. Complete the manual Mac checks below using the tagged Release workflow's
-   app archives. Start as soon as the build jobs upload the archives while
-   downstream jobs run. Once the draft is available, compare the archives
-   you tested with the corresponding draft assets by SHA-256.
+3. Complete the manual Apple Silicon checks below using the tagged Release
+   workflow's app archive. Start as soon as the build job uploads it while
+   downstream jobs run. Once the draft is available, compare the archive you
+   tested with the corresponding draft asset by SHA-256. Use the tagged
+   GitHub Actions Intel floor job for Intel qualification.
 4. Confirm successful main CI and tagged Release runs for the same commit.
    Review the draft, its notes and the complete asset set. Verify the draft's
    checksums and attestations.
@@ -289,7 +290,11 @@ for asset in ./*; do
 done
 ```
 
-On Intel and Apple Silicon, manually check the downloaded ad hoc app's
+The tagged workflow qualifies both architectures on native macOS 15 and
+provides the Intel release evidence. Record the scope of the Intel floor
+job alongside the Apple Silicon interactive results.
+
+On Apple Silicon, manually check the downloaded ad hoc app's
 [first launch](../README.md#desktop-app) and these interactions:
 
 - Drop files onto the window and onto the Dock icon. Use Finder's Open With
